@@ -66,6 +66,8 @@ public final class CommandRuntime {
         PlayerCommands.register(context, pushHandlers, pending, sink);
         // P3.6: collectDiag
         com.hmdm.launcher.impressbox.command.diag.DiagCommands.register(context, pushHandlers);
+        // P4.2b: wifiAdd, setProxy, setPrivateDns inside the network guard (each only where this Android level offers it)
+        com.hmdm.launcher.impressbox.netguard.NetGuardCommands.register(context, pushHandlers, pending, sink);
         // P3.4: adbSession (only where the ADB keeper runs, otherwise it stays UNSUPPORTED)
         if (BuildConfig.KEEP_ADB_ENABLED) {
             AdbSessionService.register(context, pushHandlers);
@@ -87,6 +89,9 @@ public final class CommandRuntime {
     public static void resolvePending(Context context) {
         try {
             CommandRuntime rt = get(context);
+            // P4.2b: a network change cut off by a crash or reboot is restored first and its result sent, so the
+            // generic resolver below does not report that command as lost
+            com.hmdm.launcher.impressbox.netguard.NetGuardCommands.recoverAtStart();
             rt.executor.resolvePending(BootInfo.now(context));
         } catch (RuntimeException e) {
             RemoteLogger.log(context, Const.LOG_WARN, "IBCMD pending resolve failed: " + e);
