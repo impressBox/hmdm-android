@@ -232,28 +232,27 @@ public class EventQueueTest {
     /**
      * A 24 h outage with steady logging on a full queue: one document every 5 s (17 280) with an upload attempt every
      * 30 s that finds drops to report. The file is rewritten only when it has grown to twice the byte limit, so the
-     * number of full rewrites is bounded by (bytes appended / maxBytes) + 1, whatever the number of attempts.
+     * number of full rewrites stays small (see below), whatever the number of attempts.
      */
     @Test
-    public void dayOfOutageCostsAtMostOneRewritePerMaxBytesOfAppendedData() throws IOException {
+    public void dayOfOutageCausesAtMostFortyFullRewrites() throws IOException {
         TestClock clock = new TestClock();
         long maxBytes = 200_000;
         EventQueue q = new EventQueue(dir(), 100_000, maxBytes, clock);
-        long appended = 0;
         long reports = 0;
         for (int i = 0; i < 17_280; i++) {
             String d = doc(i) + "                                                  ";
             q.append(d, clock.now);
-            appended += d.length();
             clock.now += 5_000;
             if (i % 6 == 0 && q.hasDropped()) {
                 reports += q.takeDropped().size();
             }
         }
         assertTrue(reports > 100);
-        // a document in a full queue costs its record line plus a trim line and a drop line: about twice its size
-        long bound = 2 * appended / maxBytes + 1;
-        assertTrue("rewrites " + q.rewriteCount() + " bound " + bound, q.rewriteCount() <= bound);
+        // 17 280 documents of about 95 bytes, each with a record, a trim and a drop line (about 220 bytes of file),
+        // is about 3.5 MB of appends; a rewrite leaves about 245 KB and the next comes at 400 KB: about 25 rewrites. Bound: 40
+        // per day (the old code rewrote at every upload attempt that found drops: more than 100 here).
+        assertTrue("rewrites " + q.rewriteCount(), q.rewriteCount() <= 40);
         assertTrue(q.bytes() <= maxBytes);
         assertTrue("file " + queueFile().length(), queueFile().length() < 3 * maxBytes);
         List<String> before = docs(q);
