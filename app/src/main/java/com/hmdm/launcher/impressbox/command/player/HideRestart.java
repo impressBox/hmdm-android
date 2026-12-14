@@ -33,6 +33,14 @@ public final class HideRestart {
     /** {@code setApplicationHidden}: false (or an exception) when the system refused. */
     public interface Hider {
         boolean setHidden(String pkg, boolean hidden);
+
+        /**
+         * {@code isApplicationHidden}. Android answers false to "unhide" when the package is already visible, which is not
+         * a refusal; this tells the two apart. Not readable: true (assume hidden, so a refusal stays a refusal).
+         */
+        default boolean isHidden(String pkg) {
+            return true;
+        }
     }
 
     public interface Pause {
@@ -89,7 +97,7 @@ public final class HideRestart {
     public static boolean unhide(Hider hider, Pause pause, String pkg, int attempts) {
         for (int i = 0; i < attempts; i++) {
             try {
-                if (hider.setHidden(pkg, false)) {
+                if (hider.setHidden(pkg, false) || visible(hider, pkg)) {
                     return true;
                 }
             } catch (RuntimeException refused) {
@@ -105,6 +113,15 @@ public final class HideRestart {
             }
         }
         return false;
+    }
+
+    // The system said no to the unhide: that is fine when the package is not hidden at all (a stale marker)
+    private static boolean visible(Hider hider, String pkg) {
+        try {
+            return !hider.isHidden(pkg);
+        } catch (RuntimeException unreadable) {
+            return false;
+        }
     }
 
     /**

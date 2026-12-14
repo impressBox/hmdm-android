@@ -780,16 +780,17 @@
       }
     },
     "launcher.firstaid.decision": {
-      "when": "A first-aid reflex fired: in observe mode what it would do, in act mode what it does, and each time a cap or the cool-down stops it (a stopped decision is repeated at most every 30 minutes). Sent before the action. Nothing is sent while first_aid_mode is off (the default).",
-      "severity": "warn",
+      "when": "A first-aid reflex fired: in observe mode what it would do, in act mode what it does, and each time a cap, the cool-down or a first-aid command still running stops it, each time first aid pauses for a person (reason says which) and once when the player's health port has never answered for this package and version (a stopped decision is repeated at most every 30 minutes). Sent before the action. Nothing is sent while first_aid_mode is off (the default).",
+      "severity": "warn (info for paused and noHealthPort)",
       "payload": {
-        "reflex": "String: playerGone | notInFront | healthSilent",
+        "reflex": "String: playerGone | notInFront | healthSilent; absent in a paused and a noHealthPort decision (no reflex fired)",
         "mode": "String: observe | act",
-        "decision": "String: wouldStart | wouldRestart | start | restart | skippedCap | skippedCooldown",
+        "decision": "String: wouldStart | wouldRestart | start | restart | skippedCap | skippedCooldown | skippedBusy | paused | noHealthPort",
         "action": "String: startPlayer (playerGone, notInFront) | restartPlayer (healthSilent): the command that is, would be or was stopped from running",
         "actor": "String: always launcher-first-aid",
         "decisionId": "String: made by the launcher; in act mode it is also the cmdId of the command (actor launcher-first-aid) and args.decisionId of its launcher.cmd.* events, and the same id is in the firstaid.result that follows",
         "pkg": "String: the player's package",
+        "reason": "String: only in a paused decision: kioskNotRequired (kiosk off or suspended on purpose) | adbSession | adminScreen | displayOff | operatorCommand (within 10 minutes of an operator startPlayer, restartPlayer or exec)",
         "evidence": "Object: goneSec long (playerGone); behindSec long (notInFront); silentSec long (healthSilent); foregroundPackage String, when known; playerRunning boolean: the health port answers",
         "restartsLastHour": "int: actions (start or restart) in the last 60 minutes, before this one; in observe mode the would-actions count, as they would in act mode",
         "capPerHour": "int",

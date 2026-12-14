@@ -33,6 +33,9 @@ public final class FirstAidEvents {
     }
 
     public static EventSpec decision(FirstAidDecision d, String pkg) {
+        if (d.reflex == null) {
+            return special(d, pkg);
+        }
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("reflex", d.reflex.wire);
         p.put("mode", d.mode.wire);
@@ -64,6 +67,33 @@ public final class FirstAidEvents {
             p.put("sinceLastRestartSec", d.sinceLastActionSec);
         }
         return new EventSpec(TYPE, EventDocuments.SEVERITY_WARN, message(d), p);
+    }
+
+    // paused and noHealthPort: no reflex fired, so no reflex, action or evidence; the reason says why nothing happened
+    private static EventSpec special(FirstAidDecision d, String pkg) {
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("mode", d.mode.wire);
+        p.put("decision", d.decisionWire());
+        p.put("actor", ACTOR);
+        p.put("decisionId", d.decisionId);
+        p.put("pkg", pkg);
+        if (d.reason != null) {
+            p.put("reason", d.reason);
+        }
+        p.put("restartsLastHour", d.restartsLastHour);
+        p.put("capPerHour", d.capPerHour);
+        if (d.sinceLastActionSec != null) {
+            p.put("sinceLastRestartSec", d.sinceLastActionSec);
+        }
+        String text = d.kind == FirstAidDecision.Kind.PAUSED
+                ? "First aid (" + d.mode.wire + "): paused, " + d.reason
+                : "First aid (" + d.mode.wire + "): the player's health port has never answered for this version, no reflex armed";
+        return new EventSpec(TYPE, EventDocuments.SEVERITY_INFO, text, p);
+    }
+
+    /** True when the player is healthy again: the command succeeded and its own check saw a healthy player. */
+    public static boolean recovered(boolean commandOk, com.fasterxml.jackson.databind.JsonNode data) {
+        return commandOk && data != null && data.path("healthy").asBoolean(false);
     }
 
     public static final String RESULT_TYPE = "launcher.firstaid.result";
@@ -125,6 +155,9 @@ public final class FirstAidEvents {
                 break;
             case SKIPPED_CAP:
                 tail = "not done, " + d.capPerHour + " per hour already used";
+                break;
+            case SKIPPED_BUSY:
+                tail = "not done, the earlier first-aid command is still running";
                 break;
             default:
                 tail = "not done, too soon after the last one";

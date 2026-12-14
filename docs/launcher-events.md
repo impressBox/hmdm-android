@@ -142,7 +142,16 @@ Rules that tie them together:
      (`healthSilent`; the command picks force-stop or hide itself, as the remote command does).
   Caps compiled in: at most 3 actions (start and restart together) in any 60 minutes, then `skippedCap` and nothing more;
   at least 2 minutes between two actions and the reboot command's playback gate (`skippedCooldown`). A stopped decision is
-  reported at most every 30 minutes. In `observe` there is only a `decision` with `wouldStart` or `wouldRestart`; the
+  reported at most every 30 minutes. First aid never fights a person: while kiosk mode is not required (off, or suspended by
+  the exit code or the server's exit-kiosk command), an ADB session is open, one of the launcher's own admin screens is in
+  front, the display is off (`PowerManager.isInteractive()`), or for 10 minutes after an operator `startPlayer`,
+  `restartPlayer` or `exec` (push or local API, not first aid itself), both timers are reset and only a `paused` decision
+  with its `reason` is reported (at most every 30 minutes per reason, also in `observe`). The health reflex and the "behind"
+  part of reflex 1 are armed only after `/status` has answered once for this package and versionCode (kept in the first-aid
+  folder; a new versionCode starts unarmed): before that one `noHealthPort` decision is reported and nothing is done; a gone
+  process is still started. A reflex that fires while the previous first-aid command is still running is reported as
+  `skippedBusy` and not counted. `launcher.firstaid.result` has `recovered` true only when the command's own check saw a
+  healthy player. In `observe` there is only a `decision` with `wouldStart` or `wouldRestart`; the
   would-actions are counted in memory so caps and timing behave as in `act`. In `act` the `decision` is sent first, then the
   action goes through the executor as `startPlayer` / `restartPlayer` with `actor` `launcher-first-aid`, `cmdId` = `decisionId`
   and `args.decisionId` (so the limits, the 2-minute start log and the `launcher.cmd.*` events are the remote command's own),
