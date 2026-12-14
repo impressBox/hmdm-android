@@ -191,4 +191,66 @@ public class HideRestartTest {
         }
         return n;
     }
+
+    /** The system answers false to "unhide" for a package that is not hidden; isHidden tells the two cases apart. */
+    private static class VisibleHider implements HideRestart.Hider {
+        final boolean stillHidden;
+        int unhides;
+
+        VisibleHider(boolean stillHidden) {
+            this.stillHidden = stillHidden;
+        }
+
+        @Override
+        public boolean setHidden(String pkg, boolean h) {
+            if (!h) {
+                unhides++;
+            }
+            return false;
+        }
+
+        @Override
+        public boolean isHidden(String pkg) {
+            return stillHidden;
+        }
+    }
+
+    @Test
+    public void aStaleMarkerForAVisiblePlayerIsClearedAndCountsAsRepaired() {
+        HiddenPlayerMarker m = marker();
+        assertTrue(m.write(PKG));
+        VisibleHider h = new VisibleHider(false);
+        assertTrue(HideRestart.recover(m, h, NO_PAUSE, 3));
+        assertNull(m.read());
+        assertEquals(1, h.unhides);
+    }
+
+    @Test
+    public void aRefusedUnhideOfAPlayerThatIsReallyHiddenKeepsTheMarker() {
+        HiddenPlayerMarker m = marker();
+        assertTrue(m.write(PKG));
+        VisibleHider h = new VisibleHider(true);
+        assertFalse(HideRestart.recover(m, h, NO_PAUSE, 3));
+        assertEquals(PKG, m.read());
+        assertEquals(3, h.unhides);
+    }
+
+    @Test
+    public void anUnreadableHiddenStateIsTreatedAsHidden() {
+        HiddenPlayerMarker m = marker();
+        assertTrue(m.write(PKG));
+        HideRestart.Hider h = new HideRestart.Hider() {
+            @Override
+            public boolean setHidden(String pkg, boolean hidden) {
+                return false;
+            }
+
+            @Override
+            public boolean isHidden(String pkg) {
+                throw new SecurityException("no");
+            }
+        };
+        assertFalse(HideRestart.recover(m, h, NO_PAUSE, 2));
+        assertEquals(PKG, m.read());
+    }
 }

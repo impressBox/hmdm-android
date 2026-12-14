@@ -67,7 +67,7 @@ public final class CommandRuntime {
                         line -> RemoteLogger.log(context, Const.LOG_WARN, line), isEnrolled(context)),
                 new AndroidDeviceSerial(), kind != BuildKind.LAB,
                 line -> RemoteLogger.log(context, Const.LOG_INFO, line));
-        PendingStore pending = new PendingStore(new File(dir, "pending.json"));
+        PendingStore pending = sharedPending(context);
         executor = new CommandExecutor(new AndroidDeviceEnv(context), CLOCK,
                 new LimitTracker(new File(dir, "limits.txt")), pending, sink);
         // a pending result that nobody finishes is resolved FAILED at its deadline
@@ -97,6 +97,17 @@ public final class CommandRuntime {
         if (BuildConfig.KEEP_ADB_ENABLED) {
             registerSafely(context, "adbSession", () -> AdbSessionService.register(context, pushHandlers));
         }
+    }
+
+    private static PendingStore sharedPending;
+
+    /** The one pending store of the process: the runtime and the network guard's recovery must see the same records. */
+    static synchronized PendingStore sharedPending(Context context) {
+        if (sharedPending == null) {
+            sharedPending = new PendingStore(new File(context.getApplicationContext().getFilesDir(),
+                    "impressbox/command/pending.json"));
+        }
+        return sharedPending;
     }
 
     private static void registerSafely(Context context, String family, Runnable registration) {
@@ -164,6 +175,13 @@ public final class CommandRuntime {
     public static void resolvePending(Context context) {
         // a restartPlayer HIDE cut off between the hide and the unhide: unhide the player first, whatever else fails
         PlayerCommands.recoverHiddenPlayer(context, HideRestart.UNHIDE_ATTEMPTS);
+        // the guard and its recovery need only the context, the pending store and an event sink, not the whole runtime
+        try {
+            com.hmdm.launcher.impressbox.netguard.NetGuardCommands.ensure(context, sharedPending(context),
+                    CommandEventSink.create(context.getApplicationContext()));
+        } catch (Throwable e) {
+            RemoteLogger.log(context, Const.LOG_WARN, "IBCMD network guard failed to build: " + e);
+        }
         CommandRuntime rt = null;
         try {
             rt = get(context);

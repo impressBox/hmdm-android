@@ -16,8 +16,14 @@
 
 package com.hmdm.launcher.impressbox.firstaid;
 
+import com.hmdm.launcher.impressbox.AdbKeeper;
+import com.hmdm.launcher.impressbox.AdminScreens;
+import com.hmdm.launcher.impressbox.OperatorActivity;
 import com.hmdm.launcher.impressbox.ServerSettings;
 import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.os.Build;
+import android.os.PowerManager;
 import android.os.SystemClock;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -114,9 +120,32 @@ public final class FirstAidKeeper {
 
     private static final class AndroidEnvironment implements FirstAidLoop.Environment {
         private final Context context;
+        private final HealthPortFlag healthFlag;
+        private volatile String observedPackage;
+        private volatile long observedVersionCode = -1;
 
         AndroidEnvironment(Context context) {
             this.context = context;
+            this.healthFlag = new HealthPortFlag(new File(context.getFilesDir(), "impressbox/firstaid/health-port-seen.txt"));
+        }
+
+        @Override
+        public FirstAidSnapshot snapshot() {
+            String pkg = observedPackage;
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            boolean interactive = pm == null || pm.isInteractive();
+            return new FirstAidSnapshot(ProUtils.kioskModeRequired(context),
+                    AdbKeeper.sessionExpiresAtMs() > System.currentTimeMillis(), AdminScreens.shared().inFront(), interactive,
+                    OperatorActivity.shared().agoMs(), pkg != null && healthFlag.seen(pkg, observedVersionCode), BUSY.get());
+        }
+
+        private long versionCodeOf(String pkg) {
+            try {
+                PackageInfo info = context.getPackageManager().getPackageInfo(pkg, 0);
+                return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? info.getLongVersionCode() : info.versionCode;
+            } catch (Exception e) {
+                return -1; // not installed or not readable: a version that never matches a stored flag by accident
+            }
         }
 
         @Override
@@ -134,6 +163,11 @@ public final class FirstAidKeeper {
             String pkg = PlayerResolver.resolve(config == null ? null : config.getMainApp(), context.getPackageName());
             PlayerProbe probe = new PlayerProbe(context, pkg);
             boolean healthy = probe.healthy();
+            observedPackage = pkg;
+            observedVersionCode = versionCodeOf(pkg);
+            if (healthy) {
+                healthFlag.markSeen(pkg, observedVersionCode);
+            }
             int pid = probe.pid();
             FirstAidObservation.Process process = pid > 0 ? FirstAidObservation.Process.PRESENT
                     : pid == PlayerConfirmation.PID_NOT_RUNNING ? FirstAidObservation.Process.GONE
@@ -168,7 +202,7 @@ public final class FirstAidKeeper {
                     CommandResult res = rt.executor().execute(req, rt.pushHandlers);
                     long afterSec = (SystemClock.elapsedRealtime() - began) / 1000;
                     String method = res.data == null ? null : res.data.path("method").asText(null);
-                    boolean recovered = res.code == CommandCode.OK;
+                    boolean recovered = FirstAidEvents.recovered(res.code == CommandCode.OK, res.data);
                     ElkLog.eventKeepLocal(context, FirstAidEvents.result(d, recovered, FirstAidEvents.methodOf(d.action, method),
                             afterSec, recovered ? null : res.code + ": " + res.message));
                     RemoteLogger.log(context, Const.LOG_INFO, "IBFIRSTAID " + d.decisionId + " " + d.action.command + " -> "

@@ -29,11 +29,21 @@ public final class EthernetChange implements NetworkGuard.Change {
     private final EthernetRoute route;
     private final String iface;
     private final EthernetConfig target;
+    private final EthernetLinkWait.Probe link;
+    private final EthernetLinkWait.Clock clock;
 
     public EthernetChange(EthernetRoute route, String iface, EthernetConfig target) {
+        this(route, iface, target, null, null);
+    }
+
+    /** With a live link probe: after the read-back the change waits until the link shows the target (see {@link EthernetLinkWait}). */
+    public EthernetChange(EthernetRoute route, String iface, EthernetConfig target, EthernetLinkWait.Probe link,
+                          EthernetLinkWait.Clock clock) {
         this.route = route;
         this.iface = iface;
         this.target = target;
+        this.link = link;
+        this.clock = clock;
     }
 
     @Override
@@ -47,6 +57,10 @@ public final class EthernetChange implements NetworkGuard.Change {
         if (current == null) {
             throw new IllegalStateException("the route returned no configuration");
         }
+        if (EthernetRules.syntaxProblem(current) != null) {
+            // a state the restore could not write back (an IPv6 gateway or DNS, too many servers): do not start
+            return null;
+        }
         return NetState.ethernet(iface, route.id(), current);
     }
 
@@ -56,6 +70,12 @@ public final class EthernetChange implements NetworkGuard.Change {
         EthernetConfig now = route.read(iface);
         if (!target.sameAs(now)) {
             throw new IllegalStateException("read-back does not show the new configuration: " + now);
+        }
+        if (link != null && !EthernetLinkWait.await(link, clock, target, iface, EthernetLinkWait.TIMEOUT_MS,
+                EthernetLinkWait.POLL_MS)) {
+            // the stored configuration is not what the link runs (Android 8/9 may apply it only at the next link restart)
+            throw new IllegalStateException("the Ethernet link does not show the new configuration after "
+                    + EthernetLinkWait.TIMEOUT_MS / 1000 + " s");
         }
         return null;
     }

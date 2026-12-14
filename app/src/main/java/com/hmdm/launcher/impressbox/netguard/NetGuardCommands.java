@@ -84,6 +84,7 @@ public final class NetGuardCommands {
     private static NetGuardCommands instance;
 
     private final Context context;
+    private final ScheduledExecutorService retries;
     private final PendingStore pending;
     private final EventSink sink;
     private final NetworkGuard guard;
@@ -93,9 +94,9 @@ public final class NetGuardCommands {
         this.context = context;
         this.pending = pending;
         this.sink = sink;
-        File file = new File(context.getFilesDir(), "impressbox/netguard/pending.json");
+        File file = storeFile(context);
         // restore retries inside this process (daemon thread: it never keeps the process alive)
-        final ScheduledExecutorService retries = Executors.newSingleThreadScheduledExecutor(r -> {
+        retries = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "impressbox-netguard-retry");
             t.setDaemon(true);
             return t;
@@ -106,6 +107,21 @@ public final class NetGuardCommands {
         pending.setHold(rec -> AWAIT_GUARD.equals(rec.awaiting) && guard.busy());
         ethernetRoutes.add(new EthernetShellRoute(NetGuardCommands::runShell, context.getPackageCodePath()));
         VendorEthernetRoutes.addTo(context, ethernetRoutes);
+    }
+
+    /** The pending record of the guard on disk (the ADB keeper reads it to know a restore needs adbd). */
+    public static File storeFile(Context context) {
+        return new File(context.getFilesDir(), "impressbox/netguard/pending.json");
+    }
+
+    /**
+     * Builds the guard once for this process (later calls return it). {@link #recoverAtStart} needs only this, not the
+     * command runtime: it takes the context, a pending store and an event sink.
+     */
+    public static synchronized void ensure(Context context, PendingStore pending, EventSink sink) {
+        if (instance == null) {
+            instance = new NetGuardCommands(context.getApplicationContext(), pending, sink);
+        }
     }
 
     /** The local adb shell of P3.7 for {@link EthernetShellRoute}. */
@@ -128,7 +144,7 @@ public final class NetGuardCommands {
      */
     public static synchronized void register(Context context, HandlerRegistry registry, PendingStore pending,
                                              EventSink sink) {
-        instance = new NetGuardCommands(context.getApplicationContext(), pending, sink);
+        ensure(context, pending, sink);
         int sdk = Build.VERSION.SDK_INT;
         if (NetCommandRules.offered(NetState.WIFI, sdk, true)) {
             registry.register(NetState.WIFI, instance::wifiAdd);
@@ -182,6 +198,14 @@ public final class NetGuardCommands {
 
     private void recover() {
         try {
+            if (new GuardStore(storeFile(context)).needsAdb()) {
+                // the restore of an Ethernet change goes through the local adbd: make sure the keeper has opened it
+                try {
+                    com.hmdm.launcher.impressbox.AdbKeeper.ensure(context);
+                } catch (RuntimeException e) {
+                    Log.w(Const.LOG_TAG, "NETGUARD: ADB check before recovery failed: " + e);
+                }
+            }
             NetworkGuard.Outcome o = guard.recover();
             if (o != null) {
                 finish(o.cmdId, o.kind, NetCommandRules.toResult(o), null, SystemClock.elapsedRealtime());
@@ -340,7 +364,7 @@ public final class NetGuardCommands {
 
             @Override
             public String apply() throws Exception {
-                applyDns(NetState.dns(mode, a.path("host").asText(null)));
+                applyDns(NetState.dns(mode, a.path("host").asText(null)), false);
                 return null;
             }
         }, a.path("verifySeconds").asInt(0));
@@ -350,14 +374,55 @@ public final class NetGuardCommands {
         int sdk = Build.VERSION.SDK_INT;
         EthernetClasses.Entry cls = EthernetClasses.find(Build.MANUFACTURER, Build.MODEL, sdk);
         // the level is asked only when the shell route is the one in use (the probe talks to the local adbd)
-        com.hmdm.launcher.impressbox.shell.AdbShell.Level level = cls != null && EthernetShellRoute.ID.equals(cls.routeId)
+        boolean adbKeep = com.hmdm.launcher.impressbox.AdbPolicy.parseMode(
+                ServerSettings.get(context, com.hmdm.launcher.impressbox.AdbPolicy.SETTING_MODE))
+                == com.hmdm.launcher.impressbox.AdbPolicy.Mode.KEEP;
+        com.hmdm.launcher.impressbox.shell.AdbShell.Level level = cls != null && adbKeep
+                && EthernetShellRoute.ID.equals(cls.routeId)
                 ? ShellPrivilege.get(context).probe().level
                 : com.hmdm.launcher.impressbox.shell.AdbShell.Level.NONE;
-        EthernetPlan.Prepared p = EthernetPlan.prepare(r.args, cls, sdk, level, ethernetRoutes);
+        EthernetPlan.Prepared p = EthernetPlan.prepare(r.args, cls, sdk, level, ethernetRoutes, adbKeep,
+                this::ethernetAddresses, LINK_CLOCK);
         if (p.refusal != null) {
             return CommandOutcome.done(p.refusal);
         }
         return guarded(r, p.change, p.verifySeconds);
+    }
+
+    private static final EthernetLinkWait.Clock LINK_CLOCK = new EthernetLinkWait.Clock() {
+        @Override
+        public long nowMs() {
+            return SystemClock.elapsedRealtime();
+        }
+
+        @Override
+        public void sleep(long ms) throws InterruptedException {
+            Thread.sleep(ms);
+        }
+    };
+
+    /** The IPv4 addresses the Ethernet network of {@code iface} has now (its live LinkProperties). */
+    @SuppressWarnings("deprecation")
+    private List<String> ethernetAddresses(String iface) {
+        List<String> out = new ArrayList<>();
+        ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) {
+            return out;
+        }
+        for (android.net.Network n : cm.getAllNetworks()) {
+            android.net.NetworkCapabilities caps = cm.getNetworkCapabilities(n);
+            android.net.LinkProperties lp = cm.getLinkProperties(n);
+            if (caps == null || lp == null || !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+                    || (lp.getInterfaceName() != null && !lp.getInterfaceName().equals(iface))) {
+                continue;
+            }
+            for (android.net.LinkAddress a : lp.getLinkAddresses()) {
+                if (a.getAddress() instanceof java.net.Inet4Address) {
+                    out.add(a.getAddress().getHostAddress());
+                }
+            }
+        }
+        return out;
     }
 
     // ---- guard on its own thread
@@ -508,8 +573,8 @@ public final class NetGuardCommands {
         }
         for (int id : plan.remove) {
             if (!wm.removeNetwork(id)) {
-                // false is "removed now" nowhere: with a readable list the network may simply be gone already
-                if (plan.listUnknown || stillConfigured(wm, id)) {
+                // false is accepted only when a non-empty readable list does not hold the id (gone already)
+                if (!WifiRestoreRules.removalRefusalAcceptable(plan.listUnknown, id, currentNets(wm))) {
                     throw new IllegalStateException("removeNetwork " + id + " did not succeed");
                 }
             }
@@ -529,18 +594,18 @@ public final class NetGuardCommands {
         }
     }
 
+    /** The configured networks as the restore rules see them, null when the call failed. */
     @SuppressWarnings("deprecation")
-    private static boolean stillConfigured(WifiManager wm, int id) {
+    private static List<WifiRestoreRules.Net> currentNets(WifiManager wm) {
         List<WifiConfiguration> list = wm.getConfiguredNetworks();
         if (list == null) {
-            return true; // cannot tell: count it as still there
+            return null;
         }
+        List<WifiRestoreRules.Net> nets = new ArrayList<>();
         for (WifiConfiguration c : list) {
-            if (c.networkId == id) {
-                return true;
-            }
+            nets.add(new WifiRestoreRules.Net(c.networkId, c.SSID));
         }
-        return false;
+        return nets;
     }
 
     /** Location mode on and the permission the Wi-Fi list needs granted (the list is hidden from the app otherwise). */
@@ -657,7 +722,7 @@ public final class NetGuardCommands {
                 Settings.Global.getString(cr, "private_dns_specifier"));
     }
 
-    private void applyDns(String state) throws Exception {
+    private void applyDns(String state, boolean restoring) throws Exception {
         JsonNode s = NetState.parse(state);
         String mode = s.path("mode").asText("opportunistic");
         DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
@@ -676,10 +741,56 @@ public final class NetGuardCommands {
         } else {
             rc = dpm.setGlobalPrivateDnsModeOpportunistic(admin);
         }
+        if (restoring && DnsRestoreRules.fallBackToOpportunistic(mode,
+                rc == DevicePolicyManager.PRIVATE_DNS_SET_ERROR_HOST_NOT_SERVING)) {
+            // the old hostname is refused while the failed private DNS is current: put the unchecked mode back so the
+            // box has working DNS, say so, and try the hostname again later
+            if (dpm.setGlobalPrivateDnsModeOpportunistic(admin) != DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR) {
+                throw new IllegalStateException("the system refused opportunistic private DNS after the host check failed");
+            }
+            String host = s.path("host").asText();
+            Map<String, Object> p = new java.util.LinkedHashMap<>();
+            p.put("host", host);
+            ElkLog.event(context, "launcher.net.dns.restoredOpportunistic", "warn",
+                    "private DNS restored to opportunistic: the old hostname is not serving yet", p);
+            scheduleDnsHostRetry(admin, host, 0);
+            return;
+        }
         if (rc != DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR) {
             throw new IllegalStateException("the system refused the private DNS setting (code " + rc
                     + (rc == DevicePolicyManager.PRIVATE_DNS_SET_ERROR_HOST_NOT_SERVING ? ", host not serving DNS-over-TLS" : "")
                     + ")");
+        }
+    }
+
+    /** Tries the hostname again later (in-process; a restart of the launcher ends the tries and leaves opportunistic). */
+    private void scheduleDnsHostRetry(final ComponentName admin, final String host, final int n) {
+        long delay = DnsRestoreRules.hostRetryDelayMs(n);
+        if (delay < 0) {
+            return;
+        }
+        try {
+            retries.schedule(() -> {
+                try {
+                    if (!DnsRestoreRules.retryStillWanted(NetState.parse(currentDns()).path("mode").asText(""))) {
+                        return; // somebody changed the mode since
+                    }
+                    DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+                    int rc = dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, host);
+                    if (rc == DevicePolicyManager.PRIVATE_DNS_SET_NO_ERROR) {
+                        Map<String, Object> p = new java.util.LinkedHashMap<>();
+                        p.put("host", host);
+                        ElkLog.event(context, "launcher.net.dns.hostnameRestored", "info",
+                                "private DNS hostname put back after the fallback to opportunistic", p);
+                    } else {
+                        scheduleDnsHostRetry(admin, host, n + 1);
+                    }
+                } catch (RuntimeException e) {
+                    scheduleDnsHostRetry(admin, host, n + 1);
+                }
+            }, delay, TimeUnit.MILLISECONDS);
+        } catch (RuntimeException e) {
+            // the executor is gone: stay on opportunistic
         }
     }
 
@@ -696,7 +807,7 @@ public final class NetGuardCommands {
                     applyProxy(previous);
                     break;
                 case NetState.DNS:
-                    applyDns(previous);
+                    applyDns(previous, true);
                     break;
                 case NetState.ETHERNET:
                     EthernetChange.restore(previous, ethernetRoutes);

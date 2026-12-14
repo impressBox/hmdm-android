@@ -29,7 +29,8 @@ import java.util.concurrent.TimeUnit;
  * any number of times, so a task never ticks twice per period. A task registered before {@link #start} begins at
  * start; one registered later begins at once (its initial delay counted from the registration). Each task runs with a
  * fixed delay (never overlapping itself); two threads, so a slow check does not hold up the other task. A task that throws
- * is run again at the next period.
+ * is run again at the next period, whatever it threw (an Error from an odd vendor ROM included); the first failure of each
+ * error class per task goes to the {@link ErrorListener}, so the schedule survives and the cause is not lost.
  */
 public final class LauncherTicker {
 
@@ -40,12 +41,20 @@ public final class LauncherTicker {
         return SHARED;
     }
 
+    /** Told once per task and error class when a task body threw. Called on the ticker thread; must not throw. */
+    public interface ErrorListener {
+        void onTaskError(String task, Throwable error);
+    }
+
     private static final class Task {
+        final String name;
+        final java.util.Set<String> reportedClasses = new java.util.HashSet<>();
         final long initialDelayMs;
         final long periodMs;
         final Runnable body;
 
-        Task(long initialDelayMs, long periodMs, Runnable body) {
+        Task(String name, long initialDelayMs, long periodMs, Runnable body) {
+            this.name = name;
             this.initialDelayMs = initialDelayMs;
             this.periodMs = periodMs;
             this.body = body;
@@ -55,12 +64,17 @@ public final class LauncherTicker {
     private final Map<String, Task> tasks = new LinkedHashMap<>();
     private ScheduledThreadPoolExecutor executor;
     private boolean started;
+    private volatile ErrorListener errorListener;
+
+    public void setErrorListener(ErrorListener listener) {
+        this.errorListener = listener;
+    }
 
     public synchronized void register(String name, long initialDelayMs, long periodMs, Runnable body) {
         if (name == null || body == null || tasks.containsKey(name)) {
             return;
         }
-        Task t = new Task(Math.max(0, initialDelayMs), Math.max(1, periodMs), body);
+        Task t = new Task(name, Math.max(0, initialDelayMs), Math.max(1, periodMs), body);
         tasks.put(name, t);
         if (started) {
             schedule(t);
@@ -103,13 +117,29 @@ public final class LauncherTicker {
                 public void run() {
                     try {
                         t.body.run();
-                    } catch (RuntimeException e) {
-                        // keep the schedule alive
+                    } catch (Throwable e) {
+                        // keep the schedule alive: an uncaught Error would cancel this periodic task for good
+                        reportOnce(t, e);
                     }
                 }
             }, t.initialDelayMs, t.periodMs, TimeUnit.MILLISECONDS);
         } catch (RuntimeException rejected) {
             // stopped
+        }
+    }
+
+    private void reportOnce(Task t, Throwable e) {
+        boolean first;
+        synchronized (t.reportedClasses) {
+            first = t.reportedClasses.add(e.getClass().getName());
+        }
+        ErrorListener l = errorListener;
+        if (first && l != null) {
+            try {
+                l.onTaskError(t.name, e);
+            } catch (Throwable ignored) {
+                // the report must never end the task either
+            }
         }
     }
 }

@@ -130,4 +130,21 @@ public class AdbPolicyTest {
         assertEquals("boot", AdbPolicy.decide("on_demand", NOW + 5000, NOW, true, false).reason);
         assertEquals("no_session", AdbPolicy.decide("on_demand", 0, NOW, false, false).reason);
     }
+
+    @Test
+    public void netguardRecordKeepsAdbOpenInOffAndOnDemandAlsoAtBoot() {
+        AdbPolicy.Decision d = AdbPolicy.decide("on_demand", 0, NOW, true, false, true);
+        assertTrue(d.adbOpen);
+        assertEquals("netguard", d.reason);
+        assertFalse(d.restrictDebugging);
+        assertTrue(AdbPolicy.decide("off", 0, NOW, true, false, true).adbOpen);
+        assertEquals("netguard", AdbPolicy.decide("off", 0, NOW, false, false, true).reason);
+        assertEquals("keep", AdbPolicy.decide("keep", 0, NOW, true, false, true).reason);
+    }
+
+    @Test
+    public void withoutANetguardRecordTheOldDecisionsHold() {
+        assertEquals("boot", AdbPolicy.decide("on_demand", NOW + 5000, NOW, true, false, false).reason);
+        assertEquals("off", AdbPolicy.decide("off", 0, NOW, false, false, false).reason);
+    }
 }
