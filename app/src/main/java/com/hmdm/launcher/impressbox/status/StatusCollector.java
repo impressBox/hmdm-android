@@ -117,6 +117,10 @@ final class StatusCollector {
         s.player = player(context);
         s.vpn = VpnStatusSnapshot.current(context).toMap(); // never throws
         s.adb = adb(context);
+        // P6.1: first aid; absent until the keeper has read the mode once, shown as off/observe/act afterwards
+        s.firstAid = new StatusSnapshot.FirstAid();
+        s.firstAid.mode = com.hmdm.launcher.impressbox.firstaid.FirstAidKeeper.mode();
+        s.firstAid.restartsLastHour = com.hmdm.launcher.impressbox.firstaid.FirstAidKeeper.restartsLastHour();
         s.storage = storage();
         s.memory = memory(context);
         s.network = network(context);

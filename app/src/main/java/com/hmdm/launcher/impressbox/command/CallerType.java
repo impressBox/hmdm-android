@@ -18,7 +18,9 @@ package com.hmdm.launcher.impressbox.command;
 
 /** Who asked: a signed push, or the player over the local API. Both end in the same executor. */
 public enum CallerType {
-    PUSH("push"), LOCAL_API("localApi");
+    PUSH("push"), LOCAL_API("localApi"),
+    /** impressBox P6.1: the launcher's own first-aid reflexes; only startPlayer and restartPlayer (CommandPolicy.firstAidAllowed). */
+    FIRST_AID("firstAid");
 
     public final String label;
 

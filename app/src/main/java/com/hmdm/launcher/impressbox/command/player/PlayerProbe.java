@@ -35,19 +35,19 @@ import java.util.List;
  * 429 when asked twice within a second, which also means alive). A raw socket is used so the cleartext rules of the
  * network security config do not apply to loopback.
  */
-final class PlayerProbe {
+public final class PlayerProbe {
 
     static final int HEALTH_PORT = 3050;
 
     private final Context context;
     private final String pkg;
 
-    PlayerProbe(Context context, String pkg) {
+    public PlayerProbe(Context context, String pkg) {
         this.context = context;
         this.pkg = pkg;
     }
 
-    boolean healthy() {
+    public boolean healthy() {
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress("127.0.0.1", HEALTH_PORT), 1000);
             s.setSoTimeout(3000);
@@ -82,7 +82,7 @@ final class PlayerProbe {
     }
 
     /** The process id, {@link PlayerConfirmation#PID_NOT_RUNNING} when the list is trustworthy and has none. */
-    int pid() {
+    public int pid() {
         ActivityManager.RunningAppProcessInfo p = findProcess();
         if (p != null) {
             return p.pid;
@@ -90,7 +90,17 @@ final class PlayerProbe {
         return processListIsComplete() ? PlayerConfirmation.PID_NOT_RUNNING : PlayerConfirmation.PID_UNKNOWN;
     }
 
+    /** impressBox P6.1: the package in front, null when unknown (needs usage access). Same source as {@link #foreground}. */
+    public String topPackage() {
+        return topByUsageStats();
+    }
+
     private Boolean foregroundByUsageStats() {
+        String top = topByUsageStats();
+        return top == null ? null : top.equals(pkg);
+    }
+
+    private String topByUsageStats() {
         try {
             AppOpsManager ops = (AppOpsManager) context.getSystemService(Context.APP_OPS_SERVICE);
             if (ops == null || ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(),
@@ -114,7 +124,7 @@ final class PlayerProbe {
                     top = null;
                 }
             }
-            return top == null ? null : top.equals(pkg);
+            return top;
         } catch (Exception ex) {
             return null;
         }

@@ -101,6 +101,11 @@ public final class CommandPolicy {
                 && args.path("minutes").asInt(-1) == 0;
     }
 
+    /** impressBox P6.1: the only commands the launcher's first-aid reflexes may run (PLAN D6: no reboot, nothing else). */
+    public static boolean firstAidAllowed(String cmd) {
+        return "startPlayer".equals(cmd) || "restartPlayer".equals(cmd);
+    }
+
     /** The entry of a command, null when the name is not a command. */
     public static Entry get(String cmd) {
         return cmd == null ? null : TABLE.get(cmd);

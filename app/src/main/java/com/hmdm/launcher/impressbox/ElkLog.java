@@ -193,6 +193,8 @@ public final class ElkLog {
         u.start();
         // impressBox: launcher.status every 15 minutes on the uploader's own thread (P1.4)
         StatusHeartbeat.start(appContext, u);
+        // impressBox: first-aid reflexes (P6.1), also on the uploader's thread; mode off unless the configuration says otherwise
+        com.hmdm.launcher.impressbox.firstaid.FirstAidKeeper.start(appContext, u);
         uploader = u;
         return u;
     }
