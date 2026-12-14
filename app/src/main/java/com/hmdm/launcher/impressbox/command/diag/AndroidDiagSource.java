@@ -409,7 +409,7 @@ final class AndroidDiagSource implements DiagSource {
     }
 
     private static String runLogcat(List<String> cmd) throws Exception {
-        Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+        java.lang.Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
         try {
             InputStream in = p.getInputStream();
             String text = CappedReader.read(in, LOGCAT_READ_CAP);
