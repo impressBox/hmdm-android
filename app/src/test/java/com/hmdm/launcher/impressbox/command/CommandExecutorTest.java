@@ -102,6 +102,35 @@ public class CommandExecutorTest {
     }
 
     @Test
+    public void aConfigurationGateAnswersBeforeThePrivilegeCheck() {
+        // exec needs L2, the device has none, and the switch is off: the switch is what the caller must hear about
+        executor = new CommandExecutor(new DeviceEnv() {
+            @Override
+            public int sdk() {
+                return 34;
+            }
+
+            @Override
+            public boolean has(CommandPolicy.Level level) {
+                return level == CommandPolicy.Level.NONE;
+            }
+
+            @Override
+            public String reached() {
+                return "none";
+            }
+
+            @Override
+            public CommandResult gate(String cmd) {
+                return "exec".equals(cmd) ? CommandResult.of(CommandCode.MANAGED_BY_CONFIG, "switched off") : null;
+            }
+        }, () -> now, new LimitTracker(new File(tmp.getRoot(), "limits.txt")),
+                new PendingStore(new File(tmp.getRoot(), "pending.json")), e -> events.add(e.line));
+        handlers.register("exec", r -> CommandOutcome.done(CommandResult.ok("ran")));
+        assertEquals(CommandCode.MANAGED_BY_CONFIG, executor.execute(push("exec"), handlers).code);
+    }
+
+    @Test
     public void unknownCommandIsUnknown() {
         assertEquals(CommandCode.UNKNOWN_COMMAND, executor.execute(push("rm"), handlers).code);
     }

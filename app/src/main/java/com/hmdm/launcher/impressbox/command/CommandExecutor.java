@@ -64,6 +64,10 @@ public final class CommandExecutor {
             return finish(r, spec, began, CommandResult.of(CommandCode.UNSUPPORTED,
                     r.cmd + " needs Android API " + spec.minSdk + ", this device has " + env.sdk()));
         }
+        CommandResult gated = env.gate(r.cmd); // impressBox P3.7: configuration switches (remote_shell) come before privilege
+        if (gated != null) {
+            return finish(r, spec, began, gated);
+        }
         if (!env.has(spec.level)) {
             if (spec.level == CommandPolicy.Level.L0) {
                 return finish(r, spec, began, CommandResult.of(CommandCode.NOT_DEVICE_OWNER, "the launcher is not the device owner"));

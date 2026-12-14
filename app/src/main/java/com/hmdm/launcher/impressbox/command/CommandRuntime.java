@@ -23,6 +23,7 @@ import android.provider.Settings;
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.impressbox.command.player.PlayerCommands;
+import com.hmdm.launcher.impressbox.shell.ShellCommands;
 import com.hmdm.launcher.util.RemoteLogger;
 
 import java.io.File;
@@ -63,6 +64,8 @@ public final class CommandRuntime {
                 new LimitTracker(new File(dir, "limits.txt")), pending, sink);
         // P3.3: reboot, startPlayer, restartPlayer
         PlayerCommands.register(context, pushHandlers, pending, sink);
+        // P3.7: exec, getCapabilities, and the L2 force-stop of restartPlayer
+        ShellCommands.register(context, pushHandlers);
     }
 
     public static synchronized CommandRuntime get(Context context) {

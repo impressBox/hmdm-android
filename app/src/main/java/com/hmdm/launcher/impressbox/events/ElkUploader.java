@@ -196,6 +196,31 @@ public final class ElkUploader {
         }
     }
 
+    /**
+     * Queues the long output of one command as {@code launcher.diag.chunk} documents ({@link EventDocuments#diagChunks}:
+     * redacted, cut at 100 KB, one section). Returns at once; the chunks are queued on the worker thread, in order.
+     */
+    public void diag(final String diagId, final String cmd, final String actor, final String section,
+                     final String text, final boolean sectionTruncated) {
+        try {
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (!conditions.enabled()) {
+                        return;
+                    }
+                    for (BuiltDocument d : documents.current().diagChunks(diagId, cmd, actor, section, text,
+                            sectionTruncated)) {
+                        queue.append(d);
+                    }
+                    afterAppend();
+                }
+            });
+        } catch (RuntimeException rejected) {
+            // stopped: the chunks are lost, which is fine at shutdown
+        }
+    }
+
     /** Documents of the queue delivered (2xx) since this object was made. */
     /**
      * Runs {@code task} on the uploader's own thread after {@code initialDelayMs} and then every {@code periodMs} (measured from the

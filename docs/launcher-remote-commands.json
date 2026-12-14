@@ -177,7 +177,8 @@
         "permissions": "Array of String: the L1 permissions held, short names, for example READ_LOGS",
         "vendorAdapters": "Array of String: the adapters present on this device, for example hikvision-otap",
         "commands": "Object: command name to {available: boolean, reason: String, a code name, absent when available}. Only commands of this contract that the build knows. A command that needs a higher level, a newer Android or a switch in the configuration is listed as not available.",
-        "adbMode": "String: keep | on_demand | off"
+        "adbMode": "String: keep | on_demand | off",
+        "adb": "Object: status String ok | unreachable | unauthorized | error (what the launcher's local ADB client meets: unreachable = adbd closed, unauthorized = the launcher's key is not in adb_keys); port int (absent when none answered); publicKey String, the launcher's own ADB public key as a line of an adb_keys file (public half only), for the Writer to authorise"
       },
       "note": "Through the local API the existing getCapabilities() method keeps its list of names; this command is the long form."
     },
@@ -341,7 +342,7 @@
         "perSeconds": 3600
       },
       "args": {
-        "command": "String, required, 1-2000 characters: one shell command line, run as sh -c",
+        "command": "String, required, 1-2000 characters: one shell command line, run as sh -c. It has to match the allow-list of docs/launcher-adb-client.md as a whole, otherwise REFUSED",
         "timeoutSeconds": "int, optional, 1-120, default 30",
         "maxOutputBytes": "int, optional, 1024-262144, default 65536: stdout and stderr together",
         "asRoot": "boolean, optional, default false: run at L3"
@@ -353,7 +354,9 @@
         "outputBytes": "int: bytes produced before the cut",
         "truncated": "boolean",
         "level": "String: shell | root",
-        "tookMs": "long"
+        "tookMs": "long",
+        "tier": "String: read | act, the tier of the allow-list the command matched",
+        "sha256": "String: hex SHA-256 of the output kept (up to maxOutputBytes), so the chunked events can be checked against the result"
       },
       "refuses": "NEEDS_PRIVILEGE without L2, or without L3 when asRoot is true. MANAGED_BY_CONFIG until the configuration switches remote_shell on (compiled default off). A command that runs into the timeout is killed and answers FAILED with timedOut true.",
       "note": "Not interactive: no stdin, no terminal. One exec at a time; a second one is REFUSED. The command line is logged in full with the actor, so no secret belongs in it. Never offered through the local API."

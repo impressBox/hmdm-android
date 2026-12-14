@@ -118,6 +118,11 @@ public final class EventDocuments {
 
     // ---- long output -------------------------------------------------------------------------------------------
 
+    /** The text with secrets masked (the rules of {@link Redactor}), for callers that put output into a result. */
+    public static String redactText(String text) {
+        return Redactor.redactText(text);
+    }
+
     /**
      * Splits one section of a command's long output into launcher.diag.chunk documents (contract "chunking"):
      * the text is redacted, cut into chunks of at most 102 400 bytes (at line ends when a line fits, never inside

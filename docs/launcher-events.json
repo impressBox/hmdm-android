@@ -392,7 +392,7 @@
         "kiosk": "boolean: kiosk (lock task) mode is on",
         "player": "Object: pkg String; installed boolean; enabled boolean; version String; running boolean (absent when unknown)",
         "vpn": "Object: enabled boolean; state String down | up | connecting | notEnrolled; address String (absent before enrolment); handshakeAgeSec long (absent when there never was one); alwaysOn boolean",
-        "adb": "Object: adbMode String keep | on_demand | off; adbEnabled boolean; tcpPort int (0 when adbd does not listen on TCP); wirelessDebugging boolean; sessionOpen boolean; expiresAt long UTC seconds (present while a session is open)",
+        "adb": "Object: adbMode String keep | on_demand | off; adbEnabled boolean; tcpPort int (0 when adbd does not listen on TCP); wirelessDebugging boolean; sessionOpen boolean; expiresAt long UTC seconds (present while a session is open); publicKey String, the launcher's own ADB public key as an adb_keys line (public half only; absent when it could not be made)",
         "storage": "Object: freeBytes long; totalBytes long (the data partition)",
         "memory": "Object: availBytes long; totalBytes long; low boolean",
         "network": "Object: type String ethernet | wifi | cellular | none; validated boolean",

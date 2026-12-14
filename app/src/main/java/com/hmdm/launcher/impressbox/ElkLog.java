@@ -113,6 +113,29 @@ public final class ElkLog {
         }
     }
 
+    /**
+     * Queues the long output of a command as diag chunks (docs/launcher-events.md "Chunking"). Same switches as
+     * {@link #event}. Never throws.
+     */
+    public static void diag(Context context, String diagId, String cmd, String actor, String section, String text,
+                            boolean sectionTruncated) {
+        if (!isConfigured() || context == null || diagId == null) {
+            return;
+        }
+        try {
+            SettingsHelper settings = SettingsHelper.getInstance(context);
+            if (!ElkFilter.setting(settings.getAppPreference(context.getPackageName(), SETTING_ENABLED), true)) {
+                return;
+            }
+            ElkUploader u = uploader(context);
+            if (u != null) {
+                u.diag(diagId, cmd, actor, section, text, sectionTruncated);
+            }
+        } catch (RuntimeException ignored) {
+            // events must never break the caller
+        }
+    }
+
     // The first frame outside RemoteLogger and this class is the code that wrote the line
     private static boolean calledFromImpressbox() {
         for (StackTraceElement e : new Throwable().getStackTrace()) {

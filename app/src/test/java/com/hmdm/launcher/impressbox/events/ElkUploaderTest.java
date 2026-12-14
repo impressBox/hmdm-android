@@ -525,6 +525,34 @@ public class ElkUploaderTest {
     }
 
     @Test
+    public void diagChunksAreQueuedInOrderAndSent() throws Exception {
+        final ElkUploader u = uploader(fast(), 5000);
+        u.start();
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < 3000; i++) {
+            text.append("line number ").append(i).append(" of the command output, long enough to need several chunks\n");
+        }
+        u.diag("cmd-1", "exec", "user:1", "output", text.toString(), false);
+        u.event("launcher.cmd.result", "info", "after the chunks", new java.util.LinkedHashMap<String, Object>());
+        assertTrue(waitFor(new java.util.concurrent.Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                return u.sentDocuments() >= 3;
+            }
+        }, 10_000));
+        u.stop();
+        StringBuilder all = new StringBuilder();
+        for (Request r : requests) {
+            all.append(r.ungzipped());
+        }
+        String body = all.toString();
+        int chunk = body.indexOf("launcher.diag.chunk");
+        int result = body.indexOf("launcher.cmd.result");
+        assertTrue(chunk >= 0 && result > chunk);
+        assertTrue(body.contains("cmd-1"));
+    }
+
+    @Test
     public void workerRetriesAfterServerErrorsAndThenDelivers() throws Exception {
         status = 500;
         final ElkUploader u = uploader(fast(), 5000);
