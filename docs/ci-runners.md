@@ -76,7 +76,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `IMPRESSBOX_KEY_PASSWORD`      | the key password                                                       |
 | `IMPRESSBOX_REQUEST_SIGNATURE` | the Gradle property `impressboxRequestSignature` (server's shared secret) |
 | `IMPRESSBOX_LIBRARY_API_KEY`   | the Gradle property `impressboxLibraryApiKey`                          |
-| `IMPRESSBOX_VPN_SECRET`        | k8s-services `vpn/registrar-secret.sh`; without it the APK cannot enroll in the VPN by itself |
+| `IMPRESSBOX_VPN_SECRET`        | k8s-services `vpn/registrar-secret.sh`; required for a signed build (empty or `changeme*` fails it, F-07); an unsigned build is not checked |
 
 The key **must** be the one the shipped launcher is signed with. Android only installs an update
 signed with the same key, and the only other way in is to uninstall the launcher, which drops

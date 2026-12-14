@@ -105,6 +105,11 @@ public class PushNotificationProcessor {
             return;
         } else if (message.getMessageType().equals(PushMessage.TYPE_RUN_COMMAND)) {
             // Run a command-line script
+            // impressBox F-06: build flag ALLOW_PUSH_RUN_COMMAND (default true); false refuses and logs the push
+            if (!BuildConfig.ALLOW_PUSH_RUN_COMMAND) {
+                RemoteLogger.log(context, Const.LOG_WARN, "push_runCommand refused: disabled in this build");
+                return;
+            }
             executor.execute(() -> runCommand(context, message.getPayloadJSON()));
             return;
         } else if (message.getMessageType().equals(PushMessage.TYPE_REBOOT)) {
