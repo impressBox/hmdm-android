@@ -27,7 +27,6 @@ import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.impressbox.AdbPolicy;
 import com.hmdm.launcher.impressbox.ElkLog;
 import com.hmdm.launcher.impressbox.command.CommandCode;
-import com.hmdm.launcher.impressbox.command.CommandHandler;
 import com.hmdm.launcher.impressbox.command.CommandOutcome;
 import com.hmdm.launcher.impressbox.command.CommandPolicy;
 import com.hmdm.launcher.impressbox.command.CommandRequest;
@@ -69,8 +68,8 @@ public final class ShellCommands {
 
     public static void register(Context context, HandlerRegistry registry) {
         ShellCommands c = new ShellCommands(context.getApplicationContext(), registry);
-        registry.register("exec", c.exec);
-        registry.register("getCapabilities", c.capabilities);
+        registry.register("exec", c::runExec);
+        registry.register("getCapabilities", c::runCapabilities);
         PlayerCommands.setForceStopper(c.privilege); // P3.3 restartPlayer method forceStop
     }
 
@@ -79,8 +78,6 @@ public final class ShellCommands {
         SettingsHelper s = SettingsHelper.getInstance(context);
         return PlayerResolver.resolve(s.getConfig() == null ? null : s.getConfig().getMainApp(), context.getPackageName());
     }
-
-    private final CommandHandler exec = this::runExec;
 
     private CommandOutcome runExec(CommandRequest r) throws Exception {
         JsonNode a = r.args;
@@ -163,7 +160,7 @@ public final class ShellCommands {
         return new CommandResult(CommandCode.NEEDS_PRIVILEGE, "exec needs the shell level: " + why, data);
     }
 
-    private final CommandHandler capabilities = r -> {
+    private CommandOutcome runCapabilities(CommandRequest r) {
         AdbShell.Probe p = privilege.probe();
         ObjectNode data = CommandResult.newData();
         String level = ShellRules.levelName(p.level);
@@ -207,7 +204,7 @@ public final class ShellCommands {
             }
         }
         return CommandOutcome.done(new CommandResult(CommandCode.OK, "capabilities", data));
-    };
+    }
 
     private static String sha256(byte[] bytes) throws Exception {
         byte[] h = MessageDigest.getInstance("SHA-256").digest(bytes);
