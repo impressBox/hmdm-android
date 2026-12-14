@@ -69,7 +69,7 @@ public final class PlayerProbe {
     }
 
     /** True / false when known, null when the launcher cannot tell (no usage access and no process list). */
-    Boolean foreground() {
+    public Boolean foreground() {
         Boolean byUsage = foregroundByUsageStats();
         if (byUsage != null) {
             return byUsage;
