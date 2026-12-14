@@ -97,11 +97,13 @@ import com.hmdm.launcher.helper.CryptoHelper;
 import com.hmdm.launcher.helper.Initializer;
 import com.hmdm.launcher.helper.SettingsHelper;
 import com.hmdm.launcher.impressbox.KioskExitCode;
+import com.hmdm.launcher.impressbox.KioskRelock;
 import com.hmdm.launcher.impressbox.KioskSuspension;
 import com.hmdm.launcher.json.Application;
 import com.hmdm.launcher.json.DeviceInfo;
 import com.hmdm.launcher.json.RemoteFile;
 import com.hmdm.launcher.json.ServerConfig;
+import com.hmdm.launcher.pro.KioskController;
 import com.hmdm.launcher.pro.ProUtils;
 import com.hmdm.launcher.pro.service.CheckForegroundAppAccessibilityService;
 import com.hmdm.launcher.pro.service.CheckForegroundApplicationService;
@@ -293,7 +295,8 @@ public class MainActivity
                     break;
 
                 case KioskExitCode.ACTION_RESUME_KIOSK:
-                    resumeKiosk("the code typed on the remote control");
+                    String resumeReason = intent.getStringExtra(KioskExitCode.EXTRA_RESUME_REASON);
+                    resumeKiosk(resumeReason != null ? resumeReason : "the code typed on the remote control");
                     break;
 
                 case Const.ACTION_ADMIN_PANEL:
@@ -557,6 +560,13 @@ public class MainActivity
         super.onResume();
 
         isBackground = false;
+
+        if (pendingKioskResume != null) {
+            // A kiosk resume waited for the launcher to come to front; posted so it runs once this activity is resumed
+            String reason = pendingKioskResume;
+            pendingKioskResume = null;
+            handler.post(() -> resumeKiosk(reason));
+        }
 
         // On some Android firmwares, onResume is called before onCreate, so the fields are not initialized
         // Here we initialize all required fields to avoid crash at startup
@@ -1950,19 +1960,24 @@ public class MainActivity
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
+    // Launcher setting kiosk_restart_delay_ms: wait before starting the kiosk app; 0 = start at once
+    private int kioskRestartDelayMs() {
+        String kioskDelayStr = settingsHelper.getAppPreference(getPackageName(), "kiosk_restart_delay_ms");
+        try {
+            if (kioskDelayStr != null) {
+                return Integer.parseInt(kioskDelayStr);
+            }
+        } catch (/*NumberFormat*/Exception e) {
+        }
+        return 0;
+    }
+
     // Added an option to delay restarting the kiosk app
     // Because some apps need time to finish their work
     private boolean startKiosk(String kioskApp) {
         // impressBox hook: a player left hidden by an interrupted restartPlayer is unhidden (on a worker thread, not awaited)
         com.hmdm.launcher.impressbox.command.player.PlayerCommands.recoverHiddenPlayerAsync(this);
-        String kioskDelayStr = settingsHelper.getAppPreference(getPackageName(), "kiosk_restart_delay_ms");
-        int kioskDelay = 0;
-        try {
-            if (kioskDelayStr != null) {
-                kioskDelay = Integer.parseInt(kioskDelayStr);
-            }
-        } catch (/*NumberFormat*/Exception e) {
-        }
+        int kioskDelay = kioskRestartDelayMs();
         if (kioskDelay == 0) {
             // Standard flow: no delay as earlier
             return ProUtils.startCosuKioskMode(kioskApp, MainActivity.this, false);
@@ -2019,7 +2034,8 @@ public class MainActivity
 
     // Run default launcher (Headwind MDM) as if the user clicked Home button
     // Leaves kiosk mode (server "exit kiosk" command, or the code on the remote control) and shows the desktop.
-    // Kiosk mode stays off until the code is typed again, the kiosk_exit_minutes timeout, or a restart.
+    // Kiosk mode stays off until the code is typed again, the kiosk app is opened from the desktop (KioskRelock),
+    // the kiosk_exit_minutes timeout, or a restart.
     // The configuration whose kiosk flag exitKiosk() switched off, to switch it back on when the suspension ends
     private ServerConfig kioskSuspendedConfig = null;
 
@@ -2059,8 +2075,21 @@ public class MainActivity
         showContent(config);
     }
 
+    // A kiosk resume waiting for the launcher to come to front (see resumeKiosk)
+    private String pendingKioskResume = null;
+
     private void resumeKiosk(String reason) {
         handler.removeCallbacks(kioskSuspensionTimeout);
+        if (isBackground) {
+            // Android refuses startLockTask() for a task that is not in front ("Invalid task, not in foreground"),
+            // e.g. the code typed again in the player or the timeout: bring the launcher to front, resume in onResume
+            pendingKioskResume = reason;
+            Intent launcherIntent = new Intent(this, MainActivity.class);
+            launcherIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            startActivity(launcherIntent);
+            return;
+        }
+        boolean fromDesktop = KioskRelock.REASON_DESKTOP.equals(reason);
         KioskSuspension.end();
         ServerConfig config = settingsHelper.getConfig();
         // Only the configuration we switched off is switched back on; a newer one from the server is used as is
@@ -2071,9 +2100,61 @@ public class MainActivity
         if (config == null) {
             return;
         }
-        RemoteLogger.log(this, Const.LOG_INFO, "Kiosk suspension ended by " + reason
-                + (config.isKioskMode() ? "; kiosk mode resumed" : "; kiosk mode is off in the configuration"));
+        if (!config.isKioskMode()) {
+            RemoteLogger.log(this, Const.LOG_INFO, "Kiosk suspension ended by " + reason
+                    + "; kiosk mode is off in the configuration");
+            showContent(config);
+            if (fromDesktop) {
+                openKioskApp(config);
+            }
+            return;
+        }
         showContent(config);
+        // The lock task starts in showContent(), or kiosk_restart_delay_ms later
+        int delay = kioskRestartDelayMs();
+        if (delay == 0) {
+            checkKioskResumed(reason, fromDesktop);
+        } else {
+            handler.postDelayed(() -> checkKioskResumed(reason, fromDesktop), delay + 1000);
+        }
+    }
+
+    // The suspension only ends with the lock task really running; otherwise kiosk mode stays suspended (and the
+    // kiosk app the person opened from the desktop opens as usual), so nothing claims a kiosk that is not there
+    private void checkKioskResumed(String reason, boolean openKioskAppIfNotLocked) {
+        if (ProUtils.isKioskModeRunning(this)) {
+            RemoteLogger.log(this, Const.LOG_INFO, "Kiosk suspension ended by " + reason
+                    + "; kiosk mode resumed (lock task running)");
+            return;
+        }
+        ServerConfig config = settingsHelper.getConfig();
+        if (config == null) {
+            return;
+        }
+        if (config.isKioskMode()) {
+            kioskSuspendedConfig = config;
+            config.setKioskMode(false);
+        }
+        long ms = KioskSuspension.start(this);
+        handler.removeCallbacks(kioskSuspensionTimeout);
+        if (ms != Long.MAX_VALUE) {
+            handler.postDelayed(kioskSuspensionTimeout, ms + 1000);
+        }
+        RemoteLogger.log(this, Const.LOG_WARN, "Kiosk resume by " + reason
+                + " failed: the lock task did not start; kiosk stays off "
+                + (ms == Long.MAX_VALUE ? "until restart" : "for " + (ms / 60000) + " min"));
+        showContent(config);
+        if (openKioskAppIfNotLocked) {
+            openKioskApp(config);
+        }
+    }
+
+    private void openKioskApp(ServerConfig config) {
+        Intent intent = KioskController.getLaunchIntent(this, config.getMainApp());
+        if (intent != null) {
+            intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            startActivity(intent);
+        }
     }
 
     private void openDefaultLauncher() {
