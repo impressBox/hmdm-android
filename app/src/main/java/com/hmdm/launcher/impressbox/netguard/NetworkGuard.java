@@ -21,6 +21,7 @@ import com.hmdm.launcher.impressbox.command.CommandCode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -29,9 +30,12 @@ import java.util.concurrent.locks.ReentrantLock;
  *   <li>capture what is needed to put the old state back;</li>
  *   <li>write the pending record to disk (phase {@code prepared}) - only then apply;</li>
  *   <li>apply, record the refined restore state, phase {@code verifying};</li>
- *   <li>probe HMDM every few seconds for {@code verifySeconds}: first success keeps the change and clears the record;
- *       no success restores the old state and answers {@link CommandCode#ROLLED_BACK}.</li>
+ *   <li>probe HMDM every few seconds for {@code verifySeconds}: two successful probes a few seconds apart keep the
+ *       change and clear the record (one answer can come from a connection that is still the old one); no such pair
+ *       restores the old state and answers {@link CommandCode#ROLLED_BACK}.</li>
  * </ol>
+ * A restore that fails is retried inside the running process with a growing pause ({@link #retryDelayMs}) and again at
+ * every start, so a passing fault does not leave the box on the bad setting until the next restart.
  * A crash or a reboot in the middle leaves the record; {@link #recover()} at the next start restores (dead-man
  * restore), except for a restart inside the same boot and window while verifying: that resumes the wait.
  * One change at a time: a second {@link #run} while one is running or its record exists answers BUSY.
@@ -49,6 +53,8 @@ public final class NetworkGuard {
 
     static final long SETTLE_MS = 3_000;
     static final long PROBE_INTERVAL_MS = 5_000;
+    /** Pause between the two successful probes that keep a change. */
+    static final long CONFIRM_GAP_MS = 5_000;
     static final int RESTORE_TRIES = 3;
     static final long RESTORE_PAUSE_MS = 2_000;
 
@@ -71,6 +77,32 @@ public final class NetworkGuard {
 
         /** Does the change. Returns a refined restore state (the added network id, say) or null to keep the captured one. */
         String apply() throws Exception;
+
+        /**
+         * As {@link #apply()}, but the change may hand over what it learned while it works ({@link Progress#refine}),
+         * so the pending record holds it before the next system call (the id of a network just added, say). The
+         * default ignores the progress.
+         */
+        default String apply(Progress progress) throws Exception {
+            return apply();
+        }
+    }
+
+    /** Lets a running apply put a more exact restore state on disk at once. Throws when the record cannot be written. */
+    public interface Progress {
+        void refine(String previous) throws Exception;
+    }
+
+    /** Runs a task later, on a thread of its own, for the in-process restore retries. */
+    public interface Scheduler {
+        void schedule(long delayMs, Runnable task);
+    }
+
+    /** A restore that cannot work until something outside changes (a missing permission): not counted as a start. */
+    public static final class RestoreBlockedException extends Exception {
+        public RestoreBlockedException(String message) {
+            super(message);
+        }
     }
 
     /** The device: restore by kind, the HMDM probe, the boot and the clocks. */
@@ -80,6 +112,10 @@ public final class NetworkGuard {
 
         /** One lightweight authenticated request to the HMDM server (its own timeout); true when it answered. Never throws. */
         boolean hmdmReachable();
+
+        /** Waits (bounded) until the system part that {@code kind} restores through is ready, e.g. Wi-Fi after a boot. */
+        default void awaitReady(String kind) throws InterruptedException {
+        }
 
         BootSnapshot boot();
 
@@ -143,12 +179,35 @@ public final class NetworkGuard {
     private final GuardStore store;
     private final Device device;
     private final Events events;
+    private final Scheduler scheduler;
     private final ReentrantLock lock = new ReentrantLock();
+    private final AtomicBoolean retryScheduled = new AtomicBoolean();
+    private int retryCount;
 
+    /** A guard that never retries by itself (the retry then waits for the next start). */
     public NetworkGuard(GuardStore store, Device device, Events events) {
+        this(store, device, events, null);
+    }
+
+    public NetworkGuard(GuardStore store, Device device, Events events, Scheduler scheduler) {
         this.store = store;
         this.device = device;
         this.events = events;
+        this.scheduler = scheduler;
+    }
+
+    /** Pause before in-process restore retry number {@code n} (0-based): 1, 5, 15 minutes, then every hour. */
+    public static long retryDelayMs(int n) {
+        switch (n) {
+            case 0:
+                return 60_000L;
+            case 1:
+                return 5 * 60_000L;
+            case 2:
+                return 15 * 60_000L;
+            default:
+                return 60 * 60_000L;
+        }
     }
 
     /** True while a change runs or its record is on disk. */
@@ -207,12 +266,20 @@ public final class NetworkGuard {
             return new Outcome(Verdict.NOT_STARTED, cmdId, kind, previous, 0, 0, "cannot write the pending record", false);
         }
         emit(EVENT_STARTED, "info", "network change " + kind + " started", base(cmdId, kind, verifySeconds));
+        final GuardRecord[] current = {record};
         String refined;
         try {
-            refined = change.apply();
+            refined = change.apply(newState -> {
+                GuardRecord next = current[0].withPrevious(newState);
+                if (!store.write(next)) {
+                    throw new IllegalStateException("cannot write the pending record");
+                }
+                current[0] = next;
+            });
         } catch (Exception e) {
-            return restoreAfterFailure(record, "apply failed: " + e.getMessage());
+            return restoreAfterFailure(current[0], "apply failed: " + e.getMessage());
         }
+        record = current[0];
         if (refined != null) {
             record = record.withPrevious(refined);
         }
@@ -284,6 +351,7 @@ public final class NetworkGuard {
         long start = device.elapsedMs();
         long deadline = start + windowMs;
         int probes = 0;
+        boolean confirming = false; // the last probe answered; the next one must too
         if (!pause(Math.min(SETTLE_MS, windowMs))) {
             return rollback(record, probes, device.elapsedMs() - start, "interrupted", recovered);
         }
@@ -296,15 +364,24 @@ public final class NetworkGuard {
                 ok = false;
             }
             long waited = device.elapsedMs() - start;
-            if (ok) {
+            if (ok && confirming) {
                 store.clear();
                 Map<String, Object> p = base(record.cmdId, record.kind, record.verifySeconds);
                 p.put("probes", probes);
                 p.put("waitedMs", waited);
                 p.put("recovered", recovered);
-                emit(EVENT_KEPT, "info", "network change " + record.kind + " kept: HMDM answered", p);
+                emit(EVENT_KEPT, "info", "network change " + record.kind + " kept: HMDM answered twice", p);
                 return new Outcome(Verdict.KEPT, record.cmdId, record.kind, record.previous, probes, waited, "HMDM answered",
                         recovered);
+            }
+            confirming = ok;
+            if (ok) {
+                // the second answer is wanted even when it falls just past the window: a change that passed once is
+                // judged by two answers, not by the clock
+                if (!pause(CONFIRM_GAP_MS)) {
+                    return rollback(record, probes, device.elapsedMs() - start, "interrupted", recovered);
+                }
+                continue;
             }
             long remaining = deadline - device.elapsedMs();
             if (remaining <= 0) {
@@ -327,25 +404,22 @@ public final class NetworkGuard {
     }
 
     private Outcome rollback(GuardRecord record, int probes, long waited, String why, boolean recovered) {
-        String error = null;
-        for (int i = 0; i < RESTORE_TRIES; i++) {
+        if (recovered) {
             try {
-                device.restore(record.kind, record.previous);
-                error = null;
-                break;
-            } catch (Exception e) {
-                error = String.valueOf(e.getMessage());
-                if (i + 1 < RESTORE_TRIES && !pause(RESTORE_PAUSE_MS)) {
-                    break;
-                }
+                device.awaitReady(record.kind); // after a boot the Wi-Fi list may not be there yet
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (RuntimeException e) {
+                // restore will say what is wrong
             }
         }
+        RestoreError failure = tryRestore(record, RESTORE_TRIES);
         Map<String, Object> p = base(record.cmdId, record.kind, record.verifySeconds);
         p.put("reason", why);
         p.put("probes", probes);
         p.put("waitedMs", waited);
         p.put("recovered", recovered);
-        if (error == null) {
+        if (failure == null) {
             store.clear();
             boolean reachable;
             try {
@@ -358,13 +432,99 @@ public final class NetworkGuard {
             return new Outcome(Verdict.ROLLED_BACK, record.cmdId, record.kind, record.previous, probes, waited, why,
                     recovered);
         }
-        int attempts = record.restoreAttempts + 1;
+        // a restore that is blocked from outside (a missing permission) does not use up one of the starts
+        int attempts = failure.blocked ? record.restoreAttempts : record.restoreAttempts + 1;
         store.write(record.withRestoreAttempts(attempts));
-        p.put("error", error);
+        p.put("error", failure.message);
         p.put("attempts", attempts);
-        emit(EVENT_RESTORE_FAILED, "error", "network change " + record.kind + " could not be restored: " + error, p);
+        if (failure.blocked) {
+            p.put("blocked", true);
+        }
+        emit(EVENT_RESTORE_FAILED, "error", "network change " + record.kind + " could not be restored: " + failure.message, p);
+        scheduleRetry();
         return new Outcome(Verdict.ROLLBACK_FAILED, record.cmdId, record.kind, record.previous, probes, waited,
-                "restore failed: " + error, recovered);
+                "restore failed: " + failure.message, recovered);
+    }
+
+    private static final class RestoreError {
+        final String message;
+        final boolean blocked;
+
+        RestoreError(String message, boolean blocked) {
+            this.message = message;
+            this.blocked = blocked;
+        }
+    }
+
+    /** Null when the old state is back. A blocked restore stops at once: more tries would only repeat the refusal. */
+    private RestoreError tryRestore(GuardRecord record, int tries) {
+        RestoreError error = null;
+        for (int i = 0; i < tries; i++) {
+            try {
+                device.restore(record.kind, record.previous);
+                return null;
+            } catch (RestoreBlockedException e) {
+                return new RestoreError(String.valueOf(e.getMessage()), true);
+            } catch (Exception e) {
+                error = new RestoreError(String.valueOf(e.getMessage()), false);
+                if (i + 1 < tries && !pause(RESTORE_PAUSE_MS)) {
+                    break;
+                }
+            }
+        }
+        return error;
+    }
+
+    private void scheduleRetry() {
+        if (scheduler == null || !retryScheduled.compareAndSet(false, true)) {
+            return;
+        }
+        long delay = retryDelayMs(retryCount);
+        try {
+            scheduler.schedule(delay, this::retryRestore);
+        } catch (RuntimeException e) {
+            retryScheduled.set(false);
+        }
+    }
+
+    /**
+     * One in-process retry of a restore that failed (runs on the scheduler's thread). Does nothing when the record is
+     * gone or is not a failed restore (a change still running, or a record for the next start to handle).
+     */
+    void retryRestore() {
+        retryScheduled.set(false);
+        if (!lock.tryLock()) {
+            scheduleRetry();
+            return;
+        }
+        try {
+            if (!store.exists()) {
+                retryCount = 0;
+                return;
+            }
+            GuardRecord record = store.read();
+            if (record == null || !GuardRecord.RESTORING.equals(record.phase)) {
+                retryCount = 0;
+                return;
+            }
+            retryCount++;
+            RestoreError failure = tryRestore(record, 1);
+            Map<String, Object> p = base(record.cmdId, record.kind, record.verifySeconds);
+            p.put("retry", retryCount);
+            if (failure == null) {
+                store.clear();
+                retryCount = 0;
+                emit(EVENT_ROLLED_BACK, "warn", "network change " + record.kind + " restored by a later retry", p);
+                return;
+            }
+            p.put("error", failure.message);
+            p.put("attempts", record.restoreAttempts);
+            emit(EVENT_RESTORE_FAILED, "error", "network change " + record.kind + " restore retry " + retryCount
+                    + " failed: " + failure.message, p);
+            scheduleRetry();
+        } finally {
+            lock.unlock();
+        }
     }
 
     private Outcome busy(String cmdId, String kind, String why) {

@@ -149,7 +149,7 @@ public class WakeOnLanKeeper {
         }
         try {
             SettingsHelper settingsHelper = SettingsHelper.getInstance(context);
-            String enabled = settingsHelper.getAppPreference(context.getPackageName(), SETTING_ENABLED);
+            String enabled = ServerSettings.get(settingsHelper, context, SETTING_ENABLED);
             if (enabled != null && ("false".equalsIgnoreCase(enabled.trim()) || "0".equals(enabled.trim()))) {
                 return;
             }
@@ -182,7 +182,7 @@ public class WakeOnLanKeeper {
             }
 
             // 2. Keys given by the server, written as they are
-            String extra = settingsHelper.getAppPreference(context.getPackageName(), SETTING_EXTRA_KEYS);
+            String extra = ServerSettings.get(settingsHelper, context, SETTING_EXTRA_KEYS);
             for (String[] kv : parseExtraKeys(extra)) {
                 String ns = kv[0], key = kv[1], wanted = kv[2];
                 String id = ns + ":" + key;

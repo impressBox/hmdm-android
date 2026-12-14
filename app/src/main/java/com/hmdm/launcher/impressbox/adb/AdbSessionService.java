@@ -16,6 +16,7 @@
 
 package com.hmdm.launcher.impressbox.adb;
 
+import com.hmdm.launcher.impressbox.ServerSettings;
 import android.content.Context;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -101,7 +102,7 @@ public final class AdbSessionService {
     /** Value of a launcher setting from the HMDM configuration, null when absent or unreadable. */
     public String setting(String key) {
         try {
-            return SettingsHelper.getInstance(context).getAppPreference(context.getPackageName(), key);
+            return ServerSettings.get(context, key);
         } catch (Exception e) {
             Log.w(Const.LOG_TAG, "ADB: cannot read " + key + ": " + e.getMessage());
             return null;
