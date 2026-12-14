@@ -181,7 +181,7 @@ final class AndroidDiagSource implements DiagSource {
                 if (Boolean.TRUE.equals(f.hidden)) {
                     f.installed = true; // hidden counts as uninstalled for the package manager
                 }
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException | PackageManager.NameNotFoundException ignored) {
                 // stays unknown
             }
         }
