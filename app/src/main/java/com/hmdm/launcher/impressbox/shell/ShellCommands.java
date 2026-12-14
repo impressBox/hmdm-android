@@ -159,6 +159,7 @@ public final class ShellCommands {
         data.put("adb", p.status.name().toLowerCase(java.util.Locale.ROOT));
         String why = p.status == AdbShell.Status.UNAUTHORIZED
                 ? "adbd does not accept the launcher's key (adb_keys)"
+                : p.status == AdbShell.Status.UNTRUSTED ? "the local ADB peer could not prove it is the system's adbd"
                 : p.status == AdbShell.Status.UNREACHABLE ? "adbd is not reachable on this device (ADB closed; adbSession opens it)"
                 : "the local ADB does not give a shell: " + p.detail;
         return new CommandResult(CommandCode.NEEDS_PRIVILEGE, "exec needs the shell level: " + why, data);

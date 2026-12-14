@@ -46,6 +46,10 @@ final class FakeAdbd implements AutoCloseable {
     volatile int pieceBytes = 0;
     /** Do not even answer the CNXN (a port that is open but not adb). */
     volatile boolean silent = false;
+    /** The global settings of the fake system, written by "settings put global". */
+    final java.util.Map<String, String> settings = new java.util.concurrent.ConcurrentHashMap<>();
+    /** An impostor: says exit 0 to a settings write and keeps nothing. */
+    volatile boolean ignoreSettingsWrites = false;
     final List<String> services = Collections.synchronizedList(new ArrayList<String>());
     final AtomicInteger connections = new AtomicInteger();
     final AtomicInteger authFailures = new AtomicInteger();
@@ -160,6 +164,15 @@ final class FakeAdbd implements AutoCloseable {
                 body = (uid + "\n").getBytes(StandardCharsets.UTF_8);
             } else if (userCmd.equals("echo hi")) {
                 body = "hi\n".getBytes(StandardCharsets.UTF_8);
+            } else if (userCmd.startsWith("settings put global ")) {
+                String[] w = userCmd.split(" ");
+                if (!ignoreSettingsWrites) {
+                    settings.put(w[3], w[4]);
+                }
+                body = new byte[0];
+            } else if (userCmd.startsWith("settings delete global ")) {
+                settings.remove(userCmd.split(" ")[3]);
+                body = new byte[0];
             } else if (userCmd.equals("fail")) {
                 body = "boom\n".getBytes(StandardCharsets.UTF_8);
                 code = 3;
