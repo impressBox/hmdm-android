@@ -385,12 +385,14 @@
       "payload": {
         "uptimeMs": "long",
         "bootCount": "long: absent when the device has none",
+        "bootEpoch": "long: UTC seconds of the boot (now minus uptime); only as right as the device clock",
         "deviceOwner": "boolean",
+        "deviceIdSource": "String: where the document's deviceId came from: player | computed-mac | computed-serial | computed-androidid; absent while there is no deviceId",
         "level": "String: owner | shell | root | none, the privilege level reached, as getCapabilities reports it",
         "permissions": "String[]: the L1 permissions held, short names, for example READ_LOGS",
         "vendorAdapters": "String[]: the vendor adapters present on this device; empty when none",
         "homePackage": "String: the package that holds HOME",
-        "foregroundPackage": "String: absent when the launcher cannot read it",
+        "foregroundPackage": "String: best effort: the package UsageStats says is in front when the launcher has usage access, else the launcher itself when its own process is in front, else absent",
         "kiosk": "boolean: kiosk (lock task) mode is on",
         "player": "Object: pkg String; installed boolean; enabled boolean; version String; running boolean (absent when unknown)",
         "vpn": "Object: enabled boolean; state String down | up | connecting | notEnrolled; address String (absent before enrolment); handshakeAgeSec long (absent when there never was one); alwaysOn boolean",
@@ -414,7 +416,7 @@
         "message": "Status: player 2.1.21 running, VPN up (handshake 48 s), ADB off, 5.1 GB free",
         "action": {
           "type": "launcher.status",
-          "payload": "{\"v\":1,\"uptimeMs\":941250,\"bootCount\":212,\"deviceOwner\":true,\"level\":\"owner\",\"permissions\":[\"READ_LOGS\",\"DUMP\"],\"vendorAdapters\":[],\"homePackage\":\"com.hmdm.launcher\",\"foregroundPackage\":\"com.impressplayer\",\"kiosk\":false,\"player\":{\"pkg\":\"com.impressplayer\",\"installed\":true,\"enabled\":true,\"version\":\"2.1.21\",\"running\":true},\"vpn\":{\"enabled\":true,\"state\":\"up\",\"address\":\"192.0.2.12\",\"handshakeAgeSec\":48,\"alwaysOn\":true},\"adb\":{\"adbMode\":\"on_demand\",\"adbEnabled\":false,\"tcpPort\":0,\"wirelessDebugging\":false,\"sessionOpen\":false},\"storage\":{\"freeBytes\":5476083302,\"totalBytes\":12884901888},\"memory\":{\"availBytes\":812646400,\"totalBytes\":2064424960,\"low\":false},\"network\":{\"type\":\"ethernet\",\"validated\":true},\"mdm\":{\"lastSyncAgeSec\":312,\"failuresInRow\":0},\"firstAid\":{\"mode\":\"observe\",\"restartsLastHour\":0},\"queue\":{\"pending\":3,\"droppedSinceBoot\":0}}"
+          "payload": "{\"v\":1,\"uptimeMs\":941250,\"bootCount\":212,\"bootEpoch\":1797235158,\"deviceOwner\":true,\"deviceIdSource\":\"player\",\"level\":\"owner\",\"permissions\":[\"READ_LOGS\",\"DUMP\"],\"vendorAdapters\":[],\"homePackage\":\"com.hmdm.launcher\",\"foregroundPackage\":\"com.impressplayer\",\"kiosk\":false,\"player\":{\"pkg\":\"com.impressplayer\",\"installed\":true,\"enabled\":true,\"version\":\"2.1.21\",\"running\":true},\"vpn\":{\"enabled\":true,\"state\":\"up\",\"address\":\"192.0.2.12\",\"handshakeAgeSec\":48,\"alwaysOn\":true},\"adb\":{\"adbMode\":\"on_demand\",\"adbEnabled\":false,\"tcpPort\":0,\"wirelessDebugging\":false,\"sessionOpen\":false},\"storage\":{\"freeBytes\":5476083302,\"totalBytes\":12884901888},\"memory\":{\"availBytes\":812646400,\"totalBytes\":2064424960,\"low\":false},\"network\":{\"type\":\"ethernet\",\"validated\":true},\"mdm\":{\"lastSyncAgeSec\":312,\"failuresInRow\":0},\"firstAid\":{\"mode\":\"observe\",\"restartsLastHour\":0},\"queue\":{\"pending\":3,\"droppedSinceBoot\":0}}"
         },
         "timestamp": "12-14 10:15:00.000",
         "ts": 1797236100000
