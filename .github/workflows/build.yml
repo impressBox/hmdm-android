@@ -15,7 +15,7 @@ name: Build APK
 on:
   push:
     branches: ['**']
-    tags: ['v*']
+    tags: ['v*', '6.*']
   pull_request:
   workflow_dispatch:
 
