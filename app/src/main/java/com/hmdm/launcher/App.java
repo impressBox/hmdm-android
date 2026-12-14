@@ -31,6 +31,7 @@ import java.io.FileInputStream;
 
 import com.hmdm.launcher.impressbox.AdbKeeper;
 import com.hmdm.launcher.impressbox.WakeOnLanKeeper;
+import com.hmdm.launcher.impressbox.command.CommandRuntime;
 import com.hmdm.launcher.impressbox.DeviceSetup;
 import com.hmdm.launcher.impressbox.vpn.VpnKeeper;
 import com.hmdm.launcher.impressbox.vpn.VpnTunnel;
@@ -65,6 +66,9 @@ public class App extends Application {
 
         // impressBox: find the vendor's Wake-on-LAN switch and keep it on (checked now and every 30 minutes)
         WakeOnLanKeeper.start(this);
+
+        // impressBox: send the results of remote commands that were waiting for a reboot or a restart
+        new Thread(() -> CommandRuntime.resolvePending(this), "impressbox-cmd-pending").start();
 
         // impressBox: remote-access WireGuard VPN (always-on, runs in the ":vpn" process)
         VpnKeeper.start(this);

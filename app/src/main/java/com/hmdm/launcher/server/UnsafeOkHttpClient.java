@@ -46,6 +46,8 @@ public class UnsafeOkHttpClient {
                     connectTimeout( Const.CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS ).
                     readTimeout( Const.CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS ).
                     writeTimeout( Const.CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS );
+            // impressBox: server time (Date header) for the signed remote commands
+            builder.addInterceptor(new com.hmdm.launcher.impressbox.command.ServerDateInterceptor());
             builder.sslSocketFactory(sslSocketFactory, (X509TrustManager)trustAllCerts[0]);
             builder.hostnameVerifier(new HostnameVerifier() {
                 @Override
