@@ -90,12 +90,12 @@ public class StatusPayloadTest {
         s.player.enabled = true;
         s.player.version = "2.1.21";
         s.player.running = true;
-        s.vpn = new StatusSnapshot.Vpn();
-        s.vpn.enabled = true;
-        s.vpn.state = "up";
-        s.vpn.address = "192.0.2.12";
-        s.vpn.handshakeAgeSec = 48L;
-        s.vpn.alwaysOn = true;
+        s.vpn = new java.util.LinkedHashMap<>();
+        s.vpn.put("enabled", true);
+        s.vpn.put("state", "up");
+        s.vpn.put("address", "192.0.2.12");
+        s.vpn.put("handshakeAgeSec", 48L);
+        s.vpn.put("alwaysOn", true);
         s.adb = new StatusSnapshot.Adb();
         s.adb.adbMode = "on_demand";
         s.adb.adbEnabled = false;
@@ -124,9 +124,13 @@ public class StatusPayloadTest {
         return s;
     }
 
+    private static BuiltDocument document(EventDocuments d, StatusSnapshot s) {
+        return d.event(StatusPayload.TYPE, EventDocuments.SEVERITY_INFO, StatusPayload.message(s), StatusPayload.build(s));
+    }
+
     @Test
     public void fullSnapshotReproducesTheContractExample() throws IOException {
-        BuiltDocument built = StatusPayload.document(documents(), full());
+        BuiltDocument built = document(documents(), full());
         JsonNode actual = MAPPER.readTree(built.json);
         assertEquals(example, actual);
         assertEquals(example.get("action").get("payload").asText(), actual.get("action").get("payload").asText());
@@ -140,13 +144,11 @@ public class StatusPayloadTest {
         s.deviceOwner = false;
         s.player = new StatusSnapshot.Player();
         s.player.pkg = "com.impressplayer";
-        s.vpn = new StatusSnapshot.Vpn();
+        s.vpn = new java.util.LinkedHashMap<>();
         Map<String, Object> p = StatusPayload.build(s);
         assertEquals(Arrays.asList("uptimeMs", "deviceOwner", "player", "vpn"), Arrays.asList(p.keySet().toArray()));
         assertFalse(((Map<?, ?>) p.get("player")).containsKey("version"));
         assertFalse(((Map<?, ?>) p.get("player")).containsKey("running"));
-        assertFalse(((Map<?, ?>) p.get("vpn")).containsKey("handshakeAgeSec"));
-        assertFalse(((Map<?, ?>) p.get("vpn")).containsKey("state"));
         assertFalse(p.containsValue(null));
     }
 
@@ -155,7 +157,8 @@ public class StatusPayloadTest {
         StatusSnapshot s = new StatusSnapshot();
         s.player = new StatusSnapshot.Player();
         s.player.installed = false;
-        s.vpn = new StatusSnapshot.Vpn();
+        s.vpn = new java.util.LinkedHashMap<>();
+        s.vpn.put("enabled", false);
         s.adb = new StatusSnapshot.Adb();
         s.adb.adbEnabled = true;
         s.adb.tcpPort = 5555;
@@ -171,8 +174,8 @@ public class StatusPayloadTest {
     @Test
     public void deviceIdIsInTheDocumentOnlyWhenKnown() throws IOException {
         EventDocuments d = documents();
-        assertEquals("3f9c1e0b7a6d4c52", MAPPER.readTree(StatusPayload.document(d, full()).json).get("deviceId").asText());
+        assertEquals("3f9c1e0b7a6d4c52", MAPPER.readTree(document(d, full()).json).get("deviceId").asText());
         d.setDeviceId(null);
-        assertFalse(MAPPER.readTree(StatusPayload.document(d, full()).json).has("deviceId"));
+        assertFalse(MAPPER.readTree(document(d, full()).json).has("deviceId"));
     }
 }

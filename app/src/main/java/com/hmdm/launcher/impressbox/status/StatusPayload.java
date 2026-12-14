@@ -15,9 +15,6 @@
  */
 package com.hmdm.launcher.impressbox.status;
 
-import com.hmdm.launcher.impressbox.events.BuiltDocument;
-import com.hmdm.launcher.impressbox.events.EventDocuments;
-
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -28,11 +25,6 @@ public final class StatusPayload {
     public static final String TYPE = "launcher.status";
 
     private StatusPayload() {
-    }
-
-    /** The finished launcher.status document (severity info). */
-    public static BuiltDocument document(EventDocuments documents, StatusSnapshot s) {
-        return documents.event(TYPE, EventDocuments.SEVERITY_INFO, message(s), build(s));
     }
 
     /** The payload map ("v" is added by EventDocuments). Unknown (null) values are left out; nested objects are left out when empty. */
@@ -60,14 +52,7 @@ public final class StatusPayload {
             p.put("player", m);
         }
         if (s.vpn != null) {
-            StatusSnapshot.Vpn x = s.vpn;
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("enabled", x.enabled);
-            put(m, "state", x.state);
-            put(m, "address", x.address);
-            put(m, "handshakeAgeSec", x.handshakeAgeSec);
-            put(m, "alwaysOn", x.alwaysOn);
-            p.put("vpn", m);
+            p.put("vpn", s.vpn);
         }
         if (s.adb != null) {
             StatusSnapshot.Adb x = s.adb;
@@ -136,15 +121,15 @@ public final class StatusPayload {
             b.append(!pl.enabled ? "disabled" : pl.running == null ? "enabled" : pl.running ? "running" : "not running");
         }
         b.append(", VPN ");
-        StatusSnapshot.Vpn v = s.vpn;
+        Map<String, Object> v = s.vpn;
         if (v == null) {
             b.append("unknown");
-        } else if (!v.enabled) {
+        } else if (Boolean.FALSE.equals(v.get("enabled"))) {
             b.append("off");
         } else {
-            b.append(v.state == null ? "on" : v.state);
-            if (v.handshakeAgeSec != null) {
-                b.append(" (handshake ").append(v.handshakeAgeSec).append(" s)");
+            b.append(v.get("state") == null ? "on" : v.get("state"));
+            if (v.get("handshakeAgeSec") != null) {
+                b.append(" (handshake ").append(v.get("handshakeAgeSec")).append(" s)");
             }
         }
         b.append(", ADB ");

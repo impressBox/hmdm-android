@@ -16,6 +16,7 @@
 package com.hmdm.launcher.impressbox.status;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * What the launcher knows about itself and the device at one moment (the payload of launcher.status, docs/launcher-events.json).
@@ -41,7 +42,8 @@ public final class StatusSnapshot {
     public Boolean kiosk;
 
     public Player player;
-    public Vpn vpn;
+    /** The "vpn" object, from VpnStatusSnapshot.toMap(); null when unknown. */
+    public Map<String, Object> vpn;
     public Adb adb;
     public Storage storage;
     public Memory memory;
@@ -56,16 +58,6 @@ public final class StatusSnapshot {
         public boolean enabled;
         public String version;
         public Boolean running;
-    }
-
-    public static final class Vpn {
-        public boolean enabled;
-        /** down | up | connecting | notEnrolled; null until VpnKeeper exposes it (P2.1). */
-        public String state;
-        public String address;
-        /** Seconds since the last WireGuard handshake; null when unknown or there never was one (P2.1). */
-        public Long handshakeAgeSec;
-        public Boolean alwaysOn;
     }
 
     public static final class Adb {

@@ -42,13 +42,9 @@ import com.hmdm.launcher.impressbox.AdbKeeper;
 import com.hmdm.launcher.impressbox.AdbPolicy;
 import com.hmdm.launcher.impressbox.command.player.PlayerResolver;
 import com.hmdm.launcher.impressbox.identity.PlayerDeviceIdProvider;
-import com.hmdm.launcher.impressbox.vpn.VpnEnrollment;
-import com.hmdm.launcher.impressbox.vpn.VpnFiles;
-import com.hmdm.launcher.impressbox.vpn.VpnKeeper;
+import com.hmdm.launcher.impressbox.vpn.VpnStatusSnapshot;
 import com.hmdm.launcher.pro.ProUtils;
 import com.hmdm.launcher.util.Utils;
-
-import org.json.JSONObject;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -62,7 +58,7 @@ import java.net.Socket;
  *   process importance (only "the launcher itself is in front" is known); otherwise absent. A normal app cannot see other apps' tasks.
  * - privilege level: "owner" when the launcher is device owner, else "none". L1/L2/L3 (P3.6/P3.7) are not built yet, so no
  *   "shell"/"root" and no permissions list. TODO P3.6/P3.7: ask the privilege code for the level and the held permissions.
- * - VPN: the tunnel process's status file through VpnFiles (see {@link VpnStatusMapper}).
+ * - VPN: VpnStatusSnapshot (P2.1).
  */
 final class StatusCollector {
 
@@ -105,7 +101,7 @@ final class StatusCollector {
             warn("kiosk", e);
         }
         s.player = player(context);
-        s.vpn = vpn(context, nowMs);
+        s.vpn = VpnStatusSnapshot.current(context).toMap(); // never throws
         s.adb = adb(context);
         s.storage = storage();
         s.memory = memory(context);
@@ -200,30 +196,6 @@ final class StatusCollector {
             return true;
         } catch (Exception e) {
             return false;
-        }
-    }
-
-    private static StatusSnapshot.Vpn vpn(Context context, long nowMs) {
-        try {
-            SettingsHelper settings = SettingsHelper.getInstance(context);
-            String setting = settings.getAppPreference(context.getPackageName(), VpnKeeper.SETTING_ENABLED);
-            boolean enabled = setting == null || setting.trim().isEmpty() ? VpnEnrollment.isAvailable()
-                    : "true".equalsIgnoreCase(setting.trim());
-            JSONObject registration = VpnFiles.readRegistration(context);
-            String address = registration == null ? settings.getAppPreference(context.getPackageName(), VpnKeeper.SETTING_ADDRESS)
-                    : registration.optString("address", null);
-            boolean enrolled = address != null && !address.trim().isEmpty();
-            JSONObject status = VpnFiles.readStatus(context);
-            StatusSnapshot.Vpn v = VpnStatusMapper.map(enabled, enrolled, status == null ? null : status.optString("state", null),
-                    status != null && status.optBoolean("configured", false), status == null ? 0 : status.optLong("time", 0),
-                    status == null ? 0 : status.optLong("handshake", 0), nowMs);
-            if (enrolled) {
-                v.address = address.trim().replaceFirst("/\\d+$", "");
-            }
-            return v;
-        } catch (RuntimeException e) {
-            warn("vpn", e);
-            return null;
         }
     }
 

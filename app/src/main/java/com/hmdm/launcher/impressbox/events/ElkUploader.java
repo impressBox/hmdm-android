@@ -197,28 +197,6 @@ public final class ElkUploader {
     }
 
     /** Documents of the queue delivered (2xx) since this object was made. */
-    /** Builds one document. Called on the worker thread with the current document builder. */
-    public interface EventBuilder {
-        BuiltDocument build(EventDocuments documents);
-    }
-
-    /**
-     * Queues one document made by {@code builder} (a structured event). Same rules as {@link #log}: asynchronous, dropped when the
-     * uploader is disabled or stopped. A builder that throws loses only its own document.
-     */
-    public void emit(final EventBuilder builder) {
-        try {
-            executor.execute(new Runnable() {
-                @Override
-                public void run() {
-                    emitNow(builder);
-                }
-            });
-        } catch (RuntimeException rejected) {
-            // stopped
-        }
-    }
-
     /**
      * Runs {@code task} on the uploader's own thread after {@code initialDelayMs} and then every {@code periodMs} (measured from the
      * end of the previous run). Used by the heartbeat, so no second always-running thread exists. A task that throws is run again at
@@ -244,17 +222,6 @@ public final class ElkUploader {
     /** Documents waiting in the queue (for the heartbeat). */
     public int pendingDocuments() {
         return queue.size();
-    }
-
-    private void emitNow(EventBuilder builder) {
-        if (!conditions.enabled()) {
-            return;
-        }
-        BuiltDocument d = builder.build(documents.current());
-        if (d != null) {
-            queue.append(d);
-            afterAppend();
-        }
     }
 
     public long sentDocuments() {

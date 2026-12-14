@@ -17,7 +17,7 @@ package com.hmdm.launcher.impressbox.status;
 
 import android.content.Context;
 
-import com.hmdm.launcher.impressbox.events.BuiltDocument;
+import com.hmdm.launcher.impressbox.ElkLog;
 import com.hmdm.launcher.impressbox.events.ElkUploader;
 import com.hmdm.launcher.impressbox.events.EventDocuments;
 
@@ -47,12 +47,8 @@ public final class StatusHeartbeat {
 
     /** Collects and queues one status event now. Worker thread only (blocking reads). */
     public static void sendNow(Context context, ElkUploader uploader) {
-        final StatusSnapshot snapshot = StatusCollector.collect(context, uploader.pendingDocuments());
-        uploader.emit(new ElkUploader.EventBuilder() {
-            @Override
-            public BuiltDocument build(EventDocuments documents) {
-                return StatusPayload.document(documents, snapshot);
-            }
-        });
+        StatusSnapshot snapshot = StatusCollector.collect(context, uploader.pendingDocuments());
+        ElkLog.event(context, StatusPayload.TYPE, EventDocuments.SEVERITY_INFO, StatusPayload.message(snapshot),
+                StatusPayload.build(snapshot));
     }
 }
