@@ -41,8 +41,10 @@ import java.util.zip.CRC32;
  *   (temporary file, then rename) when it has grown to twice the byte limit and at start when anything in it was
  *   not valid. A truncated last line or a damaged line is skipped, every other line is kept, and the loss is
  *   reported as a corruptFile drop.
- * - "Z crc reason" says the drop counts of that reason were handed out (takeDropped): they are not counted again
- *   after a restart. Appending it is the only file work takeDropped does.
+ * - "Z crc reason count" says that count drops of that reason were acknowledged (acknowledgeDropped, after the log
+ *   server answered 2xx for the report): they are not counted again after a restart. Counts handed out by
+ *   takeDropped stay in the file (and in a rewrite) until then, so a restart between the hand-out and the answer
+ *   brings them back. A "Z crc reason" line without a count (older files) clears the whole reason.
  * - Nothing here throws on I/O trouble: the queue keeps working in memory. After a failed write the file is not
  *   touched again for {@link #WRITE_RETRY_MS}; then it is rewritten in one go from memory (the failed temporary
  *   file is deleted at once, so a full disk does not keep a partial copy). Memory stays bounded by the limits.
@@ -114,6 +116,10 @@ public final class EventQueue {
     private final long[] dropCount = new long[2];
     private final long[] dropFrom = new long[2];
     private final long[] dropTo = new long[2];
+    // handed out by takeDropped, not yet acknowledged: still part of the file
+    private final long[] flightCount = new long[2];
+    private final long[] flightFrom = new long[2];
+    private final long[] flightTo = new long[2];
     private static final String[] REASONS = {DropInfo.QUEUE_FULL, DropInfo.CORRUPT_FILE};
 
     public EventQueue(File directory, int maxRecords, long maxBytes) {
@@ -217,23 +223,60 @@ public final class EventQueue {
         return dropCount[0] > 0 || dropCount[1] > 0;
     }
 
-    /** Hands out the drop counts (queueFull, corruptFile) and clears them. Empty when nothing was dropped. */
+    /**
+     * Hands out the drop counts (queueFull, corruptFile) and clears them from the live counts. Empty when nothing
+     * was dropped. The counts stay in the file until {@link #acknowledgeDropped()}: a restart before that brings them
+     * back. No file work here.
+     */
     public synchronized List<DropInfo> takeDropped() {
         List<DropInfo> out = new ArrayList<>();
-        StringBuilder cleared = new StringBuilder();
         for (int i = 0; i < 2; i++) {
             if (dropCount[i] > 0) {
                 out.add(new DropInfo(REASONS[i], dropCount[i], dropFrom[i], dropTo[i]));
+                if (flightCount[i] == 0) {
+                    flightFrom[i] = dropFrom[i];
+                    flightTo[i] = dropTo[i];
+                } else {
+                    if (dropFrom[i] > 0 && (flightFrom[i] == 0 || dropFrom[i] < flightFrom[i])) {
+                        flightFrom[i] = dropFrom[i];
+                    }
+                    flightTo[i] = Math.max(flightTo[i], dropTo[i]);
+                }
+                flightCount[i] += dropCount[i];
                 dropCount[i] = 0;
                 dropFrom[i] = 0;
                 dropTo[i] = 0;
-                cleared.append(line('Z', REASONS[i]));
             }
         }
-        if (!out.isEmpty() && !fileDirty) {
-            appendToFile(cleared.toString()); // one short line; a full rewrite here cost 4 MB per call
-        }
         return out;
+    }
+
+    /**
+     * The log server took the report (2xx) or refused it for good: everything handed out so far is done. Appends one
+     * short "Z" line per reason with the acknowledged count (a full rewrite here cost 4 MB per call).
+     */
+    public synchronized void acknowledgeDropped() {
+        StringBuilder cleared = new StringBuilder();
+        for (int i = 0; i < 2; i++) {
+            if (flightCount[i] > 0) {
+                cleared.append(line('Z', REASONS[i] + " " + flightCount[i]));
+                flightCount[i] = 0;
+                flightFrom[i] = 0;
+                flightTo[i] = 0;
+            }
+        }
+        if (cleared.length() > 0 && !fileDirty) {
+            appendToFile(cleared.toString());
+        }
+    }
+
+    /** Counts documents lost outside the queue (the uploader's hand-off) so they are kept in the file like the rest. */
+    public synchronized void recordDropped(long count, long from, long to) {
+        if (count <= 0) {
+            return;
+        }
+        addDrop(0, count, from, to);
+        appendToFile(line('M', DropInfo.QUEUE_FULL + " " + count + " " + from + " " + to));
     }
 
     // ---- limits ------------------------------------------------------------------------------------------------
@@ -286,10 +329,6 @@ public final class EventQueue {
         return line('R', r.ts + " " + r.json);
     }
 
-    private String dropLine(int i) {
-        return line('M', REASONS[i] + " " + dropCount[i] + " " + dropFrom[i] + " " + dropTo[i]);
-    }
-
     private void appendToFile(String text) {
         if (fileDirty) {
             return; // memory is ahead of the file; the next rewrite brings it back
@@ -324,8 +363,14 @@ public final class EventQueue {
     private void rewrite() {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < 2; i++) {
-            if (dropCount[i] > 0) {
-                sb.append(dropLine(i));
+            // handed out and not yet acknowledged counts are written too: they are not lost by a restart
+            long count = dropCount[i] + flightCount[i];
+            if (count > 0) {
+                long from = dropFrom[i];
+                if (flightFrom[i] > 0 && (from == 0 || flightFrom[i] < from)) {
+                    from = flightFrom[i];
+                }
+                sb.append(line('M', REASONS[i] + " " + count + " " + from + " " + Math.max(dropTo[i], flightTo[i])));
             }
         }
         for (Record r : records) {
@@ -448,13 +493,18 @@ public final class EventQueue {
                     return 1;
                 }
                 case 'Z': {
-                    int i = REASONS[0].equals(body) ? 0 : REASONS[1].equals(body) ? 1 : -1;
-                    if (i < 0) {
+                    String[] f = body.split(" ");
+                    int i = REASONS[0].equals(f[0]) ? 0 : REASONS[1].equals(f[0]) ? 1 : -1;
+                    if (i < 0 || f.length > 2) {
                         return 0;
                     }
-                    dropCount[i] = 0;
-                    dropFrom[i] = 0;
-                    dropTo[i] = 0;
+                    // no count: the older form, everything of that reason
+                    long acknowledged = f.length == 2 ? Long.parseLong(f[1]) : Long.MAX_VALUE;
+                    dropCount[i] = Math.max(0, dropCount[i] - acknowledged);
+                    if (dropCount[i] == 0) {
+                        dropFrom[i] = 0;
+                        dropTo[i] = 0;
+                    }
                     return 1;
                 }
                 case 'M': {
