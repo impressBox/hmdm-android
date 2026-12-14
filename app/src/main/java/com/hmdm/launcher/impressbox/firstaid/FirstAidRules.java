@@ -20,7 +20,9 @@ import com.hmdm.launcher.impressbox.command.player.PlaybackTracker;
 import com.hmdm.launcher.impressbox.command.player.RebootGate;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * The two first-aid reflexes of PLAN D6, as a pure decision (no Android, no clock of its own, no I/O except the
@@ -36,6 +38,12 @@ import java.util.List;
  * stops and reports; at least {@link FirstAidConfig#MIN_BETWEEN_ACTIONS_MS} between two actions, and the playback rule of
  * the reboot command ({@link RebootGate}) on top, so the player's safe mode (it counts quick restarts) is not triggered.
  * After every action (or would-action in observe mode) both timers start again. No reboot, ever.
+ * Two guards come before the reflexes (see {@link FirstAidSnapshot}). First aid never fights a person: while kiosk mode is
+ * not required (also while it is suspended on purpose), an ADB session is open, an admin screen of the launcher is in front,
+ * the display is off, or for {@link #OPERATOR_GRACE_MS} after an operator startPlayer / restartPlayer / exec, both timers
+ * are reset and only a {@code paused} decision (with the reason) is reported. And a silent health port proves nothing until
+ * it has answered once for this package and versionCode: before that only the "player process is gone" part of reflex 1
+ * works, and one {@code noHealthPort} decision is reported instead of the "behind" and "silent" reflexes.
  * In observe mode the actions are only counted in memory, so caps and timing behave as they would in act mode; only
  * act mode writes the {@link ActionStore}.
  */
@@ -43,6 +51,9 @@ public final class FirstAidRules {
 
     /** A skipped decision of the same kind is reported again no sooner than this (the cause stays, the event must not). */
     public static final long SKIP_REPORT_EVERY_MS = 30 * 60_000L;
+
+    /** First aid stays quiet this long after an operator command. */
+    public static final long OPERATOR_GRACE_MS = com.hmdm.launcher.impressbox.OperatorActivity.GRACE_MS;
 
     private final ActionStore store;
     private final PlaybackTracker playback = new PlaybackTracker();
@@ -54,6 +65,9 @@ public final class FirstAidRules {
     private long c2Since = -1;
     private long lastCapReportMono = -1;
     private long lastCooldownReportMono = -1;
+    private long lastBusyReportMono = -1;
+    private long lastNoHealthReportMono = -1;
+    private final Map<String, Long> lastPauseReportMono = new HashMap<>();
     private int counter;
 
     public FirstAidRules(ActionStore store) {
@@ -72,6 +86,10 @@ public final class FirstAidRules {
     }
 
     public synchronized FirstAidDecision tick(FirstAidConfig cfg, FirstAidObservation obs) {
+        return tick(cfg, obs, FirstAidSnapshot.unrestricted());
+    }
+
+    public synchronized FirstAidDecision tick(FirstAidConfig cfg, FirstAidObservation obs, FirstAidSnapshot snap) {
         if (cfg.mode != lastMode) {
             // a new mode starts clean: the real actions of the store, nothing virtual, no running timers
             lastMode = cfg.mode;
@@ -86,6 +104,16 @@ public final class FirstAidRules {
             resetTimers();
             return FirstAidDecision.NONE;
         }
+        String pause = snap.pauseReason(OPERATOR_GRACE_MS);
+        if (pause != null) {
+            resetTimers();
+            Long last = lastPauseReportMono.get(pause);
+            if (!due(last == null ? -1 : last, obs.monoMs)) {
+                return FirstAidDecision.NONE;
+            }
+            lastPauseReportMono.put(pause, obs.monoMs);
+            return special(FirstAidDecision.Kind.PAUSED, cfg, obs, pause);
+        }
         boolean behind = behindForeground(cfg, obs);
         playback.sample(obs.monoMs, obs.healthy && !behind);
         if (obs.healthy) {
@@ -93,6 +121,18 @@ public final class FirstAidRules {
             return FirstAidDecision.NONE;
         }
         boolean gone = obs.process == FirstAidObservation.Process.GONE;
+        if (!gone && !snap.healthPortSeen) {
+            // the port never answered for this version: silence and "behind" prove nothing (a player without /status)
+            resetTimers();
+            if (!due(lastNoHealthReportMono, obs.monoMs)) {
+                return FirstAidDecision.NONE;
+            }
+            lastNoHealthReportMono = obs.monoMs;
+            return special(FirstAidDecision.Kind.NO_HEALTH_PORT, cfg, obs, null);
+        }
+        if (!snap.healthPortSeen) {
+            behind = false; // only the gone part of reflex 1 is armed
+        }
         if (gone || behind) {
             if (c1Since < 0) {
                 c1Since = obs.monoMs;
@@ -122,11 +162,17 @@ public final class FirstAidRules {
         } else {
             return FirstAidDecision.NONE;
         }
-        return decide(cfg, obs, reflex, action, sinceMs);
+        return decide(cfg, obs, snap, reflex, action, sinceMs);
     }
 
-    private FirstAidDecision decide(FirstAidConfig cfg, FirstAidObservation obs, FirstAidDecision.Reflex reflex,
-                                    FirstAidDecision.Action action, long sinceMs) {
+    private FirstAidDecision special(FirstAidDecision.Kind kind, FirstAidConfig cfg, FirstAidObservation obs, String reason) {
+        String id = "fa-" + Long.toString(obs.wallMs / 1000, 36) + "-" + (++counter);
+        return new FirstAidDecision(kind, null, null, cfg.mode, id, 0, actionsLastHour(obs.wallMs),
+                FirstAidConfig.CAP_PER_HOUR, sinceLastActionSec(obs.wallMs), obs.topPackage, obs.healthy, reason);
+    }
+
+    private FirstAidDecision decide(FirstAidConfig cfg, FirstAidObservation obs, FirstAidSnapshot snap,
+                                    FirstAidDecision.Reflex reflex, FirstAidDecision.Action action, long sinceMs) {
         int lastHour = actionsLastHour(obs.wallMs);
         Long sinceLast = sinceLastActionSec(obs.wallMs);
         long conditionSec = sinceMs / 1000;
@@ -143,6 +189,14 @@ public final class FirstAidRules {
             }
             lastCooldownReportMono = obs.monoMs;
             return build(FirstAidDecision.Kind.SKIPPED_COOLDOWN, reflex, action, cfg, obs, conditionSec, lastHour, sinceLast);
+        }
+        if (cfg.mode == FirstAidMode.ACT && snap.actionBusy) {
+            // decided before anything is counted: the earlier command still runs, this one would be dropped
+            if (!due(lastBusyReportMono, obs.monoMs)) {
+                return FirstAidDecision.NONE;
+            }
+            lastBusyReportMono = obs.monoMs;
+            return build(FirstAidDecision.Kind.SKIPPED_BUSY, reflex, action, cfg, obs, conditionSec, lastHour, sinceLast);
         }
         actions.add(obs.wallMs);
         if (cfg.mode == FirstAidMode.ACT) {
@@ -201,6 +255,6 @@ public final class FirstAidRules {
                                    long conditionSec, int lastHour, Long sinceLast) {
         String id = "fa-" + Long.toString(obs.wallMs / 1000, 36) + "-" + (++counter);
         return new FirstAidDecision(kind, reflex, action, cfg.mode, id, conditionSec, lastHour,
-                FirstAidConfig.CAP_PER_HOUR, sinceLast, obs.topPackage, obs.healthy);
+                FirstAidConfig.CAP_PER_HOUR, sinceLast, obs.topPackage, obs.healthy, null);
     }
 }

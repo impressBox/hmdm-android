@@ -75,6 +75,9 @@ public class App extends Application {
         // impressBox: first-aid reflexes and the other periodic checks run on one launcher-wide ticker, started here once
         // (not tied to the log pipeline: first aid works with ELK off)
         FirstAidKeeper.start(this);
+        // a task that dies on an Error is reported once per task and error class, and keeps its schedule
+        LauncherTicker.shared().setErrorListener((task, error) -> com.hmdm.launcher.util.RemoteLogger.log(this,
+                com.hmdm.launcher.Const.LOG_WARN, "IBTICKER task " + task + " failed: " + error));
         LauncherTicker.shared().start();
 
         // impressBox: send the results of remote commands that were waiting for a reboot or a restart
@@ -107,11 +110,18 @@ public class App extends Application {
             }
         }
         @Override public void onActivityStarted(@NonNull Activity activity) {}
-        @Override public void onActivityResumed(@NonNull Activity activity) {}
-        @Override public void onActivityPaused(@NonNull Activity activity) {}
+        // impressBox: any launcher screen other than the main one counts as an admin screen (first aid keeps out of the way)
+        @Override public void onActivityResumed(@NonNull Activity activity) {
+            com.hmdm.launcher.impressbox.AdminScreens.shared().resumed(activity, !(activity instanceof MainActivity));
+        }
+        @Override public void onActivityPaused(@NonNull Activity activity) {
+            com.hmdm.launcher.impressbox.AdminScreens.shared().gone(activity);
+        }
         @Override public void onActivityStopped(@NonNull Activity activity) {}
         @Override public void onActivitySaveInstanceState(@NonNull Activity activity, @NonNull Bundle outState) {}
-        @Override public void onActivityDestroyed(@NonNull Activity activity) {}
+        @Override public void onActivityDestroyed(@NonNull Activity activity) {
+            com.hmdm.launcher.impressbox.AdminScreens.shared().gone(activity);
+        }
     }
 
     private static final String VPN_PROCESS_SUFFIX = ":vpn";

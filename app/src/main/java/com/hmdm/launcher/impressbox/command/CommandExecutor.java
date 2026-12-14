@@ -56,6 +56,8 @@ public final class CommandExecutor {
         if (spec == null || !callerAllowed(r.caller, spec)) {
             return finish(r, spec, began, CommandResult.of(CommandCode.UNKNOWN_COMMAND, "unknown command " + r.cmd));
         }
+        // a person at work on the player or the shell: first aid keeps out of the way for a while (not its own commands)
+        com.hmdm.launcher.impressbox.OperatorActivity.shared().note(r.cmd, r.caller);
         CommandHandler handler = handlers.find(r.cmd);
         if (handler == null) {
             return finish(r, spec, began, CommandResult.of(CommandCode.UNSUPPORTED, r.cmd + " is not implemented in this launcher"));

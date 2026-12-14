@@ -49,11 +49,17 @@ public final class FirstAidDecision {
         /** A reflex fired but the hourly cap stopped it. */
         SKIPPED_CAP,
         /** A reflex fired but the time since the last action is too short (two-minute rule). */
-        SKIPPED_COOLDOWN
+        SKIPPED_COOLDOWN,
+        /** A reflex fired but the previous first-aid command is still running; nothing was counted. */
+        SKIPPED_BUSY,
+        /** First aid keeps out of a person's way (see {@link #reason}); no timer runs. */
+        PAUSED,
+        /** The player's health port has never answered for this package and version: the silence proves nothing. */
+        NO_HEALTH_PORT
     }
 
     public static final FirstAidDecision NONE = new FirstAidDecision(Kind.NONE, null, null, null, null, 0, 0, 0, null,
-            null, false);
+            null, false, null);
 
     public final Kind kind;
     public final Reflex reflex;
@@ -69,10 +75,13 @@ public final class FirstAidDecision {
     public final String foregroundPackage;
     /** The health port answers (false for every reflex that fires; kept for the evidence object). */
     public final boolean playerRunning;
+    /** Why first aid paused (kind PAUSED): kioskNotRequired | adbSession | adminScreen | displayOff | operatorCommand. */
+    public final String reason;
 
     FirstAidDecision(Kind kind, Reflex reflex, Action action, FirstAidMode mode, String decisionId, long conditionSec,
                      int restartsLastHour, int capPerHour, Long sinceLastActionSec,
-                     String foregroundPackage, boolean playerRunning) {
+                     String foregroundPackage, boolean playerRunning, String reason) {
+        this.reason = reason;
         this.kind = kind;
         this.reflex = reflex;
         this.action = action;
@@ -97,6 +106,12 @@ public final class FirstAidDecision {
                 return "skippedCap";
             case SKIPPED_COOLDOWN:
                 return "skippedCooldown";
+            case SKIPPED_BUSY:
+                return "skippedBusy";
+            case PAUSED:
+                return "paused";
+            case NO_HEALTH_PORT:
+                return "noHealthPort";
             default:
                 return "none";
         }

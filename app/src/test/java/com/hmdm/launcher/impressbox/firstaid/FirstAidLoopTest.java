@@ -62,6 +62,13 @@ public class FirstAidLoopTest {
             return new FirstAidObservation(mono, wall, PLAYER, FirstAidObservation.Process.GONE, false, null, null);
         }
 
+        FirstAidSnapshot snap = FirstAidSnapshot.unrestricted();
+
+        @Override
+        public synchronized FirstAidSnapshot snapshot() {
+            return snap;
+        }
+
         @Override
         public void report(FirstAidDecision d, String playerPackage) {
             reported.add(d);
@@ -142,5 +149,17 @@ public class FirstAidLoopTest {
         ticker.stop();
         assertTrue(f.acted.size() >= 1);
         assertEquals(FirstAidDecision.Action.START, f.acted.get(0).action);
+    }
+
+    @Test
+    public void aPauseReachesTheReportAndNeverTheAction() {
+        Fake f = new Fake(FirstAidMode.ACT);
+        f.snap = new FirstAidSnapshot(true, true, false, true, null, true, false); // an ADB session is open
+        FirstAidLoop loop = new FirstAidLoop(new FirstAidRules(f), f, f);
+        tickMany(f, loop, 30);
+        assertTrue(f.acted.isEmpty());
+        assertEquals(1, f.reported.size());
+        assertEquals(FirstAidDecision.Kind.PAUSED, f.reported.get(0).kind);
+        assertEquals("adbSession", f.reported.get(0).reason);
     }
 }
