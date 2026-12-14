@@ -32,7 +32,7 @@ final class AndroidDeviceSerial implements DeviceSerial {
                 return DeviceSerial.clean(Build.getSerial());
             }
             return DeviceSerial.clean(Build.SERIAL);
-        } catch (SecurityException | RuntimeException e) {
+        } catch (RuntimeException e) { // includes SecurityException
             return null;
         }
     }
