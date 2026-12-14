@@ -17,10 +17,31 @@
 package com.hmdm.launcher.impressbox.command;
 
 /**
- * The ids that reached step 6 of the verification. The real implementation (P3.2) keeps them on disk; the verifier
- * only needs this contract: bounded, and the check and the store are one step.
+ * The ids of the commands that reached step 6 of the verification, each kept until its {@code exp} (plus the clock
+ * tolerance) has passed by the monotonic server clock, and the highest {@code iat} ever accepted (a high-water mark
+ * that survives restarts). Bounded: when the store is full of live ids it refuses new ones instead of forgetting a
+ * live id. The check and the store are one step.
  */
 public interface SeenIdStore {
-    /** Stores the id and returns true; returns false (and changes nothing) when it is already there. */
-    boolean addIfAbsent(String id);
+
+    enum Add {
+        /** Stored (and on disk, for a persistent store). */
+        ADDED,
+        /** The id is already stored. */
+        DUPLICATE,
+        /** The store holds as many live ids as its capacity: nothing was stored, nothing was forgotten. */
+        FULL,
+        /** The id could not be stored (disk refused the write, or the id is not storable): treated as a replay. */
+        UNSAVED
+    }
+
+    /**
+     * @param iat        the command's signing time, raises the high-water mark when stored
+     * @param exp        the command's expiry; the id is kept until {@code exp + tolerance < nowSeconds}
+     * @param nowSeconds server time now, used to drop ids that can no longer pass the expiry check
+     */
+    Add add(String id, long iat, long exp, long nowSeconds);
+
+    /** The highest {@code iat} of any command stored by {@link #add}; 0 when there is none. */
+    long iatMark();
 }

@@ -291,16 +291,20 @@ public class CommandVerifierTest {
     }
 
     @Test
-    public void inMemoryStoreIsBounded() {
+    public void inMemoryStoreRefusesWhenFullOfLiveIdsAndForgetsOnlyExpiredOnes() {
         InMemorySeenIdStore small = new InMemorySeenIdStore(3);
-        assertTrue(small.addIfAbsent("a"));
-        assertFalse(small.addIfAbsent("a"));
-        small.addIfAbsent("b");
-        small.addIfAbsent("c");
-        small.addIfAbsent("d"); // drops "a"
+        assertEquals(SeenIdStore.Add.ADDED, small.add("a", 1000, 1600, 1000));
+        assertEquals(SeenIdStore.Add.DUPLICATE, small.add("a", 1000, 1600, 1000));
+        small.add("b", 1000, 1600, 1000);
+        small.add("c", 1000, 1600, 1000);
+        assertEquals(SeenIdStore.Add.FULL, small.add("d", 1000, 1600, 1000));
         assertEquals(3, small.size());
-        assertTrue(small.addIfAbsent("a"));
-        assertEquals(500, InMemorySeenIdStore.DEFAULT_CAPACITY);
+        // still valid by the clock (exp + tolerance): nothing is forgotten
+        assertEquals(SeenIdStore.Add.FULL, small.add("d", 1000, 1600, 1600 + CommandVerifier.CLOCK_SKEW_SECONDS));
+        assertEquals(SeenIdStore.Add.DUPLICATE, small.add("a", 1000, 1600, 1600 + CommandVerifier.CLOCK_SKEW_SECONDS));
+        assertEquals(SeenIdStore.Add.ADDED, small.add("d", 1000, 1600, 1600 + CommandVerifier.CLOCK_SKEW_SECONDS + 1));
+        assertEquals(1, small.size());
+        assertEquals(1000, InMemorySeenIdStore.DEFAULT_CAPACITY);
         assertNotNull(small.snapshot());
     }
 }

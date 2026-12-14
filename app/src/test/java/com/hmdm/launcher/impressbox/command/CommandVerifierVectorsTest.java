@@ -61,10 +61,10 @@ public class CommandVerifierVectorsTest {
                 testKey.get("kid").asText(), TestSupport.spki(testKey.get("spkiBase64").asText())));
         JsonNode given = vector.get("given");
         InMemorySeenIdStore store = new InMemorySeenIdStore();
-        for (JsonNode id : given.get("seenIds")) {
-            store.addIfAbsent(id.asText());
-        }
         final long now = given.get("now").asLong();
+        for (JsonNode id : given.get("seenIds")) {
+            store.add(id.asText(), now, now + 600, now);
+        }
         CommandVerifier verifier = new CommandVerifier(ring, () -> now, store);
 
         VerifyResult r = verifier.verify(vector.get("envelope").asText(), given.get("deviceNumber").asText());

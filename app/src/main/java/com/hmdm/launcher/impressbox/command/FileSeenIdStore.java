@@ -17,77 +17,70 @@
 package com.hmdm.launcher.impressbox.command;
 
 import java.io.File;
-import java.util.Iterator;
-import java.util.LinkedHashSet;
-import java.util.Set;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * The seen ids on disk: the last {@code capacity} ids, oldest dropped first. {@link #addIfAbsent} is one synchronized
- * step: the id is on disk before it returns true, and when the disk refuses the write it returns false (the command
- * is then treated as a duplicate: a replayed command is worse than a lost one). A missing or damaged file is an
- * empty list; lines that are not ids are ignored.
+ * The seen ids and the {@code iat} high-water mark on disk. {@link #add} is one synchronized step: the state is on
+ * disk before it returns {@link Add#ADDED}, and when the disk refuses the write the id counts as a replay
+ * ({@link Add#UNSAVED}: a replayed command is worse than a lost one). The file is written whole and swapped in
+ * atomically. A missing or damaged file is an empty list; lines that are not ids are ignored. A line of the old format
+ * (id only, no expiry) is kept for the longest lifetime of an envelope from the first add after the start.
  */
-public final class FileSeenIdStore implements SeenIdStore {
+public final class FileSeenIdStore extends InMemorySeenIdStore {
 
-    public static final int DEFAULT_CAPACITY = 500;
     private static final Pattern LINE = Pattern.compile("[0-9a-zA-Z-]{1,64}");
+    private static final String MARK_PREFIX = "#iatMark\t";
 
     private final File file;
-    private final int capacity;
-    private final Set<String> ids = new LinkedHashSet<>();
 
     public FileSeenIdStore(File file) {
         this(file, DEFAULT_CAPACITY);
     }
 
     public FileSeenIdStore(File file, int capacity) {
-        if (capacity < 1) {
-            throw new IllegalArgumentException("capacity");
-        }
+        super(capacity);
         this.file = file;
-        this.capacity = capacity;
         String text = StateFiles.read(file);
-        if (text != null) {
-            for (String line : text.split("\n")) {
-                String id = line.trim();
-                if (LINE.matcher(id).matches()) {
-                    ids.add(id);
-                }
+        if (text == null) {
+            return;
+        }
+        for (String raw : text.split("\n")) {
+            String line = raw.trim();
+            if (line.startsWith(MARK_PREFIX)) {
+                long m = parseLong(line.substring(MARK_PREFIX.length()).trim(), 0);
+                mark = m >= ServerClock.MIN_SECONDS && m < ServerClock.MAX_SECONDS ? m : 0;
+                continue;
             }
-            trim(ids);
+            int tab = line.indexOf('\t');
+            String id = tab < 0 ? line : line.substring(0, tab);
+            if (LINE.matcher(id).matches()) {
+                long exp = tab < 0 ? UNKNOWN_EXPIRY : parseLong(line.substring(tab + 1).trim(), UNKNOWN_EXPIRY);
+                ids.put(id, exp);
+            }
         }
     }
 
     @Override
-    public synchronized boolean addIfAbsent(String id) {
-        if (id == null || !LINE.matcher(id).matches() || ids.contains(id)) {
-            return false;
-        }
-        Set<String> next = new LinkedHashSet<>(ids);
-        next.add(id);
-        trim(next);
+    protected boolean acceptsId(String id) {
+        return id != null && LINE.matcher(id).matches();
+    }
+
+    @Override
+    protected boolean save(Map<String, Long> next, long nextMark) {
         StringBuilder sb = new StringBuilder();
-        for (String s : next) {
-            sb.append(s).append('\n');
+        sb.append(MARK_PREFIX).append(nextMark).append('\n');
+        for (Map.Entry<String, Long> e : next.entrySet()) {
+            sb.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
         }
-        if (!StateFiles.writeAtomic(file, sb.toString())) {
-            return false;
-        }
-        ids.clear();
-        ids.addAll(next);
-        return true;
+        return StateFiles.writeAtomic(file, sb.toString());
     }
 
-    public synchronized int size() {
-        return ids.size();
-    }
-
-    private void trim(Set<String> set) {
-        Iterator<String> it = set.iterator();
-        while (set.size() > capacity && it.hasNext()) {
-            it.next();
-            it.remove();
+    private static long parseLong(String s, long fallback) {
+        try {
+            return Long.parseLong(s);
+        } catch (NumberFormatException e) {
+            return fallback;
         }
     }
 }

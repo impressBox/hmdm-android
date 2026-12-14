@@ -10,7 +10,7 @@ the second caller of the same command executor. The Headwind server is not chang
   vectors (`CommandVerifierVectorsTest`). The push entry (`CommandPush`, hooked in `PushNotificationProcessor`) and the
   executor (`CommandExecutor`, also used by the local API service) are in; no command has a handler yet, so every
   command answers `UNSUPPORTED` until P3.3 and later register theirs in `CommandRuntime.pushHandlers`.
-- Launcher side of step 6, 5 and 9: seen ids in `files/impressbox/command/seen-ids.txt` (last 500, atomic), limit
+- Launcher side of step 6, 5 and 9: seen ids in `files/impressbox/command/seen-ids.txt` (live ids with their expiry and the highest accepted `iat`, atomic, at most 1000), limit
   counters in `limits.txt` (table `CommandPolicy`, checked against this JSON by `CommandPolicyTest`), results waiting
   for a reboot in `pending.json` (sent at the next launcher start). Server time comes from the `Date` header of every
   HMDM answer (`ServerDateInterceptor` -> `ServerClock`).
@@ -65,8 +65,10 @@ the second caller of the same command executor. The Headwind server is not chang
 | `iat` | long | Signed at, UTC seconds |
 | `exp` | long | Not started after this, UTC seconds. Default life 600 s, maximum 3600 s |
 | `actor` | String | Person or rule that asked, for the audit. A label, not an authorisation |
+| `sn` | String | Hardware serial of the device (`Build.getSerial()`), 1-64 printable ASCII characters. The signer takes it from the HMDM device info of the device. Binds the command to the hardware (step 4) |
 
-All eight fields are required. An unknown field or an unknown argument is `BAD_ARGUMENT`. The payload is at most
+The first eight fields are required; `sn` is optional in the format but release builds refuse a command without it on
+a device that can read its serial (step 4). An unknown field or an unknown argument is `BAD_ARGUMENT`. The payload is at most
 4096 bytes, the whole envelope at most 6000 characters.
 
 ### Keys
@@ -87,17 +89,28 @@ The order is part of the contract: each test vector has exactly one right answer
 |---|---|---|
 | 1 | Envelope format, prefix, known key id, both base64url parts decode | `BAD_SIGNATURE` |
 | 2 | Signature verifies with the key of that key id | `BAD_SIGNATURE` |
-| 3 | Payload: size, one JSON object, no duplicate keys, all fields with the right type, no unknown field, `v` is 1, `id` is a UUID, `0 < exp - iat <= 3600` | `BAD_ARGUMENT` |
-| 4 | `device` equals this device's HMDM number | `WRONG_DEVICE` |
-| 5 | `iat - 120 <= now <= exp + 120` | `EXPIRED` |
-| 6 | `id` not among the last 500 ids that reached this step; the id is stored now, on disk | `DUPLICATE` |
+| 3 | Payload: size, one JSON object, no duplicate keys, all fields with the right type, no unknown field, `v` is 1, `id` is a UUID, `iat` and `exp` inside 2020..2100, `0 < exp - iat <= 3600`, `sn` (if present) is a serial string | `BAD_ARGUMENT` |
+| 4 | `device` equals this device's HMDM number, and `sn` equals the hardware serial where the device can read it | `WRONG_DEVICE` |
+| 5 | `iat - 120 <= now <= exp + 120`, and `iat` is not more than 3840 s below the highest `iat` ever accepted | `EXPIRED` |
+| 6 | `id` not among the live ids that reached this step (an id is kept until `exp + 120` is behind the monotonic server clock); the id is stored now, on disk. A store full of live ids (1000) refuses the new id | `DUPLICATE`, `RATE_LIMITED` when full |
 | 7 | `cmd` is in the list and open to pushes | `UNKNOWN_COMMAND` |
 | 8 | `args` match the command | `BAD_ARGUMENT` |
 | 9 | Executor: Android version, privilege level, configuration, limits, action | the other codes |
 
-- **Clock:** `now` is HMDM server time when the launcher has it (the `Date` header of the latest HMDM answer of this
-  boot, carried forward with the monotonic clock), otherwise the device clock. A device with a wrong clock can
-  therefore still be given `setTime`.
+- **Clock:** `now` is HMDM server time when the launcher has it (the `Date` header of the latest HMDM answer,
+  carried forward with the monotonic clock), otherwise the device clock. A device with a wrong clock can therefore
+  still be given `setTime`. The server clock never goes back: the highest server time seen is stored in
+  `server-clock.txt` (rewritten when it advanced by 300 s, so it may lag by that much), a `Date` below it is ignored
+  and logged once, and the first `Date` after a boot must not be below the stored value. A `Date` more than 400 days
+  past a plausible device clock is ignored too. The rate limits use the same clock.
+- **Device binding:** the HMDM number can be changed by the server (`newNumber`), the hardware serial cannot. The
+  launcher reads it with `Build.getSerial()` (API 26+; the device owner may read it on 29+, `READ_PHONE_STATE`
+  covers 26-28). A signer takes `sn` from the HMDM device info of the device (`cmdsign.py --serial`). If the launcher
+  cannot read its serial (a `SecurityException`, nothing or `unknown`) only the number is checked and a line is
+  logged. **Release builds** refuse a command without `sn` (`WRONG_DEVICE`) on a device that knows its serial, so
+  the field cannot be dropped on the way. **Lab builds** accept a command without `sn` (and log it once) so a lab
+  signer can work without the device info; a command with a different `sn` is refused by every build. A change of
+  the device number by the server is logged by the launcher; it does not change the serial.
 - **Refusals are reported.** After a failure in step 1 or 2 nothing of the payload is trusted: the report has only
   the key id, the length and the SHA-256 of the envelope, at most 10 such reports per hour.
 
