@@ -33,6 +33,8 @@ import com.hmdm.launcher.impressbox.AdbKeeper;
 import com.hmdm.launcher.impressbox.WakeOnLanKeeper;
 import com.hmdm.launcher.impressbox.command.CommandRuntime;
 import com.hmdm.launcher.impressbox.DeviceSetup;
+import com.hmdm.launcher.impressbox.LauncherTicker;
+import com.hmdm.launcher.impressbox.firstaid.FirstAidKeeper;
 import com.hmdm.launcher.impressbox.vpn.VpnKeeper;
 import com.hmdm.launcher.impressbox.vpn.VpnTunnel;
 import com.hmdm.launcher.ui.MainActivity;
@@ -69,6 +71,11 @@ public class App extends Application {
 
         // impressBox: find the vendor's Wake-on-LAN switch and keep it on (checked now and every 30 minutes)
         WakeOnLanKeeper.start(this);
+
+        // impressBox: first-aid reflexes and the other periodic checks run on one launcher-wide ticker, started here once
+        // (not tied to the log pipeline: first aid works with ELK off)
+        FirstAidKeeper.start(this);
+        LauncherTicker.shared().start();
 
         // impressBox: send the results of remote commands that were waiting for a reboot or a restart
         new Thread(() -> CommandRuntime.resolvePending(this), "impressbox-cmd-pending").start();

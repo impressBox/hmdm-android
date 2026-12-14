@@ -120,14 +120,7 @@ public final class LauncherEvents {
         try {
             final Context app = appContext(context);
             long now = System.currentTimeMillis();
-            final Map<String, String> hashes = new TreeMap<>();
-            if (config != null) {
-                JsonNode tree = MAPPER.valueToTree(config);
-                for (Iterator<Map.Entry<String, JsonNode>> it = tree.fields(); it.hasNext(); ) {
-                    Map.Entry<String, JsonNode> e = it.next();
-                    hashes.put(e.getKey(), ConfigFingerprints.hash(e.getValue().toString()));
-                }
-            }
+            final ServerConfig configNow = config;
             final boolean first;
             synchronized (CONFIG_LOCK) {
                 first = !syncedSinceStart;
@@ -141,6 +134,15 @@ public final class LauncherEvents {
                 @Override
                 public void run() {
                     try {
+                        // the tree conversion of a large config is slow on a weak CPU: here, not on the UI thread
+                        Map<String, String> hashes = new TreeMap<>();
+                        if (configNow != null) {
+                            JsonNode tree = MAPPER.valueToTree(configNow);
+                            for (Iterator<Map.Entry<String, JsonNode>> it = tree.fields(); it.hasNext(); ) {
+                                Map.Entry<String, JsonNode> e = it.next();
+                                hashes.put(e.getKey(), ConfigFingerprints.hash(e.getValue().toString()));
+                            }
+                        }
                         File file = new File(dir(app), CONFIG_HASHES);
                         Map<String, String> old = ConfigFingerprints.parse(readFile(file));
                         java.util.List<String> changedKeys = ConfigFingerprints.changedKeys(old, hashes);

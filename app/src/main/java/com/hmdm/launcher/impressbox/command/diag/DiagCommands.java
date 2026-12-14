@@ -21,6 +21,7 @@ import android.content.Context;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.impressbox.ElkLog;
+import com.hmdm.launcher.impressbox.events.ElkUploader;
 import com.hmdm.launcher.impressbox.command.CommandCode;
 import com.hmdm.launcher.impressbox.command.CommandOutcome;
 import com.hmdm.launcher.impressbox.command.CommandRequest;
@@ -60,6 +61,11 @@ public final class DiagCommands {
                 return CommandOutcome.done(CommandResult.of(CommandCode.FAILED,
                         "the log pipeline is off (elk_enabled), the output was not sent"));
             }
+        }
+        if (counts != null && counts.containsKey(ElkUploader.DIAG_TIMED_OUT)) {
+            ObjectNode late = out.resultData(r.id, null);
+            return CommandOutcome.done(new CommandResult(CommandCode.FAILED,
+                    "timed out waiting for the log uploader; the output may still arrive (diag id " + r.id + ")", late));
         }
         ObjectNode data = out.resultData(r.id, counts);
         int queued = counts == null ? 0 : counts.size();

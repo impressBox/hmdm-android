@@ -32,7 +32,7 @@ import com.hmdm.launcher.impressbox.command.CommandRuntime;
 import com.hmdm.launcher.impressbox.command.player.PlayerConfirmation;
 import com.hmdm.launcher.impressbox.command.player.PlayerProbe;
 import com.hmdm.launcher.impressbox.command.player.PlayerResolver;
-import com.hmdm.launcher.impressbox.events.ElkUploader;
+import com.hmdm.launcher.impressbox.LauncherTicker;
 import com.hmdm.launcher.json.ServerConfig;
 import com.hmdm.launcher.pro.ProUtils;
 import com.hmdm.launcher.util.RemoteLogger;
@@ -45,9 +45,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * Android side of first aid (P6.1): reads the player, asks {@link FirstAidRules}, reports, and in act mode runs
  * {@code startPlayer} / {@code restartPlayer} through the same {@link com.hmdm.launcher.impressbox.command.CommandExecutor}
  * as the remote commands, with actor {@code launcher-first-aid} (so the limits, the events and the 2-minute start log are
- * shared). There is no loop of its own: the check rides on the ELK uploader's thread ({@link ElkUploader#every}), like the
- * status heartbeat, so it runs only while the log pipeline exists. The command itself runs on a short-lived thread, so
- * an upload is never held up by a restart that waits up to 60 s for the player.
+ * shared). There is no loop of its own: the check rides on the launcher-wide {@link LauncherTicker}, which does not depend on
+ * the log pipeline, so first aid runs whenever first_aid_mode is not off, with or without a log server. Its events are
+ * kept in the local queue even while elk_enabled is off (ElkLog.eventKeepLocal; with no log address in the build they are
+ * dropped). The command itself runs on a short-lived thread, so the ticker is never held up by a restart that waits up to
+ * 60 s for the player.
  * Settings (HMDM configuration, application settings of the launcher): {@code first_aid_mode} off | observe | act
  * (default off), {@code first_aid_start_after_s} (30-600, default 60), {@code first_aid_health_silent_min} (2-60,
  * default 5), {@code first_aid_allowed_foreground} (comma separated packages that may be in front instead of the player).
@@ -66,68 +68,78 @@ public final class FirstAidKeeper {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final AtomicBoolean BUSY = new AtomicBoolean();
 
-    private static volatile FirstAidRules rules;
-    private static volatile String modeNow = FirstAidMode.OFF.wire;
+    private static volatile FirstAidLoop loop;
 
     private FirstAidKeeper() {
     }
 
-    /** Called once, when the uploader is created. */
-    public static void start(final Context context, ElkUploader uploader) {
+    /** Called once from App.onCreate (more calls change nothing): registers the check on the launcher's ticker. */
+    public static synchronized void start(final Context context) {
+        if (loop != null) {
+            return;
+        }
         final Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        rules = new FirstAidRules(new FileActionStore(new File(app.getFilesDir(), "impressbox/firstaid/actions.txt")));
-        uploader.every(FIRST_DELAY_MS, PERIOD_MS, new Runnable() {
+        FirstAidRules rules = new FirstAidRules(new FileActionStore(new File(app.getFilesDir(), "impressbox/firstaid/actions.txt")));
+        final FirstAidLoop l = new FirstAidLoop(rules, new AndroidEnvironment(app), new FirstAidLoop.Sink() {
+            @Override
+            public void report(FirstAidDecision d, String playerPackage) {
+                ElkLog.eventKeepLocal(app, FirstAidEvents.decision(d, playerPackage)); // before the action
+            }
+
+            @Override
+            public void act(FirstAidDecision d) {
+                run(app, d);
+            }
+        });
+        loop = l;
+        LauncherTicker.shared().register("first-aid", FIRST_DELAY_MS, PERIOD_MS, new Runnable() {
             @Override
             public void run() {
-                tick(app);
+                l.tick();
             }
         });
     }
 
     /** For launcher.status: the mode in force. */
     public static String mode() {
-        return modeNow;
+        FirstAidLoop l = loop;
+        return l == null ? FirstAidMode.OFF.wire : l.mode();
     }
 
     /** For launcher.status: actions in the last 60 minutes (real in act mode, counted in observe mode). */
     public static int restartsLastHour() {
-        FirstAidRules r = rules;
-        return r == null ? 0 : r.actionsLastHour(System.currentTimeMillis());
+        FirstAidLoop l = loop;
+        return l == null ? 0 : l.actionsLastHour(System.currentTimeMillis());
     }
 
-    // Worker thread of the uploader
-    static void tick(Context context) {
-        FirstAidRules r = rules;
-        if (r == null) {
-            return;
+    private static final class AndroidEnvironment implements FirstAidLoop.Environment {
+        private final Context context;
+
+        AndroidEnvironment(Context context) {
+            this.context = context;
         }
-        SettingsHelper settings = SettingsHelper.getInstance(context);
-        String own = context.getPackageName();
-        FirstAidConfig cfg = FirstAidConfig.fromSettings(ServerSettings.get(settings, context, SETTING_MODE),
-                ServerSettings.get(settings, context, SETTING_START_AFTER), ServerSettings.get(settings, context, SETTING_HEALTH_SILENT),
-                ServerSettings.get(settings, context, SETTING_ALLOWED_FOREGROUND), playerExpected(context, settings));
-        modeNow = cfg.mode.wire;
-        if (cfg.mode == FirstAidMode.OFF || !cfg.playerExpected) {
-            r.tick(cfg, null); // the rules end their timers before they look at the observation
-            return;
+
+        @Override
+        public FirstAidConfig config() {
+            SettingsHelper settings = SettingsHelper.getInstance(context);
+            return FirstAidConfig.fromSettings(ServerSettings.get(settings, context, SETTING_MODE),
+                    ServerSettings.get(settings, context, SETTING_START_AFTER), ServerSettings.get(settings, context, SETTING_HEALTH_SILENT),
+                    ServerSettings.get(settings, context, SETTING_ALLOWED_FOREGROUND), playerExpected(context, settings));
         }
-        ServerConfig config = settings.getConfig();
-        String pkg = PlayerResolver.resolve(config == null ? null : config.getMainApp(), own);
-        PlayerProbe probe = new PlayerProbe(context, pkg);
-        boolean healthy = probe.healthy();
-        int pid = probe.pid();
-        FirstAidObservation.Process process = pid > 0 ? FirstAidObservation.Process.PRESENT
-                : pid == PlayerConfirmation.PID_NOT_RUNNING ? FirstAidObservation.Process.GONE
-                : FirstAidObservation.Process.UNKNOWN;
-        FirstAidObservation obs = new FirstAidObservation(SystemClock.elapsedRealtime(), System.currentTimeMillis(), pkg,
-                process, healthy, probe.foreground(), probe.topPackage());
-        FirstAidDecision d = r.tick(cfg, obs);
-        if (!d.report()) {
-            return;
-        }
-        ElkLog.event(context, FirstAidEvents.decision(d, pkg)); // before the action
-        if (d.kind == FirstAidDecision.Kind.ACT) {
-            run(context, d);
+
+        @Override
+        public FirstAidObservation observe() {
+            SettingsHelper settings = SettingsHelper.getInstance(context);
+            ServerConfig config = settings.getConfig();
+            String pkg = PlayerResolver.resolve(config == null ? null : config.getMainApp(), context.getPackageName());
+            PlayerProbe probe = new PlayerProbe(context, pkg);
+            boolean healthy = probe.healthy();
+            int pid = probe.pid();
+            FirstAidObservation.Process process = pid > 0 ? FirstAidObservation.Process.PRESENT
+                    : pid == PlayerConfirmation.PID_NOT_RUNNING ? FirstAidObservation.Process.GONE
+                    : FirstAidObservation.Process.UNKNOWN;
+            return new FirstAidObservation(SystemClock.elapsedRealtime(), System.currentTimeMillis(), pkg,
+                    process, healthy, probe.foreground(), probe.topPackage());
         }
     }
 
@@ -157,7 +169,7 @@ public final class FirstAidKeeper {
                     long afterSec = (SystemClock.elapsedRealtime() - began) / 1000;
                     String method = res.data == null ? null : res.data.path("method").asText(null);
                     boolean recovered = res.code == CommandCode.OK;
-                    ElkLog.event(context, FirstAidEvents.result(d, recovered, FirstAidEvents.methodOf(d.action, method),
+                    ElkLog.eventKeepLocal(context, FirstAidEvents.result(d, recovered, FirstAidEvents.methodOf(d.action, method),
                             afterSec, recovered ? null : res.code + ": " + res.message));
                     RemoteLogger.log(context, Const.LOG_INFO, "IBFIRSTAID " + d.decisionId + " " + d.action.command + " -> "
                             + res.code);

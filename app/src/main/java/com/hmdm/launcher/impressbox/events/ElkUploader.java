@@ -102,9 +102,21 @@ public final class ElkUploader {
         public long immediateMinGapMs = 5_000;
         /** Lines handed to the worker and not yet taken; more are dropped and counted. */
         public int maxHandOffs = 1000;
+        /** How long diag() waits for the uploader's thread. */
+        public long diagWaitMs = 60_000;
     }
 
-    private final EventQueue queue;
+    /** Builds the queue; called once, on the uploader's own thread (the first thing it does after {@link #start}). */
+    public interface QueueFactory {
+        EventQueue create();
+    }
+
+    /** Key of the map {@link #diag} returns when the uploader did not answer in time (the chunks may still arrive). */
+    public static final String DIAG_TIMED_OUT = "(timed out)";
+
+    private final QueueFactory queueFactory;
+    private volatile EventQueue queue; // set once, on the worker thread
+    private boolean queueFailed;
     private final Documents documents;
     private final Transport transport;
     private final Conditions conditions;
@@ -138,9 +150,19 @@ public final class ElkUploader {
     private ScheduledFuture<?> scheduled;
     private long scheduledAt;
 
-    public ElkUploader(EventQueue queue, Documents documents, Transport transport, Conditions conditions,
+    public ElkUploader(final EventQueue queue, Documents documents, Transport transport, Conditions conditions,
                        EventDocuments.Clock clock, Random random, Timing timing) {
-        this.queue = queue;
+        this(new QueueFactory() {
+            @Override
+            public EventQueue create() {
+                return queue;
+            }
+        }, documents, transport, conditions, clock, random, timing);
+    }
+
+    public ElkUploader(QueueFactory queueFactory, Documents documents, Transport transport, Conditions conditions,
+                       EventDocuments.Clock clock, Random random, Timing timing) {
+        this.queueFactory = queueFactory;
         this.documents = documents;
         this.transport = transport;
         this.conditions = conditions;
@@ -162,7 +184,37 @@ public final class ElkUploader {
 
     /** Starts the periodic flush. */
     public void start() {
+        try {
+            executor.execute(new Runnable() { // first in line: lines handed over before this ran wait behind it
+                @Override
+                public void run() {
+                    queue();
+                }
+            });
+        } catch (RuntimeException rejected) {
+            // stopped
+        }
         schedule(timing.intervalMs + jitter());
+    }
+
+    /**
+     * The queue, built on first use. Worker thread (and tests that call flushOnce directly). Null when it could not be
+     * built (no storage): lines are then dropped and the uploader does nothing.
+     */
+    private EventQueue queue() {
+        EventQueue q = queue;
+        if (q == null && !queueFailed) {
+            try {
+                q = queueFactory.create();
+            } catch (RuntimeException e) {
+                q = null;
+            }
+            if (q == null) {
+                queueFailed = true;
+            }
+            queue = q;
+        }
+        return q;
     }
 
     public void stop() {
@@ -183,10 +235,11 @@ public final class ElkUploader {
                 @Override
                 public void run() {
                     handOffs.decrementAndGet();
-                    if (!conditions.enabled()) {
+                    EventQueue q = queue();
+                    if (q == null || !conditions.enabled()) {
                         return;
                     }
-                    queue.append(documents.current().plain(severity, message, ts, false));
+                    q.append(documents.current().plain(severity, message, ts, false));
                     afterAppend();
                 }
             });
@@ -202,6 +255,15 @@ public final class ElkUploader {
      */
     public void event(final String type, final String severity, final String message,
                       final java.util.Map<String, ?> payload) {
+        event(type, severity, message, payload, false);
+    }
+
+    /**
+     * As above; with {@code keepWhenDisabled} the event goes into the local queue even while elk_enabled is off (it is
+     * sent when the switch is turned on; the queue's own limits apply). For first aid, whose decisions must not be lost.
+     */
+    public void event(final String type, final String severity, final String message,
+                      final java.util.Map<String, ?> payload, final boolean keepWhenDisabled) {
         final long ts = clock.nowMs();
         if (!reserveHandOff(ts)) {
             return;
@@ -211,10 +273,11 @@ public final class ElkUploader {
                 @Override
                 public void run() {
                     handOffs.decrementAndGet();
-                    if (!conditions.enabled()) {
+                    EventQueue q = queue();
+                    if (q == null || (!keepWhenDisabled && !conditions.enabled())) {
                         return;
                     }
-                    queue.append(documents.current().event(type, severity, message, payload, ts, false));
+                    q.append(documents.current().event(type, severity, message, payload, ts, false));
                     afterAppend();
                 }
             });
@@ -249,28 +312,35 @@ public final class ElkUploader {
     /**
      * Queues the long output of one command as launcher.diag.chunk documents (contract "Chunking"): one call, all
      * sections, in the order of {@code texts}. {@code truncated} names the sections that were cut to fit the command's
-     * total. Runs the build and the file writes on the uploader's thread and waits for them (at most 60 s), so the
+     * total. Runs the build and the file writes on the uploader's thread and waits for them (at most {@link Timing#diagWaitMs}), so the
      * caller must not be that thread; the chunks are in the queue when this returns, before the command's result.
      *
-     * @return section name to {chunks, data bytes} of what was queued; empty when the uploader is stopped or took too long
+     * @return section name to {chunks, data bytes} of what was queued; empty when the uploader is stopped or refused the work;
+     *         a single {@link #DIAG_TIMED_OUT} entry when it did not answer in time (the chunks may still arrive)
      */
     public java.util.Map<String, int[]> diag(final String diagId, final String cmd, final String actor,
                                              final java.util.Map<String, String> texts,
                                              final java.util.Set<String> truncated) {
+        final long ts = clock.nowMs();
+        if (!reserveHandOff(ts)) {
+            return new java.util.LinkedHashMap<>();
+        }
         java.util.concurrent.Future<java.util.Map<String, int[]>> f;
         try {
             f = executor.submit(new java.util.concurrent.Callable<java.util.Map<String, int[]>>() {
                 @Override
                 public java.util.Map<String, int[]> call() {
+                    handOffs.decrementAndGet();
                     java.util.Map<String, int[]> counts = new java.util.LinkedHashMap<>();
-                    if (!conditions.enabled()) {
+                    EventQueue q = queue();
+                    if (q == null || !conditions.enabled()) {
                         return counts;
                     }
                     for (java.util.Map.Entry<String, String> e : texts.entrySet()) {
                         List<BuiltDocument> chunks = documents.current().diagChunks(diagId, cmd, actor, e.getKey(),
                                 e.getValue(), truncated.contains(e.getKey()));
                         for (BuiltDocument d : chunks) {
-                            queue.append(d);
+                            q.append(d);
                         }
                         counts.put(e.getKey(), new int[]{chunks.size(),
                                 EventDocuments.utf8Length(Redactor.redactText(e.getValue()))});
@@ -279,38 +349,27 @@ public final class ElkUploader {
                     return counts;
                 }
             });
-            return f.get(60, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (RuntimeException rejected) {
+            handOffs.decrementAndGet();
+            return new java.util.LinkedHashMap<>();
+        }
+        try {
+            return f.get(timing.diagWaitMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException late) {
+            // the task still runs and may queue the chunks later: say so, do not claim that nothing was read
+            java.util.Map<String, int[]> marker = new java.util.LinkedHashMap<>();
+            marker.put(DIAG_TIMED_OUT, new int[]{0, 0});
+            return marker;
         } catch (Exception e) {
             return new java.util.LinkedHashMap<>();
         }
     }
 
     /** Documents of the queue delivered (2xx) since this object was made. */
-    /**
-     * Runs {@code task} on the uploader's own thread after {@code initialDelayMs} and then every {@code periodMs} (measured from the
-     * end of the previous run). Used by the heartbeat, so no second always-running thread exists. A task that throws is run again at
-     * the next period.
-     */
-    public void every(long initialDelayMs, long periodMs, final Runnable task) {
-        try {
-            executor.scheduleWithFixedDelay(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        task.run();
-                    } catch (RuntimeException e) {
-                        // keep the schedule alive
-                    }
-                }
-            }, initialDelayMs, periodMs, TimeUnit.MILLISECONDS);
-        } catch (RuntimeException rejected) {
-            // stopped
-        }
-    }
-
     /** Documents waiting in the queue (for the heartbeat). */
     public int pendingDocuments() {
-        return queue.size();
+        EventQueue q = queue;
+        return q == null ? 0 : q.size();
     }
 
     public long sentDocuments() {
@@ -331,7 +390,7 @@ public final class ElkUploader {
 
     /** One attempt: the whole decision. Public for tests; the worker thread calls it. */
     public Outcome flushOnce() {
-        if (!conditions.enabled()) {
+        if (queue() == null || !conditions.enabled()) {
             return Outcome.SKIPPED;
         }
         Network net = conditions.network();

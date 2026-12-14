@@ -198,7 +198,17 @@ public class ElkUploaderTest {
     }
 
     private ElkUploader uploader(ElkUploader.Timing timing, ElkUploader.Transport transport) {
-        return new ElkUploader(queue, new ElkUploader.Documents() {
+        return uploader(timing, transport, new ElkUploader.QueueFactory() {
+            @Override
+            public EventQueue create() {
+                return queue;
+            }
+        });
+    }
+
+    private ElkUploader uploader(ElkUploader.Timing timing, ElkUploader.Transport transport,
+                                 ElkUploader.QueueFactory factory) {
+        return new ElkUploader(factory, new ElkUploader.Documents() {
             @Override
             public EventDocuments current() {
                 return docs;
@@ -573,23 +583,24 @@ public class ElkUploaderTest {
     public void lineHandOffIsBoundedAndTheRefusedLinesAreReported() throws Exception {
         ElkUploader.Timing t = fast();
         t.maxHandOffs = 10;
-        final ElkUploader u = uploader(t, 5000);
         final java.util.concurrent.CountDownLatch running = new java.util.concurrent.CountDownLatch(1);
         final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
-        u.every(0, 1_000_000, new Runnable() {
+        final ElkUploader u = uploader(t, new ElkHttpTransport(url, 2000, 5000), new ElkUploader.QueueFactory() {
             @Override
-            public void run() {
+            public EventQueue create() {
                 running.countDown();
                 try {
                     release.await(20, java.util.concurrent.TimeUnit.SECONDS);
                 } catch (InterruptedException ignored) {
                     // test over
                 }
+                return queue;
             }
         });
+        u.log("info", "storm first"); // the worker is stuck building the queue (a slow disk), like in a 40 s HTTP stall
         assertTrue(running.await(5, java.util.concurrent.TimeUnit.SECONDS));
-        for (int i = 0; i < 100; i++) {
-            u.log("info", "storm " + i); // the worker is stuck, like in a 40 s HTTP stall
+        for (int i = 1; i < 100; i++) {
+            u.log("info", "storm " + i);
         }
         assertEquals(90, u.handOffDropped());
         release.countDown();
@@ -737,5 +748,96 @@ public class ElkUploaderTest {
         u.stop();
         assertEquals(0, queue.size());
         assertEquals(0, requests.size());
+    }
+
+    @Test
+    public void linesBeforeTheQueueIsReadyWaitInMemoryAndAreKept() throws Exception {
+        final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicReference<String> builtOn = new java.util.concurrent.atomic.AtomicReference<>();
+        ElkUploader.Timing slow = fast();
+        slow.intervalMs = 600_000;
+        final ElkUploader u = uploader(slow, new ElkHttpTransport(url, 2000, 5000), new ElkUploader.QueueFactory() {
+            @Override
+            public EventQueue create() {
+                builtOn.set(Thread.currentThread().getName());
+                try {
+                    release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    // test over
+                }
+                return queue;
+            }
+        });
+        u.start();
+        for (int i = 0; i < 5; i++) {
+            u.log("info", "early " + i); // the caller never waits
+        }
+        u.event("launcher.test", "info", "early event", null);
+        assertEquals(0, queue.size());
+        assertEquals(0, u.pendingDocuments());
+        release.countDown();
+        assertTrue(waitFor(new java.util.concurrent.Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                return queue.size() >= 6;
+            }
+        }, 5000));
+        assertEquals("impressbox-elk", builtOn.get());
+        assertEquals(0, u.handOffDropped());
+        u.stop();
+    }
+
+    @Test
+    public void eventsKeptLocallyWhileTheSwitchIsOffAreNotSent() throws Exception {
+        enabled = false;
+        final ElkUploader u = uploader(fast(), 5000);
+        u.event("launcher.firstaid.decision", "warn", "kept", null, true);
+        u.event("launcher.test", "info", "not kept", null);
+        u.log("info", "not kept either");
+        assertTrue(waitFor(new java.util.concurrent.Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                return queue.size() == 1;
+            }
+        }, 5000));
+        Thread.sleep(200);
+        assertEquals(1, queue.size());
+        assertEquals(ElkUploader.Outcome.SKIPPED, u.flushOnce());
+        assertEquals(0, requests.size());
+        enabled = true; // turned on later: the kept event goes out
+        assertEquals(ElkUploader.Outcome.SENT, u.flushOnce());
+        assertTrue(requests.get(0).ungzipped().contains("kept"));
+        u.stop();
+    }
+
+    @Test
+    public void diagTimeoutReturnsTheMarkerNotAnEmptyResult() throws Exception {
+        ElkUploader.Timing t = fast();
+        t.diagWaitMs = 200;
+        final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        final ElkUploader u = uploader(t, new ElkHttpTransport(url, 2000, 5000), new ElkUploader.QueueFactory() {
+            @Override
+            public EventQueue create() {
+                try {
+                    release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    // test over
+                }
+                return queue;
+            }
+        });
+        java.util.Map<String, String> texts = new java.util.LinkedHashMap<>();
+        texts.put("logcat", "line one\nline two");
+        java.util.Map<String, int[]> r = u.diag("d1", "collectDiag", "test", texts, new java.util.HashSet<String>());
+        assertEquals(1, r.size());
+        assertTrue(r.containsKey(ElkUploader.DIAG_TIMED_OUT));
+        release.countDown(); // the work was not cancelled: the chunks arrive later
+        assertTrue(waitFor(new java.util.concurrent.Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                return queue.size() > 0;
+            }
+        }, 5000));
+        u.stop();
     }
 }

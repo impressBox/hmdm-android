@@ -18,13 +18,13 @@ package com.hmdm.launcher.impressbox.status;
 import android.content.Context;
 
 import com.hmdm.launcher.impressbox.ElkLog;
+import com.hmdm.launcher.impressbox.LauncherTicker;
 import com.hmdm.launcher.impressbox.events.ElkUploader;
 import com.hmdm.launcher.impressbox.events.EventDocuments;
 
 /**
- * The launcher.status heartbeat: one event every 15 minutes (docs/launcher-events.md). It rides on the ELK uploader's own worker
- * thread ({@link ElkUploader#every}), so there is no extra always-running loop and nothing runs while ELK is off or the build has no
- * log address. The first one goes out 2 minutes after the uploader starts (the launcher and the player are still settling right
+ * The launcher.status heartbeat: one event every 15 minutes (docs/launcher-events.md). It rides on the launcher-wide {@link LauncherTicker}
+ * and is registered when the uploader is created, so nothing runs while the build has no log address. The first one goes out 2 minutes after the uploader starts (the launcher and the player are still settling right
  * after a boot); P1.3 sends the "right after boot" one together with launcher.boot if it wants an earlier one.
  */
 public final class StatusHeartbeat {
@@ -37,7 +37,7 @@ public final class StatusHeartbeat {
 
     /** Called once, when the uploader is created. */
     public static void start(final Context context, final ElkUploader uploader) {
-        uploader.every(FIRST_DELAY_MS, PERIOD_MS, new Runnable() {
+        LauncherTicker.shared().register("status", FIRST_DELAY_MS, PERIOD_MS, new Runnable() {
             @Override
             public void run() {
                 sendNow(context, uploader);

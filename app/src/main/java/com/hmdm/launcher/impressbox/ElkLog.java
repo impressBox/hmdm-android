@@ -115,6 +115,26 @@ public final class ElkLog {
     }
 
     /**
+     * As {@link #event(Context, EventSpec)} but the event also goes into the local queue while elk_enabled is off, so it is
+     * sent if the switch is turned on later (first-aid decisions use it). The bound is the queue's own: the newest
+     * {@link EventQueue#DEFAULT_MAX_RECORDS} documents / {@link EventQueue#DEFAULT_MAX_BYTES} bytes, older ones are dropped and
+     * counted. A build with no log address has no queue: the event is dropped. Never throws.
+     */
+    public static void eventKeepLocal(Context context, EventSpec spec) {
+        if (spec == null || !isConfigured() || context == null) {
+            return;
+        }
+        try {
+            ElkUploader u = uploader(context);
+            if (u != null) {
+                u.event(spec.type, spec.severity, spec.message, spec.payload, true);
+            }
+        } catch (RuntimeException ignored) {
+            // events must never break the caller
+        }
+    }
+
+    /**
      * Queues the chunks of a command's long output (see {@link ElkUploader#diag}). Blocks until they are in the queue:
      * call it from a command worker thread, never from the uploader's own thread. Returns null when the log pipeline is
      * off (no address in the build, or elk_enabled off), else section name to {chunks, bytes}.
@@ -161,11 +181,17 @@ public final class ElkLog {
             return uploader;
         }
         appContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        File dir = new File(appContext.getFilesDir(), "elk");
-        if (!dir.isDirectory() && !dir.mkdirs()) {
-            return null;
-        }
-        final EventQueue queue = new EventQueue(dir, EventQueue.DEFAULT_MAX_RECORDS, EventQueue.DEFAULT_MAX_BYTES);
+        final File dir = new File(appContext.getFilesDir(), "elk");
+        // the queue is built on the uploader's own thread (it reads the file, which can be slow): early lines wait for it
+        ElkUploader.QueueFactory queueFactory = new ElkUploader.QueueFactory() {
+            @Override
+            public EventQueue create() {
+                if (!dir.isDirectory() && !dir.mkdirs()) {
+                    return null;
+                }
+                return new EventQueue(dir, EventQueue.DEFAULT_MAX_RECORDS, EventQueue.DEFAULT_MAX_BYTES);
+            }
+        };
         final FileSequence sequence = new FileSequence(new File(dir, "events.seq"));
         final EventDocuments.Clock clock = new EventDocuments.Clock() {
             @Override
@@ -173,7 +199,7 @@ public final class ElkLog {
                 return System.currentTimeMillis();
             }
         };
-        ElkUploader u = new ElkUploader(queue, new ElkUploader.Documents() {
+        ElkUploader u = new ElkUploader(queueFactory, new ElkUploader.Documents() {
             @Override
             public EventDocuments current() {
                 return currentDocuments(sequence, clock);
@@ -190,10 +216,8 @@ public final class ElkLog {
             }
         }, clock, new Random(), new ElkUploader.Timing());
         u.start();
-        // impressBox: launcher.status every 15 minutes on the uploader's own thread (P1.4)
+        // impressBox: launcher.status every 15 minutes on the launcher-wide ticker (P1.4). First aid is registered by App, not here.
         StatusHeartbeat.start(appContext, u);
-        // impressBox: first-aid reflexes (P6.1), also on the uploader's thread; mode off unless the configuration says otherwise
-        com.hmdm.launcher.impressbox.firstaid.FirstAidKeeper.start(appContext, u);
         uploader = u;
         return u;
     }
