@@ -23,8 +23,6 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.os.Build;
-import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.UserManager;
 import android.provider.Settings;
 import android.util.Log;
@@ -34,6 +32,8 @@ import com.hmdm.launcher.Const;
 import com.hmdm.launcher.helper.SettingsHelper;
 import com.hmdm.launcher.impressbox.adb.AdbSessionManager;
 import com.hmdm.launcher.impressbox.adb.AdbSessionService;
+import com.hmdm.launcher.impressbox.adb.KeeperThread;
+import com.hmdm.launcher.impressbox.adb.PortStates;
 import com.hmdm.launcher.impressbox.adb.OnOffSetting;
 import com.hmdm.launcher.impressbox.shell.AdbPortProof;
 import com.hmdm.launcher.impressbox.shell.AdbShell;
@@ -63,6 +63,9 @@ import java.net.Socket;
  * debugging off, DISALLOW_DEBUGGING_FEATURES set) unless an open session exists (on_demand only; the session
  * itself comes with the adbSession command). Every mode state change is logged as one "adb_mode ..." line.
  *
+ * Threads and locks: everything above runs on the one keeper thread (adb/KeeperThread, where the lock order is written
+ * down). Other threads post work to it or wait for it with a timeout; the main thread never waits for it.
+ *
  * Writing adb_enabled / development_settings_enabled / adb_wifi_enabled needs WRITE_SECURE_SETTINGS,
  * which the Writer grants during provisioning.
  */
@@ -74,46 +77,66 @@ public class AdbKeeper {
     // Settings.Global.ADB_WIFI_ENABLED is hidden API (Android 11+)
     private static final String ADB_WIFI_ENABLED = "adb_wifi_enabled";
 
-    private static Handler handler;
+    /** How long a push thread waits for the keeper to apply the policy (the shell probe alone can take several seconds). */
+    private static final long WAIT_FOR_KEEPER_MS = 20_000;
+
+    private static final KeeperThread KEEPER = new KeeperThread("impressbox-adb",
+            t -> Log.w(Const.LOG_TAG, "ADB: keeper task failed: " + t));
+    private static boolean started;
     private static String lastState;
     private static String lastPolicyState;
     private static boolean firstCheck = true;
     private static volatile Context appContext;
-    /** Serialises {@link #ensure}: the timer, a session change and a configuration update must not interleave. */
+    /** Serialises {@link #ensureLocked}. Only the keeper thread takes it (callers on other threads go through KEEPER), after no other lock. */
     private static final Object ENSURE_LOCK = new Object();
     private AdbKeeper() {}
 
-    /** Checks now and then every CHECK_INTERVAL_MS, on a background thread. Safe to call more than once. */
+    /** Checks now and then every CHECK_INTERVAL_MS, on the keeper thread. Safe to call more than once. */
     public static synchronized void start(Context context) {
-        if (!BuildConfig.KEEP_ADB_ENABLED || handler != null) {
+        if (!BuildConfig.KEEP_ADB_ENABLED || started) {
             return;
         }
+        started = true;
         final Context appContext = context.getApplicationContext();
         AdbKeeper.appContext = appContext;
-        HandlerThread thread = new HandlerThread("impressbox-adb");
-        thread.start();
-        handler = new Handler(thread.getLooper());
-        handler.post(new Runnable() {
+        KEEPER.post(new Runnable() {
             @Override
             public void run() {
-                // Judge the saved session against the boot first: closed after a device boot, kept after a launcher restart
-                if (!AdbSessionService.get(appContext).manager().isRestored()) {
-                    try {
-                        AdbSessionService.get(appContext).manager().restore();
-                    } catch (RuntimeException e) {
-                        Log.w(Const.LOG_TAG, "ADB: cannot restore the session: " + e.getMessage());
+                try {
+                    // Judge the saved session against the boot first: closed after a device boot, kept after a launcher restart
+                    if (!AdbSessionService.get(appContext).manager().isRestored()) {
+                        try {
+                            AdbSessionService.get(appContext).manager().restore();
+                        } catch (RuntimeException e) {
+                            Log.w(Const.LOG_TAG, "ADB: cannot restore the session: " + e.getMessage());
+                        }
                     }
+                    ensureOnKeeper(appContext);
+                } finally {
+                    KEEPER.post(this, CHECK_INTERVAL_MS);
                 }
-                ensure(appContext);
-                handler.postDelayed(this, CHECK_INTERVAL_MS);
             }
-        });
+        }, 0);
     }
 
-    /** The port adbd listens on over TCP (5555), 0 when it does not. Blocking (local connect): not on the main thread. For the status heartbeat. */
+    /** Runs {@code work} on the keeper thread, later. Never blocks: for the main thread (HMDM answered or failed). */
+    public static void postToKeeper(Runnable work) {
+        KEEPER.post(work, 0);
+    }
+
+    /** The port adbd listens on over TCP (5555), 0 when it does not or the port is unproven. Blocking (local connect): not on the main thread. */
     public static int listeningTcpPort() {
+        return portStateNow() == AdbPortProof.State.PROVEN ? ADB_TCP_PORT : 0;
+    }
+
+    /** Proven, answers-unproven or not listening (a PortStates wire name). Blocking: not on the main thread. For the status heartbeat. */
+    public static String portStateName() {
+        return PortStates.wireName(portStateNow());
+    }
+
+    private static AdbPortProof.State portStateNow() {
         Context c = appContext;
-        return c != null && portState(c) == AdbPortProof.State.PROVEN ? ADB_TCP_PORT : 0;
+        return c == null ? AdbPortProof.State.CLOSED : portState(c);
     }
 
     /** End of the open on-demand ADB session (epoch ms), 0 = none. For the status heartbeat. */
@@ -121,31 +144,49 @@ public class AdbKeeper {
         return AdbSessionService.currentExpiryMs();
     }
 
-    /** Runs {@link #ensure} once after {@code delayMs} (the end of a session). No effect before {@link #start}. */
+    /** Runs {@link #ensure} once on the keeper thread after {@code delayMs} (the end of a session). No effect before {@link #start}. Never blocks. */
     public static void scheduleEnsure(final Context context, long delayMs) {
-        Handler h = handler;
-        if (h == null) {
+        if (!started) {
             return;
         }
         final Context appContext = context.getApplicationContext();
-        h.postDelayed(new Runnable() {
+        KEEPER.post(new Runnable() {
             @Override
             public void run() {
-                ensure(appContext);
+                ensureOnKeeper(appContext);
             }
         }, Math.max(0, delayMs) + 500);
     }
 
     /**
      * Applies the on-demand ADB session now. The session itself (end time, kept on disk, closed at expiry and at boot)
-     * belongs to adb/AdbSessionManager, which this reads in {@link #ensure}; the manager calls this after it changed it.
+     * belongs to adb/AdbSessionManager, which the keeper reads. Called by the manager after it changed the session, on a push
+     * thread: waits (bounded) until the keeper thread applied it, so the adbSession answer reports what really happened.
+     * Called from the keeper thread (the session ended inside a check) it does nothing: that check applies the policy next.
      */
     public static void setSession(Context context, long expiresAtMs) {
+        if (KEEPER.onKeeperThread()) {
+            return;
+        }
         ensure(context);
     }
 
-    /** Applies the policy of the adb_mode setting: keep turns ADB back on where it was switched off, the others may close it. Blocking (checks a local socket): not on the main thread. */
-    public static void ensure(Context context) {
+    /**
+     * Applies the policy of the adb_mode setting: keep turns ADB back on where it was switched off, the others may close it.
+     * Runs on the keeper thread and waits for it (at most WAIT_FOR_KEEPER_MS): never call from the main thread.
+     */
+    public static void ensure(final Context context) {
+        if (!KEEPER.runAndWait(new Runnable() {
+            @Override
+            public void run() {
+                ensureOnKeeper(context);
+            }
+        }, WAIT_FOR_KEEPER_MS)) {
+            Log.w(Const.LOG_TAG, "ADB: the keeper did not finish in " + WAIT_FOR_KEEPER_MS + " ms");
+        }
+    }
+
+    private static void ensureOnKeeper(Context context) {
         synchronized (ENSURE_LOCK) {
             ensureLocked(context);
         }
@@ -228,16 +269,17 @@ public class AdbKeeper {
             AdbPortProof.State port = portState(context);
             if (port == AdbPortProof.State.PROVEN) {
                 remote = "network ADB on port " + ADB_TCP_PORT;
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && secureSettings) {
+            } else if (PortStates.mayEnableWireless(port, Build.VERSION.SDK_INT >= Build.VERSION_CODES.R, secureSettings)) {
                 if (getGlobalInt(resolver, ADB_WIFI_ENABLED) != 1 && putGlobalInt(resolver, ADB_WIFI_ENABLED, 1)) {
                     changed.append(" wireless debugging on;");
                 }
-                remote = (port == AdbPortProof.State.UNPROVEN ? "port " + ADB_TCP_PORT + " answers but is not proved to be adbd"
-                        : "no network ADB on port " + ADB_TCP_PORT)
+                remote = "no network ADB on port " + ADB_TCP_PORT
                         + (getGlobalInt(resolver, ADB_WIFI_ENABLED) == 1 ? ", wireless debugging on (needs pairing, Wi-Fi only)" : "");
+            } else if (port == AdbPortProof.State.UNPROVEN) {
+                // answers but unproven: wireless debugging is not switched on for it (no system notification on every run)
+                remote = PortStates.describe(port, ADB_TCP_PORT);
             } else {
-                remote = (port == AdbPortProof.State.UNPROVEN ? "port " + ADB_TCP_PORT + " answers but is not proved to be adbd"
-                        : "no network ADB on port " + ADB_TCP_PORT) + " (an app cannot enable it; use adb tcpip "
+                remote = "no network ADB on port " + ADB_TCP_PORT + " (an app cannot enable it; use adb tcpip "
                         + ADB_TCP_PORT + " or the vendor setting)";
             }
 

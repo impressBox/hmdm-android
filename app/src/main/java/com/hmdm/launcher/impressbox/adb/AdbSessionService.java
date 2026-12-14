@@ -55,7 +55,7 @@ public final class AdbSessionService {
     // Settings.Global.ADB_WIFI_ENABLED is hidden API (Android 11+)
     private static final String ADB_WIFI_ENABLED = "adb_wifi_enabled";
 
-    private static AdbSessionService instance;
+    private static volatile AdbSessionService instance;
 
     private final Context context;
     private final AdbSessionManager manager;
@@ -67,16 +67,23 @@ public final class AdbSessionService {
                 new HmdmContactStore(new File(dir, "hmdm-contact.txt")), new AndroidDevice(), new AndroidEvents());
     }
 
-    public static synchronized AdbSessionService get(Context context) {
-        if (instance == null) {
-            instance = new AdbSessionService(context.getApplicationContext());
+    public static AdbSessionService get(Context context) {
+        AdbSessionService s = instance;
+        if (s == null) {
+            synchronized (AdbSessionService.class) {
+                if (instance == null) {
+                    instance = new AdbSessionService(context.getApplicationContext());
+                }
+                s = instance;
+            }
         }
-        return instance;
+        return s;
     }
 
-    /** End of the open session (epoch ms), 0 when none or before the service exists. For the status heartbeat. */
-    public static synchronized long currentExpiryMs() {
-        return instance == null ? 0 : instance.manager.activeExpiryMs();
+    /** End of the open session (epoch ms), 0 when none or before the service exists. Takes no lock (volatile copy): for the status heartbeat, any thread. */
+    public static long currentExpiryMs() {
+        AdbSessionService s = instance;
+        return s == null ? 0 : s.manager.activeExpiryMs();
     }
 
     public AdbSessionManager manager() {
@@ -96,34 +103,55 @@ public final class AdbSessionService {
 
     /**
      * HMDM answered (config update or device info upload succeeded): resets the dead-man clock and the failure count.
-     * When the dead-man rule was holding ADB open, the keeper looks again at once. Never throws.
+     * When the dead-man rule was holding ADB open, the keeper looks again at once. Callable from the main thread: the work
+     * (manager monitor, file write) runs on the keeper thread. Never throws.
      */
-    public static void hmdmAnswered(Context context) {
-        try {
-            if (get(context).manager.hmdmAnswered()) {
+    public static void hmdmAnswered(final Context context) {
+        postToKeeper(context, "record the HMDM contact", new Runnable() {
+            @Override
+            public void run() {
+                if (get(context).manager.hmdmAnswered()) {
+                    AdbKeeper.scheduleEnsure(context, 0);
+                }
+            }
+        });
+    }
+
+    /** A configuration update succeeded: as {@link #hmdmAnswered}, and the keeper always applies the (maybe new) settings now. Main thread safe, never throws. */
+    public static void configUpdated(final Context context) {
+        postToKeeper(context, "apply the configuration", new Runnable() {
+            @Override
+            public void run() {
+                get(context).manager.hmdmAnswered();
                 AdbKeeper.scheduleEnsure(context, 0);
             }
-        } catch (RuntimeException e) {
-            Log.w(Const.LOG_TAG, "ADB: cannot record the HMDM contact: " + e.getMessage());
-        }
+        });
     }
 
-    /** A configuration update succeeded: as {@link #hmdmAnswered}, and the keeper always applies the (maybe new) settings now. Never throws. */
-    public static void configUpdated(Context context) {
-        try {
-            get(context).manager.hmdmAnswered();
-            AdbKeeper.scheduleEnsure(context, 0);
-        } catch (RuntimeException e) {
-            Log.w(Const.LOG_TAG, "ADB: cannot apply the configuration: " + e.getMessage());
-        }
+    /** An attempt to reach HMDM failed (server or network error). Counts for the dead-man rule. Main thread safe, never throws. */
+    public static void hmdmFailed(final Context context) {
+        postToKeeper(context, "record the HMDM failure", new Runnable() {
+            @Override
+            public void run() {
+                get(context).manager.hmdmFailed();
+            }
+        });
     }
 
-    /** An attempt to reach HMDM failed (server or network error). Counts for the dead-man rule. Never throws. */
-    public static void hmdmFailed(Context context) {
+    private static void postToKeeper(final Context context, final String what, final Runnable work) {
         try {
-            get(context).manager.hmdmFailed();
+            AdbKeeper.postToKeeper(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        work.run();
+                    } catch (RuntimeException e) {
+                        Log.w(Const.LOG_TAG, "ADB: cannot " + what + ": " + e.getMessage());
+                    }
+                }
+            });
         } catch (RuntimeException e) {
-            Log.w(Const.LOG_TAG, "ADB: cannot record the HMDM failure: " + e.getMessage());
+            Log.w(Const.LOG_TAG, "ADB: cannot queue: " + what + ": " + e.getMessage());
         }
     }
 
@@ -150,15 +178,16 @@ public final class AdbSessionService {
             long deadline = SystemClock.elapsedRealtime() + PORT_WAIT_MS;
             while (true) {
                 String[] source = new String[1];
-                boolean listening = listening(source);
-                if (listening || !waitForPort || !adb || SystemClock.elapsedRealtime() >= deadline) {
-                    return new AdbSessionManager.Observation(adb, listening, wifi, source[0]);
+                AdbPortProof.State port = listening(source);
+                // an answering port is an answer even when unproven: waiting does not make the key authorised
+                if (port != AdbPortProof.State.CLOSED || !waitForPort || !adb || SystemClock.elapsedRealtime() >= deadline) {
+                    return new AdbSessionManager.Observation(adb, port, wifi, source[0]);
                 }
                 try {
                     Thread.sleep(PORT_POLL_MS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
-                    return new AdbSessionManager.Observation(adb, false, wifi, source[0]);
+                    return new AdbSessionManager.Observation(adb, AdbPortProof.State.CLOSED, wifi, source[0]);
                 }
             }
         }
@@ -187,10 +216,10 @@ public final class AdbSessionService {
     /**
      * Is adbd listening on 5555? /proc/net/tcp and tcp6 first (a normal app may not read them on Android 10+), else a
      * local connect. Either way only the shell package's peer proof makes it "listening": an app that merely accepts
-     * connections there is not adbd. source[0] says which table answered; "+unproven" marks a port that answers
+     * connections there is not adbd. The result is proven / answers-unproven / not listening. source[0] says which table answered; "+unproven" marks a port that answers
      * without the proof.
      */
-    private boolean listening(String[] source) {
+    private AdbPortProof.State listening(String[] source) {
         String t4 = readProc("/proc/net/tcp");
         String t6 = readProc("/proc/net/tcp6");
         boolean accepts;
@@ -210,7 +239,7 @@ public final class AdbSessionService {
         if (state == AdbPortProof.State.UNPROVEN) {
             source[0] += "+unproven";
         }
-        return state == AdbPortProof.State.PROVEN;
+        return state;
     }
 
     private static boolean connects() {

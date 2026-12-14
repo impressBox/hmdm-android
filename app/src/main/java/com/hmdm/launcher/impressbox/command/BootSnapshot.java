@@ -51,12 +51,13 @@ public final class BootSnapshot {
     }
 
     /**
-     * How the new boot was seen, or null when this is still the same boot as the marker. Order: boot count, uptime
-     * smaller than at the marker, boot epoch moved. The last two need no BOOT_COUNT.
+     * How the new boot was seen, or null when this is still the same boot as the marker. When the boot count is known
+     * on both sides it alone decides (a wall-clock step inside one boot, e.g. a first NTP sync, is not a boot). Only when a
+     * count is missing: uptime smaller than at the marker, then boot epoch moved.
      */
     public static String confirmedBy(long anchorBootCount, long markerElapsedMs, long markerWallMs, BootSnapshot now) {
-        if (anchorBootCount >= 0 && now.bootCount > anchorBootCount) {
-            return "bootCount";
+        if (anchorBootCount >= 0 && now.bootCount >= 0) {
+            return now.bootCount > anchorBootCount ? "bootCount" : null;
         }
         if (markerElapsedMs < 0 || markerWallMs <= 0 || !now.hasClock()) {
             return null;

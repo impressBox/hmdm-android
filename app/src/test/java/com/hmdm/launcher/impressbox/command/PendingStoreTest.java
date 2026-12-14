@@ -176,6 +176,16 @@ public class PendingStoreTest {
     }
 
     @Test
+    public void wallClockStepInsideOneBootDoesNotConfirmAReboot() {
+        PendingStore s = new PendingStore(file());
+        long wall = 1_700_000_000_000L;
+        s.put(marked("id-1", 41, 600_000, wall));
+        // same boot count, uptime grew, the wall clock stepped by +2 h (first NTP sync): not a reboot
+        assertEquals(0, s.resolve(new BootSnapshot(41, 660_000, wall + 60_000 + 2 * 3_600_000L, null), 1060).size());
+        assertEquals(1, s.all().size());
+    }
+
+    @Test
     public void bootCountStillWinsAndNoBootIsFailedWithNullCount() {
         PendingStore s = new PendingStore(file());
         long wall = 1_700_000_000_000L;

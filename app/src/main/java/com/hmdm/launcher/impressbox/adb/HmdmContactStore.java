@@ -67,6 +67,7 @@ public final class HmdmContactStore {
             save(now);
             return 0;
         }
+        // with both boot counts known the count alone says whether this is a new boot; a wall-clock step is no boot
         if (BootSnapshot.confirmedBy(bootCount, elapsedMs, wallMs, now) != null || elapsedMs > now.elapsedMs) {
             return now.elapsedMs;
         }

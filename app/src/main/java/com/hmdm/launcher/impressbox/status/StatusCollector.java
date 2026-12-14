@@ -226,7 +226,8 @@ final class StatusCollector {
             StatusSnapshot.Adb a = new StatusSnapshot.Adb();
             a.adbMode = AdbPolicy.parseMode(ServerSettings.get(context, AdbPolicy.SETTING_MODE)).value;
             a.adbEnabled = Settings.Global.getInt(context.getContentResolver(), Settings.Global.ADB_ENABLED, 0) == 1;
-            a.tcpPort = AdbKeeper.listeningTcpPort();
+            a.tcpPortState = AdbKeeper.portStateName();
+            a.tcpPort = "proven".equals(a.tcpPortState) ? 5555 : 0;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 a.wirelessDebugging = Settings.Global.getInt(context.getContentResolver(), "adb_wifi_enabled", 0) == 1;
             }
