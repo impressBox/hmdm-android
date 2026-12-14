@@ -52,6 +52,7 @@ import com.hmdm.launcher.databinding.DialogEnterServerBinding;
 import com.hmdm.launcher.databinding.DialogNetworkErrorBinding;
 import com.hmdm.launcher.helper.SettingsHelper;
 import com.hmdm.launcher.impressbox.DeviceSetup;
+import com.hmdm.launcher.impressbox.EnrollmentIntentGuard;
 import com.hmdm.launcher.json.DeviceEnrollOptions;
 import com.hmdm.launcher.json.ServerConfig;
 import com.hmdm.launcher.server.ServerUrl;
@@ -76,7 +77,11 @@ public class BaseActivity extends AppCompatActivity {
         // they win over a stored ID, so a re-provisioned panel follows its new registration,
         // and with an ID set MainActivity no longer falls back to init.json or the serial.
         if (this instanceof MainActivity && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            AdminReceiver.updateSettingsFromIntent(this, getIntent());
+            // impressBox F-05: an enrolled device ignores these extras unless adb shell sent them
+            // (EnrollmentIntentPolicy); a refused attempt is logged.
+            if (EnrollmentIntentGuard.allow(this)) {
+                AdminReceiver.updateSettingsFromIntent(this, getIntent());
+            }
         }
     }
 

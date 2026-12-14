@@ -17,6 +17,7 @@
  * limitations under the License.
  */
 
+import com.impressbox.build.ImpressboxSecrets
 import com.impressbox.build.ImpressboxVersion
 
 buildscript {
@@ -112,6 +113,9 @@ android {
         buildConfigField("Boolean", "SELECTED_ITEM_BY_CLICK", "false")
         // Adjust application selection on TV boxes
         buildConfigField("Boolean", "DISABLE_ORIENTATION_LOCK", "false")
+        // impressBox F-06: set to false to refuse (and log) the upstream "runCommand" push, a remote shell as
+        // the launcher user. On by default = upstream behaviour (PushNotificationProcessor hook).
+        buildConfigField("Boolean", "ALLOW_PUSH_RUN_COMMAND", "true")
         // API key for the authorization of privileged library requests
         buildConfigField("String", "LIBRARY_API_KEY", "\"changeme-8gzk321W\"")
         // Use accessibility services to control unwanted apps
@@ -139,6 +143,11 @@ android {
         // Local API for the player (impressbox.localapi, docs/launcher-local-api.json): SHA-256 digests of the signing
         // certificates whose apps may run its commands, comma separated; empty = nobody
         buildConfigField("String", "LOCAL_API_CALLER_CERTS", "\"\"")
+        // Signed remote commands (impressbox.command, docs/launcher-remote-commands.json): public keys as
+        // kid=base64(X.509 SPKI) pairs, comma separated, and the kind of this build (release | lab). Keys whose id the
+        // kind does not allow are never loaded; test- keys are loaded by no build. -PcommandPublicKeys / -PcommandBuildKind
+        buildConfigField("String", "COMMAND_PUBLIC_KEYS", "\"" + (project.findProperty('commandPublicKeys') ?: '') + "\"")
+        buildConfigField("String", "COMMAND_BUILD_KIND", "\"" + (project.findProperty('commandBuildKind') ?: 'release') + "\"")
         // More allowed certificates, in debug builds only (buildTypes.debug)
         buildConfigField("String", "LOCAL_API_EXTRA_CALLER_CERTS", "\"\"")
     }
@@ -248,6 +257,18 @@ android {
                     "\"" + (project.findProperty('impressboxRequestSignature') ?: 'changeme-C3z9vi54') + "\"")
             buildConfigField("String", "LIBRARY_API_KEY",
                     "\"" + (project.findProperty('impressboxLibraryApiKey') ?: 'changeme-8gzk321W') + "\"")
+            // F-06: -PimpressboxAllowPushRunCommand=false refuses the upstream runCommand push. Default: on.
+            buildConfigField("Boolean", "ALLOW_PUSH_RUN_COMMAND",
+                    ((project.findProperty('impressboxAllowPushRunCommand') ?: 'true').toString() == 'false' ? 'false' : 'true'))
+            // F-07: a signed build (signing key given) must not use the public placeholders or empty secrets.
+            // Unsigned builds (CI without secrets, forks, local) are not checked.
+            def secretProblems = ImpressboxSecrets.problems(project.hasProperty('impressboxStoreFile'),
+                    project.findProperty('impressboxRequestSignature') as String,
+                    project.findProperty('impressboxLibraryApiKey') as String,
+                    project.findProperty('impressboxVpnSecret') as String)
+            if (!secretProblems.isEmpty()) {
+                throw new GradleException("Signed impressbox build refused (F-07): " + secretProblems.join('; '))
+            }
             // The player (com.impressplayer, CI-signed CN=Domas Velykis) may use the local API
             buildConfigField("String", "LOCAL_API_CALLER_CERTS",
                     "\"A7A7EAE8911E7522D00CFD377D5DED6F2BBEEF629DF6A37BB3C97AEEA96BEA53\"")
