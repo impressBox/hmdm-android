@@ -171,7 +171,32 @@ Argument types, result fields and every refusal are in the JSON.
   every start, given up after 5). At start `recover()` restores a record left by a crash or reboot; only a `verifying`
   record of the same boot still inside its window resumes the wait. A second change while one runs or its record
   exists is `REFUSED`. Events `launcher.net.change.started|applied|kept|rolledBack|failed|restoreFailed|recovering|abandoned|recordLost`.
-  The three commands themselves are P4.2b.
+  The three commands are P4.2b (below).
+- **Network commands as built (P4.2b, `impressbox/netguard/NetGuardCommands`):** each command answers "started" at once;
+  the guard runs on a thread of its own (verify blocks up to 300 s) and the final result goes out as the result of the same
+  command id (pending record, like `reboot`). At launcher start `NetworkGuard.recover()` runs before the generic pending
+  resolver: a change cut off by a crash or reboot is restored and its original command id gets `ROLLED_BACK`
+  (`recovered: true`), or `OK` when a restart inside the window found HMDM answering. The HMDM probe is the launcher's own
+  server client (primary, then secondary URL; 8 s read timeout): a GET of the device-log rules of this device number, which
+  changes nothing and consumes no push message; a 2xx answer that parses counts, a captive portal's page does not.
+  Offered (no handler otherwise, so `UNSUPPORTED`, and `NetGuardCommands.capabilities()` leaves them out) only for the
+  device owner: `wifiAdd`, `setProxy` on API 26+, `setPrivateDns` on API 29+; `wifiAdd` also needs the Wi-Fi feature.
+  `wpa3-sae` is `UNSUPPORTED` below API 29.
+  - Wi-Fi by level: the launcher uses the legacy `WifiManager.addNetwork/enableNetwork/removeNetwork/getConfiguredNetworks/reconnect`
+    on every level. They are deprecated in API 29 and fail for apps targeting 29+ (the launcher targets 34) "except Device Owner (DO),
+    Profile Owner (PO) and system apps" (https://developer.android.com/reference/android/net/wifi/WifiManager), so API 29+ works
+    only while the launcher is device owner. `WifiNetworkSuggestion`/`WifiNetworkSpecifier` are not used (not a switch now / not a
+    system-wide connection). WPA3-SAE on API 29 sets the hidden `KeyMgmt.SAE` (8) and `requirePmf` by reflection (lab check).
+  - `wifiAdd`: an SSID that is already configured is `REFUSED` (the contract's "replace our own network" is not built). Restore
+    removes every configuration with that SSID (also after a crash inside `addNetwork`) and re-enables the previous network id.
+    `connected`/`transport` are not in the result. The passphrase lives only in the change object: not in the pending record, not
+    in any `launcher.net.change.*` event, not in the result (a test checks all three).
+  - `setProxy`: `MANAGED_BY_CONFIG` when the configuration has a `proxy` setting. Previous state is read from the global
+    proxy settings; `setRecommendedGlobalProxy` applies and restores (null clears).
+  - `setPrivateDns`: previous mode from `private_dns_mode`/`private_dns_specifier` (unset = opportunistic).
+    `opportunistic`/`hostname` use `setGlobalPrivateDnsModeOpportunistic/SpecifiedHost`; a host that does not serve DNS-over-TLS
+    makes the call return an error code, which is `FAILED` after the (no-op) restore, not `ROLLED_BACK`. `off` writes the setting and
+    answers `NEEDS_PRIVILEGE` without WRITE_SECURE_SETTINGS; restoring to `off` needs it too.
 - **Player commands as built (P3.3):** `reboot` is refused (`REFUSED`) only when the player is running (health answers, not known to be behind another app)
   and has been so less than 120 s (no force argument exists), or while another reboot waits. A player that is not
   running never blocks it. Without `Settings.Global.BOOT_COUNT` the reboot still happens: a marker (uptime, wall clock)
