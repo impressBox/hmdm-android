@@ -176,6 +176,7 @@ Argument types, result fields and every refusal are in the JSON.
   that waits for a reboot is kept on disk.
 - **`remote_shell`:** a launcher setting from the HMDM configuration, `off` (compiled default) or `on`. While it is
   off, `exec` and `adbSession` answer `MANAGED_BY_CONFIG`. `setSetting` cannot change it.
+- **`collectDiag` (P3.6).** Never `NEEDS_PRIVILEGE` for the whole command: `logcatAll` needs `READ_LOGS` held by the launcher and `exitReasons` needs `DUMP` and Android 11; the launcher only checks, never asks. A section the device cannot give comes back in `data.sections.<name>` with its code (`NEEDS_PRIVILEGE`, `UNSUPPORTED`, `FAILED`) and `reason`, the permissions that would give more are in `data.missingPermissions`, and the command is `OK` when at least one section was queued (`FAILED`/`NEEDS_PRIVILEGE` only when none was). `logcatOwn` is the launcher's own lines (its own process when `READ_LOGS` is held). Logcat is masked (Redactor rules, JSON web tokens, long key strings) before chunking. Player traces in `exitReasons` are kept for ANR and native crash only: 32 KiB each, 96 KiB in all; the last 16 records. Over 2 MiB in all, `logcatAll` then `logcatOwn` lose their oldest lines (`sectionTruncated`).
 - **Push only:** `startPlayer`, `restartPlayer`, `adbSession`, `collectDiag`, `exec`, `setSetting` and the network
   commands are not offered through the local API in this version. The player keeps its six commands.
 - **Not this contract:** the upstream Headwind pushes (`reboot`, `runCommand`, …) are unsigned and unchanged here.

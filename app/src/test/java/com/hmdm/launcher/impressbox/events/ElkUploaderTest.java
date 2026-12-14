@@ -403,6 +403,29 @@ public class ElkUploaderTest {
     }
 
     @Test
+    public void diagQueuesTheChunksOfEverySectionInOrder() {
+        StringBuilder big = new StringBuilder();
+        for (int i = 0; i < 5; i++) {
+            for (int j = 0; j < 59_999; j++) {
+                big.append('a');
+            }
+            big.append('\n');
+        }
+        java.util.Map<String, String> texts = new java.util.LinkedHashMap<>();
+        texts.put("status", "ok\n");
+        texts.put("logcatOwn", big.toString());
+        java.util.Set<String> cut = new java.util.HashSet<>();
+        cut.add("logcatOwn");
+        java.util.Map<String, int[]> counts = uploader().diag("cmd-9", "collectDiag", "user:1", texts, cut);
+        assertEquals(1, counts.get("status")[0]);
+        assertEquals(3, counts.get("status")[1]);
+        assertEquals(5, counts.get("logcatOwn")[0]);
+        assertEquals(300_000, counts.get("logcatOwn")[1]);
+        assertEquals(6, queue.size());
+        assertTrue(queue.peekBatch(10, 10_000_000).documents.get(1).contains("sectionTruncated"));
+    }
+
+    @Test
     public void backoffDoublesFromThirtyToThreeHundredSecondsWithJitter() {
         ElkUploader u = uploader();
         long[] base = {30_000, 60_000, 120_000, 240_000, 300_000, 300_000, 300_000};
