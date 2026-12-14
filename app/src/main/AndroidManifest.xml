@@ -77,6 +77,11 @@
         tools:ignore="ProtectedPermissions"/>
     <uses-permission android:name="android.permission.REBOOT"
         tools:ignore="ProtectedPermissions"/>
+    <!-- collectDiag: never requested at runtime, only used when something (the impressBox Writer, pm grant) has granted them -->
+    <uses-permission android:name="android.permission.READ_LOGS"
+        tools:ignore="ProtectedPermissions"/>
+    <uses-permission android:name="android.permission.DUMP"
+        tools:ignore="ProtectedPermissions"/>
 
     <uses-permission android:name="android.permission.MANAGE_DEVICE_POLICY_AIRPLANE_MODE" />
     <uses-permission android:name="android.permission.MANAGE_DEVICE_POLICY_APPS_CONTROL" />

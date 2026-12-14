@@ -66,6 +66,8 @@ public final class CommandRuntime {
         PlayerCommands.register(context, pushHandlers, pending, sink);
         // P4.1: setSetting (settings allow-list)
         com.hmdm.launcher.impressbox.settings.SettingsCommands.register(context, pushHandlers);
+        // P3.6: collectDiag
+        com.hmdm.launcher.impressbox.command.diag.DiagCommands.register(context, pushHandlers);
         // P3.4: adbSession (only where the ADB keeper runs, otherwise it stays UNSUPPORTED)
         if (BuildConfig.KEEP_ADB_ENABLED) {
             AdbSessionService.register(context, pushHandlers);

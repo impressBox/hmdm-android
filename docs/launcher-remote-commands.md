@@ -163,6 +163,15 @@ Argument types, result fields and every refusal are in the JSON.
   (30-300, default 90) for one successful HTTPS request to the HMDM server, otherwise restore the state and answer
   `ROLLED_BACK`. One guarded command at a time. A device class that cannot restore the previous state does not
   offer the command.
+- **Network guard as built (P4.2a, `impressbox/netguard/NetworkGuard`):** capture the old state, write the pending record
+  (`files/impressbox/netguard/pending.json`: command id, kind, opaque restore state, deadline, boot marker; never the
+  arguments) and only then apply; probe HMDM every 5 s (first probe 3 s after the apply) for `verifySeconds`; the first
+  success keeps the change and deletes the record, otherwise the old state is restored (3 tries) and the code is
+  `ROLLED_BACK` (a failed apply is `FAILED` after the restore; a restore that fails stays on disk and is tried at
+  every start, given up after 5). At start `recover()` restores a record left by a crash or reboot; only a `verifying`
+  record of the same boot still inside its window resumes the wait. A second change while one runs or its record
+  exists is `REFUSED`. Events `launcher.net.change.started|applied|kept|rolledBack|failed|restoreFailed|recovering|abandoned|recordLost`.
+  The three commands themselves are P4.2b.
 - **Player commands as built (P3.3):** `reboot` is refused (`REFUSED`) only when the player is running (health answers, not known to be behind another app)
   and has been so less than 120 s (no force argument exists), or while another reboot waits. A player that is not
   running never blocks it. Without `Settings.Global.BOOT_COUNT` the reboot still happens: a marker (uptime, wall clock)
@@ -181,6 +190,7 @@ Argument types, result fields and every refusal are in the JSON.
   `data.alwaysOn` (nothing opened), `off` answers `REFUSED`. `data.tcpListening` (and `tcpPort` 5555 or 0) tells the jump host whether
   to `adb connect`. A close (`minutes` 0) never uses the limit of 6 an hour. Dead-man rule (setting `adb_deadman`, default off):
   with `on_demand` and HMDM silent for 6 hours ADB opens until HMDM answers again (events `launcher.adb.state` `deadman` / `deadmanEnd`).
+- **`collectDiag` (P3.6).** Never `NEEDS_PRIVILEGE` for the whole command: `logcatAll` needs `READ_LOGS` held by the launcher and `exitReasons` needs `DUMP` and Android 11; the launcher only checks, never asks. A section the device cannot give comes back in `data.sections.<name>` with its code (`NEEDS_PRIVILEGE`, `UNSUPPORTED`, `FAILED`) and `reason`, the permissions that would give more are in `data.missingPermissions`, and the command is `OK` when at least one section was queued (`FAILED`/`NEEDS_PRIVILEGE` only when none was). `logcatOwn` is the launcher's own lines (its own process when `READ_LOGS` is held). Logcat is masked (Redactor rules, JSON web tokens, long key strings) before chunking. Player traces in `exitReasons` are kept for ANR and native crash only: 32 KiB each, 96 KiB in all; the last 16 records. Over 2 MiB in all, `logcatAll` then `logcatOwn` lose their oldest lines (`sectionTruncated`).
 - **Push only:** `startPlayer`, `restartPlayer`, `adbSession`, `collectDiag`, `exec`, `setSetting` and the network
   commands are not offered through the local API in this version. The player keeps its six commands.
 - **Not this contract:** the upstream Headwind pushes (`reboot`, `runCommand`, …) are unsigned and unchanged here.
