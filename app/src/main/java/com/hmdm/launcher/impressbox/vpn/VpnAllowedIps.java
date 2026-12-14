@@ -56,6 +56,48 @@ public final class VpnAllowedIps {
         }
     }
 
+    /** What the keeper writes into the config: the routes to use and, when they are not the wanted ones, why. */
+    public static final class Decision {
+        public final String routes;
+        /** Null when the wanted list is used (or it is the build default itself). */
+        public final String problem;
+
+        private Decision(String routes, String problem) {
+            this.routes = routes;
+            this.problem = problem;
+        }
+    }
+
+    /**
+     * The routes to use. A list equal to the build default is taken as it is. Any other list is used only when it was
+     * checked against every protected address, so when one of the protected names did not resolve nothing can be
+     * compared and the build default is used instead (fail closed), with a problem text for the status line.
+     *
+     * @param unresolvedNames  protected server names that did not resolve (empty or null: all did)
+     */
+    public static Decision decide(String routes, String buildDefault, Collection<byte[]> protectedAddresses,
+                                  Collection<String> unresolvedNames) {
+        if (routes != null && routes.trim().equals(buildDefault == null ? "" : buildDefault.trim())) {
+            return new Decision(routes, null);
+        }
+        if (unresolvedNames != null && !unresolvedNames.isEmpty()) {
+            StringBuilder names = new StringBuilder();
+            for (String n : unresolvedNames) {
+                if (names.length() > 0) {
+                    names.append(", ");
+                }
+                names.append(shorten(n));
+            }
+            return new Decision(buildDefault, "AllowedIPs not checked (cannot resolve " + names
+                    + "), using the build default");
+        }
+        Result checked = check(routes, protectedAddresses);
+        if (!checked.ok()) {
+            return new Decision(buildDefault, "AllowedIPs refused (" + checked.problem + "), using the build default");
+        }
+        return new Decision(routes, null);
+    }
+
     /**
      * @param raw       the list as given (commas and/or white space between entries)
      * @param protectedAddresses  4-byte (IPv4) or 16-byte (IPv6) addresses that must stay outside the tunnel

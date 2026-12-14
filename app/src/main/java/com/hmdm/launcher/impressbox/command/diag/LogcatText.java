@@ -22,25 +22,9 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
-import java.util.regex.Pattern;
 
 /** Pure helpers for logcat text: the last N lines, the since-time argument, masking of secrets. */
 public final class LogcatText {
-
-    private static final String MASK = "***";
-    // header.payload.signature of a JSON web token
-    private static final Pattern JWT = Pattern.compile("\\beyJ[A-Za-z0-9_\\-]{8,}\\.[A-Za-z0-9_\\-]{8,}\\.[A-Za-z0-9_\\-]*");
-    // a long unbroken run of key-like characters that has both letters and digits (api keys, hex secrets); paths and
-    // class names contain dots or slashes, so they are not hit
-    private static final Pattern LONG_KEY = Pattern.compile("(?<![A-Za-z0-9_\\-/.])(?=[A-Za-z0-9_\\-]*[A-Za-z])"
-            + "(?=[A-Za-z0-9_\\-]*[0-9])[A-Za-z0-9_\\-]{40,}(?![A-Za-z0-9_\\-/.])");
-
-    // base64 key material (WireGuard keys: 43 characters and one =): a run of base64 characters with letters and digits
-    // and either padding or a +; a run with only letters, digits, - _ and / (a path) is left to LONG_KEY above
-    private static final Pattern B64_PADDED = Pattern.compile("(?<![A-Za-z0-9_\\-/.+])(?=[A-Za-z0-9_\\-/+]*[A-Za-z])"
-            + "(?=[A-Za-z0-9_\\-/+]*[0-9])[A-Za-z0-9_\\-/+]{40,}={1,2}(?![A-Za-z0-9_\\-/.+=])");
-    private static final Pattern B64_PLUS = Pattern.compile("(?<![A-Za-z0-9_\\-/.+])(?=[A-Za-z0-9_\\-/+]*[A-Za-z])"
-            + "(?=[A-Za-z0-9_\\-/+]*[0-9])(?=[A-Za-z0-9_\\-/+]*\\+)[A-Za-z0-9_\\-/+]{40,}(?![A-Za-z0-9_\\-/.+=])");
 
     private LogcatText() {
     }
@@ -72,17 +56,12 @@ public final class LogcatText {
         return raw.substring(Math.max(0, pos), end) + "\n";
     }
 
-    /** Masks everything in the text that looks like a secret: the Redactor rules, JSON web tokens, long key strings. */
+    /**
+     * Masks everything in the text that looks like a secret: the Redactor rules (name=value pairs, credentials, URL
+     * passwords, JSON web tokens, base64 and long keys). One copy of the rules, shared with the event payloads.
+     */
     public static String mask(String text) {
-        if (text == null || text.isEmpty()) {
-            return text;
-        }
-        String s = Redactor.redactText(text);
-        s = JWT.matcher(s).replaceAll(MASK);
-        s = B64_PADDED.matcher(s).replaceAll(MASK);
-        s = B64_PLUS.matcher(s).replaceAll(MASK);
-        s = LONG_KEY.matcher(s).replaceAll(MASK);
-        return s;
+        return Redactor.redactText(text);
     }
 
     /** The argument of {@code logcat -t} for "since N minutes ago": {@code MM-dd HH:mm:ss.SSS} in the device's zone. */

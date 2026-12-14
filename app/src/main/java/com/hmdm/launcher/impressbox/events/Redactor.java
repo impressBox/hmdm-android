@@ -77,7 +77,7 @@ public final class Redactor {
                 if (isSecretKey(e.getKey())) {
                     e.setValue(MASK);
                 } else if (e.getValue() instanceof String) {
-                    e.setValue(redactText((String) e.getValue()));
+                    e.setValue(redactText((String) e.getValue(), null, !isDigestKey(e.getKey())));
                 } else {
                     redactTree(e.getValue());
                 }
@@ -95,6 +95,13 @@ public final class Redactor {
         }
     }
 
+    /** Names of values that are digests on purpose (sha256 of a command, config fingerprints): not key material. */
+    private static boolean isDigestKey(String key) {
+        String k = key.toLowerCase(Locale.ROOT);
+        return k.contains("sha") || k.contains("hash") || k.contains("digest") || k.contains("checksum")
+                || k.contains("fingerprint");
+    }
+
     /**
      * Masks secrets in free text (name=value pairs, Bearer/Basic credentials, URL passwords). Linear in the length
      * of the text: the pair and URL rules are hand-written scanners, because the regular expressions they replaced
@@ -106,13 +113,19 @@ public final class Redactor {
 
     /** As redactText; steps[0] (if given) is increased by the number of characters the scanners looked at. */
     static String redactText(String text, long[] steps) {
+        return redactText(text, steps, true);
+    }
+
+    /** keyStrings false: the long-key rules are left out (the value of a digest field, see isDigestKey). */
+    private static String redactText(String text, long[] steps, boolean keyStrings) {
         if (text == null || text.isEmpty()) {
             return text;
         }
         String s = maskPairs(text, steps);
         s = maskHexdumps(s, steps);
         s = SCHEME.matcher(s).replaceAll("$1$2" + Matcher.quoteReplacement(MASK));
-        return maskUrlPasswords(s, steps);
+        s = maskUrlPasswords(s, steps);
+        return keyStrings ? KeyMasks.mask(s, steps) : s;
     }
 
     private static boolean isNameChar(char c) {
@@ -201,8 +214,8 @@ public final class Redactor {
     /**
      * 0: no secret word in text[from, to). 1: password, passphrase, passwd, secret, token, credential, signature,
      * sessionid, private/preshared key, the word pin, psk, key or sig. 2: as 1 and header-style: cookie, api key,
-     * the word auth (the value of "Name: value" runs to the end of the line). 3: authorization (as 2, and the
-     * credential after the scheme word of "authorization=Scheme credential").
+     * the word auth. 3: authorization (as 2, and the credential after the scheme word of
+     * "authorization=Scheme credential"). The value of "Name: value" runs to the end of the line for every kind.
      */
     private static int secretKind(String text, int from, int to) {
         int kind = 0;
@@ -363,8 +376,9 @@ public final class Redactor {
                     end = q + 1;
                     count(steps, end - p);
                 }
-            } else if (kind >= 2 && sep == ':') {
-                // header style (Authorization: Scheme credential, Cookie: a=b; c=d): the rest of the line
+            } else if (sep == ':') {
+                // "name: value" (Authorization: Scheme credential, Cookie: a=b; c=d, password: my phrase): the value runs
+                // to the end of the line, as the value may hold blanks
                 int e = lineEnd(text, p);
                 count(steps, e - p);
                 if (e > p) {
@@ -535,15 +549,18 @@ public final class Redactor {
     }
 
     /**
-     * scheme://user:password@ : the password is masked, up to the last @ before the host (a password may hold @).
-     * Starts from each "://", walks back over the scheme, so the
-     * work is proportional to the text.
+     * scheme://user:password@host : the password is masked, up to the last @ before the first blank that is followed
+     * by a host (a password may hold @ and /). Starts from each "://", walks back over the scheme, so the work is
+     * proportional to the text.
      */
     private static String maskUrlPasswords(String text, long[] steps) {
         int n = text.length();
         StringBuilder sb = null;
         int copied = 0;
         int search = 0;
+        int wordFrom = -1; // the blank-free word last scanned from wordFrom to wordEnd, its last @
+        int wordEnd = -1;
+        int wordLastAt = -1;
         while (true) {
             int c = text.indexOf("://", search);
             if (c < 0) {
@@ -565,7 +582,7 @@ public final class Redactor {
             if (s < 0) {
                 continue;
             }
-            // authority: up to the next / or blank; the userinfo ends at the LAST @ in it
+            // user name: up to the first : / @ or blank; the password follows the colon
             int u = c + 3;
             while (u < n && !isUserEnd(text.charAt(u))) {
                 u++;
@@ -574,17 +591,29 @@ public final class Redactor {
                 count(steps, u - c);
                 continue;
             }
+            // the userinfo ends at the LAST @ before the first blank, if a host follows it (a password may hold @
+            // and /). The scan to the blank is shared by the "://" that sit in the same blank-free word.
             int pw = u + 1;
-            int e = pw;
-            int at = -1;
-            while (e < n && text.charAt(e) != '/' && !isWs(text.charAt(e))) {
-                if (text.charAt(e) == '@') {
-                    at = e;
+            int e;
+            int at;
+            if (pw >= wordFrom && pw <= wordEnd) {
+                e = wordEnd;
+                at = wordLastAt >= pw ? wordLastAt : -1;
+            } else {
+                e = pw;
+                at = -1;
+                while (e < n && !isWs(text.charAt(e))) {
+                    if (text.charAt(e) == '@') {
+                        at = e;
+                    }
+                    e++;
                 }
-                e++;
+                count(steps, e - c);
+                wordFrom = pw;
+                wordEnd = e;
+                wordLastAt = at;
             }
-            count(steps, e - c);
-            if (at <= pw) {
+            if (at <= pw || !startsHost(text, at + 1, e)) {
                 continue;
             }
             e = at;
@@ -599,6 +628,15 @@ public final class Redactor {
             return text;
         }
         return sb.append(text, copied, n).toString();
+    }
+
+    /** A host name, IPv4 address or [IPv6 address] starts at text[from] (before to). */
+    private static boolean startsHost(String text, int from, int to) {
+        if (from >= to) {
+            return false;
+        }
+        char c = text.charAt(from);
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '[';
     }
 
     private static boolean isUserEnd(char c) {

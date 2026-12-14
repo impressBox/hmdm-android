@@ -424,6 +424,7 @@ public final class ElkUploader {
         if (status >= 200 && status < 300) {
             queue.remove(batch.size());
             pendingDrops.clear();
+            queue.acknowledgeDropped(); // only now are the drop counts given up in the file (review N12)
             rejectedPending -= reportedRejected;
             sentDocuments += batch.size();
             failures = 0;
@@ -436,6 +437,7 @@ public final class ElkUploader {
         if (isFinalRefusal(status)) {
             queue.remove(batch.size());
             pendingDrops.clear();
+            queue.acknowledgeDropped();
             rejectedPending -= reportedRejected;
             rejectedDocuments += batch.size();
             if (rejectedPending == 0) {
@@ -482,17 +484,26 @@ public final class ElkUploader {
 
     /** Merges what the queue dropped and what the hand-off refused into the cumulative counts. */
     private void collectDrops() {
-        if (queue.hasDropped()) {
-            for (DropInfo d : queue.takeDropped()) {
-                mergeDrop(d.reason, d.count, d.fromTs, d.toTs);
-            }
-        }
+        long refused = 0;
+        long from = 0;
+        long to = 0;
         synchronized (handOffLock) {
             if (handOffDropped > 0) {
-                mergeDrop(DropInfo.QUEUE_FULL, handOffDropped, handOffFrom, handOffTo);
+                refused = handOffDropped;
+                from = handOffFrom;
+                to = handOffTo;
                 handOffDropped = 0;
                 handOffFrom = 0;
                 handOffTo = 0;
+            }
+        }
+        if (refused > 0) {
+            // into the queue's own counts, so they are kept in its file until a 2xx like the rest
+            queue.recordDropped(refused, from, to);
+        }
+        if (queue.hasDropped()) {
+            for (DropInfo d : queue.takeDropped()) {
+                mergeDrop(d.reason, d.count, d.fromTs, d.toTs);
             }
         }
     }

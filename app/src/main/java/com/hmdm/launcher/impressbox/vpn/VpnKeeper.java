@@ -20,6 +20,10 @@ import com.hmdm.launcher.impressbox.ServerSettings;
 import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
 import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.text.TextUtils;
@@ -252,11 +256,14 @@ public class VpnKeeper {
                     String routes = valueOr(allowedIps, BuildConfig.VPN_ALLOWED_IPS);
                     if (!routes.trim().equals(BuildConfig.VPN_ALLOWED_IPS.trim())) {
                         // Setting or hub answer differs from the build default: it must not pull the MDM or
-                        // log server into the tunnel (review M6)
-                        VpnAllowedIps.Result checked = VpnAllowedIps.check(routes, protectedAddresses(settings));
-                        if (!checked.ok()) {
-                            problem = "AllowedIPs refused (" + checked.problem + "), using the build default";
-                            routes = BuildConfig.VPN_ALLOWED_IPS;
+                        // log server (or the DNS server they are found by) into the tunnel (review M6, N8, X5)
+                        List<String> unresolved = new ArrayList<>();
+                        List<byte[]> guarded = protectedAddresses(settings, context, unresolved);
+                        VpnAllowedIps.Decision decision = VpnAllowedIps.decide(routes, BuildConfig.VPN_ALLOWED_IPS,
+                                guarded, unresolved);
+                        routes = decision.routes;
+                        if (decision.problem != null) {
+                            problem = decision.problem;
                         }
                     }
                     configText = buildConfig(keyPair, address, endpoint, serverKey,
@@ -308,8 +315,11 @@ public class VpnKeeper {
         }
     }
 
-    /** Addresses the tunnel must never carry: the MDM server (primary, secondary) and the log server. */
-    private static List<byte[]> protectedAddresses(SettingsHelper settings) {
+    /**
+     * Addresses the tunnel must never carry: the MDM server (primary, secondary), the log server and the DNS servers
+     * of the networks under the tunnel. Names that do not resolve are added to {@code unresolved}.
+     */
+    private static List<byte[]> protectedAddresses(SettingsHelper settings, Context context, List<String> unresolved) {
         List<byte[]> out = new ArrayList<>();
         String[] urls = {settings.getBaseUrl(), settings.getSecondaryBaseUrl(), BuildConfig.ELK_URL};
         for (String url : urls) {
@@ -322,10 +332,43 @@ public class VpnKeeper {
                     out.add(a.getAddress());
                 }
             } catch (Exception e) {
-                // Not resolvable now: nothing to compare for this name
+                if (!unresolved.contains(host)) {
+                    unresolved.add(host);
+                }
             }
         }
+        addUnderlyingDnsServers(context, out);
         return out;
+    }
+
+    /** DNS servers of every network that is not a VPN: a route over one of them would cut name resolution (review X5). */
+    @SuppressWarnings("deprecation")
+    private static void addUnderlyingDnsServers(Context context, List<byte[]> out) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return;
+            }
+            Network[] networks = cm.getAllNetworks();
+            if (networks == null) {
+                return;
+            }
+            for (Network network : networks) {
+                NetworkCapabilities caps = cm.getNetworkCapabilities(network);
+                if (caps == null || caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    continue;
+                }
+                LinkProperties props = cm.getLinkProperties(network);
+                if (props == null) {
+                    continue;
+                }
+                for (InetAddress dns : props.getDnsServers()) {
+                    out.add(dns.getAddress());
+                }
+            }
+        } catch (Exception e) {
+            Log.w(Const.LOG_TAG, "VPN: cannot read the DNS servers: " + e.getMessage());
+        }
     }
 
     private static String hostOf(String url) {
