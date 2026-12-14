@@ -25,7 +25,8 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
- * The ADB exposure self-report: whether adbd on this device requires a key and on which addresses it answers, plus the
+ * The ADB exposure self-report: whether adbd on this device requires a key and on which addresses it answers (a connect from
+ * the box to its own address goes over lo, so this is what adbd binds to, not a firewall result), plus the
  * few facts that explain it (build type, debuggable flag, a su binary, the network interfaces). Observability only: the
  * measurement changes nothing and never sends the launcher's public key (see {@code AdbExposureProbe}). Pure Java.
  *
@@ -64,14 +65,25 @@ public final class AdbExposure {
         public final String iface;
         public final String kind;
         public final String address;
-        /** closed | key | none | unknown */
+        /**
+         * What adbd answers when the box connects to its own address: closed | key | none | unknown. A connection from the box to
+         * its own LAN address is routed over lo, so this shows what adbd binds to and how it answers, NOT whether a firewall
+         * would let other hosts in.
+         */
         public final String state;
+        /** Reserved for the packet-filter state of this address (a later task); null = not measured, left out of the report. */
+        public final String filter;
 
         public Address(String iface, String kind, String address, String state) {
+            this(iface, kind, address, state, null);
+        }
+
+        public Address(String iface, String kind, String address, String state, String filter) {
             this.iface = iface;
             this.kind = kind;
             this.address = address;
             this.state = state;
+            this.filter = filter;
         }
     }
 
@@ -90,6 +102,8 @@ public final class AdbExposure {
         public final List<Address> addresses;
         public final List<Iface> interfaces;
         public final Facts facts;
+        /** Reserved for the packet-filter state of the device (a later task); null = not measured, left out of the report. */
+        public Map<String, Object> filter;
 
         public Report(long atMs, String loopback, List<Address> addresses, List<Iface> interfaces, Facts facts) {
             this.atMs = atMs;
@@ -151,6 +165,12 @@ public final class AdbExposure {
         StringBuilder b = new StringBuilder("lo=").append(r.loopback);
         for (Address a : r.addresses) {
             b.append('|').append(a.iface).append('/').append(a.address).append('=').append(a.state);
+            if (a.filter != null) {
+                b.append('~').append(a.filter);
+            }
+        }
+        if (r.filter != null) {
+            b.append("|filter=").append(r.filter);
         }
         b.append("|if");
         for (Iface i : r.interfaces) {
@@ -188,6 +208,9 @@ public final class AdbExposure {
             x.put("kind", a.kind);
             x.put("address", a.address);
             x.put("state", a.state);
+            if (a.filter != null) {
+                x.put("filter", a.filter);
+            }
             addrs.add(x);
         }
         m.put("addresses", addrs);
@@ -212,6 +235,9 @@ public final class AdbExposure {
             m.put("adbEnabled", f.adbEnabled);
         }
         m.put("suPresent", f.suPresent);
+        if (r.filter != null) {
+            m.put("filter", r.filter);
+        }
         return m;
     }
 
@@ -229,7 +255,7 @@ public final class AdbExposure {
 
     /** One line for people. */
     public static String message(Report r) {
-        StringBuilder b = new StringBuilder("ADB exposure: loopback ").append(r.loopback);
+        StringBuilder b = new StringBuilder("adbd answers: loopback ").append(r.loopback);
         if (r.addresses.isEmpty()) {
             b.append(", no network address");
         }

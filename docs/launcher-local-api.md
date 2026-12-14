@@ -23,7 +23,7 @@ this local API → `DevicePolicyManager`. The design and decisions are in impres
 
   | Command | Arguments | Android | Notes |
   |---|---|---|---|
-  | `getStatus` | – | 8+ | Zone, automatic zone and time, device owner, the configuration's zone, the API zone, update policy, launcher version, and `adbExposure` (JSON: whether adbd on port 5555 asks for a key on loopback and on each own address, plus build type and interfaces; never sends the launcher's key). No device owner needed. |
+  | `getStatus` | – | 8+ | Zone, automatic zone and time, device owner, the configuration's zone, the API zone, update policy, launcher version, and `adbExposure` (JSON: what adbd on port 5555 answers on loopback and on each own address, with or without a key (a bind check, not a firewall test), plus build type and interfaces; never sends the launcher's key). No device owner needed. |
   | `setTimeZone` | `zone` (IANA id or `auto`) | 9+ | Turns automatic time zone off, then sets the zone. `auto` gives the zone back to automatic detection. |
   | `setAutoTime` | `enabled` | 8+ | Automatic (network) time on or off. |
   | `setTime` | `epochMillis` | 9+ | Refused while automatic time is on. |

@@ -47,6 +47,10 @@ the number measured on the CI APK). dadb would have added about 2 MB (jar sizes 
   address that is up it connects (at most 2 s per address, addresses in parallel, never on the main thread), sends the CNXN
   banner, reads the first reply and closes. First reply CNXN = `none`, AUTH token = `key`, refused = `closed`, anything else or
   silence = `unknown`. It never signs and never sends the public key.
+- A connection from the box to its own LAN address is routed over `lo`. The per-address result therefore says "adbd answers on
+  this address, with or without a key" (what adbd binds to), not that other hosts can reach it: a packet filter is not part of
+  the measurement. The report keeps room for a `filter` field (per address and for the device) that a later task fills with
+  the packet-filter state.
 - Beside the answers: `buildType`, `ro.debuggable`, `adb_enabled`, whether a `su` binary exists (looked for, never run) and the
   interfaces with an IPv4 address (tethering and access-point interfaces included).
 - Where it shows: `adb.exposure` of `launcher.status`, `adbExposure` (JSON text) in the local API `getStatus`, and the event

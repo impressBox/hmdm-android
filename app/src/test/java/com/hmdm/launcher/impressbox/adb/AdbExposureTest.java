@@ -170,9 +170,24 @@ public class AdbExposureTest {
     }
 
     @Test
+    public void filterFieldIsReservedAndLeftOutUntilSet() {
+        AdbExposure.Report r = report(1, "key", "key");
+        Map<String, Object> m = AdbExposure.toMap(r);
+        assertFalse(m.containsKey("filter"));
+        assertFalse(((Map<?, ?>) ((List<?>) m.get("addresses")).get(0)).containsKey("filter"));
+        AdbExposure.Report f = new AdbExposure.Report(1, "key", Arrays.asList(
+                new AdbExposure.Address("eth0", "ethernet", "192.0.2.10", "key", "drop")), null, facts());
+        f.filter = new java.util.LinkedHashMap<>();
+        f.filter.put("rules", 3);
+        assertEquals("drop", ((Map<?, ?>) ((List<?>) AdbExposure.toMap(f).get("addresses")).get(0)).get("filter"));
+        assertTrue(AdbExposure.toMap(f).containsKey("filter"));
+        assertNotEquals(AdbExposure.signature(r), AdbExposure.signature(f));
+    }
+
+    @Test
     public void messageNamesLoopbackAndInterfaces() {
-        assertEquals("ADB exposure: loopback key, eth0 none", AdbExposure.message(report(1, "key", "none")));
-        assertEquals("ADB exposure: loopback closed, no network address",
+        assertEquals("adbd answers: loopback key, eth0 none", AdbExposure.message(report(1, "key", "none")));
+        assertEquals("adbd answers: loopback closed, no network address",
                 AdbExposure.message(new AdbExposure.Report(1, "closed", Collections.<AdbExposure.Address>emptyList(), null, null)));
     }
 }
