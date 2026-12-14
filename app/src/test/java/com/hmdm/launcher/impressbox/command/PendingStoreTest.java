@@ -205,4 +205,22 @@ public class PendingStoreTest {
         assertEquals("push", reboot("id-2", 1, 1000).via);
         assertEquals("push", new PendingStore.Record("i", "reboot", "a", "x", 0, 0, 1, -1, 0, null).via);
     }
+
+    @Test
+    public void aHeldRecordIsLeftAloneEvenPastItsDeadline() {
+        PendingStore s = new PendingStore(file());
+        s.put(new PendingStore.Record("net-1", "setProxy", "user:1", "netguard", 0, 1000, 1200));
+        s.put(reboot("id-2", 41, 1000));
+        s.setHold(r -> "netguard".equals(r.awaiting));
+        List<PendingStore.Due> due = s.resolve(41, 100000);
+        assertEquals(1, due.size());
+        assertEquals("id-2", due.get(0).record.id);
+        assertEquals("the held record stays", 1, s.all().size());
+        assertEquals("net-1", s.all().get(0).id);
+
+        s.setHold(null); // the guard record is gone: the generic resolver reports it as lost
+        due = s.resolve(41, 100001);
+        assertEquals(1, due.size());
+        assertEquals(CommandCode.FAILED, due.get(0).result.code);
+    }
 }
