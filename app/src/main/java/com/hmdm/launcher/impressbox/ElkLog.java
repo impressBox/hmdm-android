@@ -27,6 +27,7 @@ import com.hmdm.launcher.impressbox.events.ElkHttpTransport;
 import com.hmdm.launcher.impressbox.events.ElkUploader;
 import com.hmdm.launcher.impressbox.events.EventDocuments;
 import com.hmdm.launcher.impressbox.events.EventQueue;
+import com.hmdm.launcher.impressbox.events.EventSpec;
 import com.hmdm.launcher.impressbox.events.FileSequence;
 import com.hmdm.launcher.impressbox.identity.PlayerDeviceIdProvider;
 import com.hmdm.launcher.impressbox.status.StatusHeartbeat;
@@ -110,6 +111,13 @@ public final class ElkLog {
             }
         } catch (RuntimeException ignored) {
             // events must never break the caller
+        }
+    }
+
+    /** Same as above for a finished {@link EventSpec} of the P1.3 builders. */
+    public static void event(Context context, EventSpec spec) {
+        if (spec != null) {
+            event(context, spec.type, spec.severity, spec.message, spec.payload);
         }
     }
 

@@ -138,7 +138,7 @@
       "severity": "info",
       "payload": {
         "bootCount": "long: Settings.Global boot_count; absent when the device has none",
-        "bootReason": "String: the system's boot reason (sys.boot.reason or ro.boot.bootreason), or unknown",
+        "bootReason": "String: the system's boot reason (sys.boot.reason or ro.boot.bootreason); absent when it is not readable without root",
         "uptimeMs": "long: milliseconds since boot when the event was created",
         "versionCode": "long: launcher version code",
         "previousVersion": "String: present only on the first boot event after a launcher update",
@@ -147,7 +147,9 @@
         "manufacturer": "String: Build.MANUFACTURER",
         "model": "String: Build.MODEL",
         "deviceOwner": "boolean: the launcher is device owner",
-        "lastCmdId": "String: present when the boot follows a reboot command; that command's id. The command's own launcher.cmd.result is sent after this event"
+        "lastCmdId": "String: present when the boot follows a reboot command; that command's id. The command's own launcher.cmd.result is sent after this event",
+        "bootEpochMs": "long: wall clock minus uptime in milliseconds, the launcher's own marker of this boot; absent while the clock was not set yet (no battery clock)",
+        "lastSeenTs": "long: ts of the last time the launcher was seen running before this boot (the closest to a previous stop); absent when unknown"
       },
       "example": {
         "source": "hmdm-launcher",
@@ -174,10 +176,11 @@
         "trigger": "String: boot | push | periodic | manual | command",
         "changed": "boolean: something differed from the previous configuration",
         "configName": "String: the configuration's name on the server, when the server sends it",
-        "changedKeys": "String[]: names of top-level settings that changed (names only, never values), at most 50",
+        "changedKeys": "String[]: names of top-level settings that changed (names only, never values), at most 50; absent on the first sync after enrolment or when nothing changed",
         "appsToInstall": "int: applications queued for install or update",
         "appsToRemove": "int: applications queued for removal",
-        "durationMs": "long"
+        "durationMs": "long",
+        "configRevision": "String: 12 hex characters, a hash over all setting hashes; two configurations with the same revision are the same. No value can be read from it"
       },
       "example": {
         "source": "hmdm-launcher",
@@ -233,7 +236,7 @@
         "version": "String: version name now installed (for removed: the version that was removed)",
         "versionCode": "long",
         "previousVersion": "String: present for updated",
-        "trigger": "String: config | command",
+        "trigger": "String: config | push | command (push: the uninstallApp push)",
         "cmdId": "String: present when trigger is command",
         "durationMs": "long: download and install together"
       },
@@ -263,7 +266,7 @@
         "version": "String: version name now installed (for removed: the version that was removed)",
         "versionCode": "long",
         "previousVersion": "String: present for updated",
-        "trigger": "String: config | command",
+        "trigger": "String: config | push | command (push: the uninstallApp push)",
         "cmdId": "String: present when trigger is command",
         "durationMs": "long: download and install together"
       },
@@ -293,7 +296,7 @@
         "version": "String: version name now installed (for removed: the version that was removed)",
         "versionCode": "long",
         "previousVersion": "String: present for updated",
-        "trigger": "String: config | command",
+        "trigger": "String: config | push | command (push: the uninstallApp push)",
         "cmdId": "String: present when trigger is command",
         "durationMs": "long: download and install together"
       },
@@ -327,7 +330,7 @@
         "reason": "String: the installer's status text or the download error, at most 300 characters",
         "httpStatus": "int: present for stage download when the server answered",
         "attempt": "int: 1 for the first try",
-        "trigger": "String: config | command",
+        "trigger": "String: config | push | command (push: the uninstallApp push)",
         "cmdId": "String: present when trigger is command"
       },
       "example": {
@@ -355,7 +358,8 @@
         "messageType": "String: the push message type, for example configUpdated, reboot, runCommand, impressbox.cmd. For a command push the launcher.cmd.* events follow; nothing of the unverified payload is logged here",
         "payloadBytes": "int: size of the push payload; the payload itself is never logged here",
         "transport": "String: polling | mqtt",
-        "handled": "boolean: false when this build ignores or refuses the type"
+        "handled": "boolean: false when this build ignores or refuses the type",
+        "cmdId": "String: only for impressbox.cmd and only when the envelope text shows an id; the id, never the envelope. Not verified here"
       },
       "example": {
         "source": "hmdm-launcher",
@@ -569,7 +573,8 @@
         "previous": "Object: adbEnabled boolean; tcpPort int; absent on the boot event",
         "reason": "String: boot | config | keeper | sessionOpen | sessionClose | deadman | deadmanEnd | external",
         "cmdId": "String: present when a command caused the change",
-        "actor": "String: present when a command caused the change"
+        "actor": "String: present when a command caused the change",
+        "silentSec": "long: seconds HMDM had been silent; present with reason deadman and deadmanEnd"
       },
       "example": {
         "source": "hmdm-launcher",

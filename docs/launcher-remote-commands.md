@@ -144,7 +144,7 @@ asks (push, local API, first aid), and survive a reboot. A refused command does 
 | `reboot` | `reason` (optional, ≤ 200) | L0 | 8+ | 3 / 24 h | Result after boot with the new boot count and boot reason; no boot in 300 s is `FAILED` |
 | `startPlayer` | `waitSeconds` (5-120, default 60) | L0 | 8+ | 12 / h | Starts the configuration's player, never a package from the arguments. Never installs |
 | `restartPlayer` | `method` = `auto`, `hide`, `killBackground`, `forceStop`; `waitSeconds` | L0 (`forceStop`: L2) | 8+ | 6 / h, 120 s apart | `OK` only when a new player process is healthy or in front within `waitSeconds` |
-| `adbSession` | `minutes` (0-120; 0 closes) | L0 | 8+ | 6 / h | Opens ADB, closes at expiry and at every boot. Needs `remote_shell` on in the configuration |
+| `adbSession` | `minutes` (0-120; 0 closes) | L0 | 8+ | 6 / h, a close (`minutes` 0) is exempt | Opens ADB (only with `adb_mode` `on_demand`), closes at expiry and at every boot. Needs `remote_shell` on in the configuration. Result says whether adbd listens on 5555 (`tcpListening`) |
 | `collectDiag` | `sections`, `logcatLines` (100-5000), `sinceMinutes` | none; `logcatAll`, `exitReasons`: L1 | 8+ (`exitReasons`: 11+) | 6 / h | Chunked events, ≤ 100 KB per chunk, ≤ 2 MB per command |
 | `exec` | `command` (≤ 2000), `timeoutSeconds` (1-120, default 30), `maxOutputBytes` (≤ 256 KB), `asRoot` | L2 (`asRoot`: L3) | 8+ | 30 / h | One at a time, not interactive. Push only. Needs `remote_shell` on in the configuration |
 | `setSetting` | `namespace` = `launcher`, `global`, `secure`, `system`; `key`; `value` | L0 or L1, per key | 8+ (`system`: 9+) | 30 / h | Only keys of the allow-list in the contract; others are `REFUSED` |
@@ -175,7 +175,12 @@ Argument types, result fields and every refusal are in the JSON.
 - **Confirmed by effect:** `reboot` and `restartPlayer` send their result only when the effect is seen. A result
   that waits for a reboot is kept on disk.
 - **`remote_shell`:** a launcher setting from the HMDM configuration, `off` (compiled default) or `on`. While it is
-  off, `exec` and `adbSession` answer `MANAGED_BY_CONFIG`. `setSetting` cannot change it.
+  off, `exec` and `adbSession` answer `MANAGED_BY_CONFIG` (an open ADB session can still be closed). `setSetting` cannot change it.
+- **`adbSession` (P3.4):** with `adb_mode` `on_demand` it opens ADB for `minutes` and the session is kept on disk: a launcher
+  restart keeps it until expiry, a device boot or an `adb_mode`/`remote_shell` change closes it. `adb_mode` `keep` answers OK with
+  `data.alwaysOn` (nothing opened), `off` answers `REFUSED`. `data.tcpListening` (and `tcpPort` 5555 or 0) tells the jump host whether
+  to `adb connect`. A close (`minutes` 0) never uses the limit of 6 an hour. Dead-man rule (setting `adb_deadman`, default off):
+  with `on_demand` and HMDM silent for 6 hours ADB opens until HMDM answers again (events `launcher.adb.state` `deadman` / `deadmanEnd`).
 - **Push only:** `startPlayer`, `restartPlayer`, `adbSession`, `collectDiag`, `exec`, `setSetting` and the network
   commands are not offered through the local API in this version. The player keeps its six commands.
 - **Not this contract:** the upstream Headwind pushes (`reboot`, `runCommand`, …) are unsigned and unchanged here.

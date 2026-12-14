@@ -111,4 +111,23 @@ public class AdbPolicyTest {
         assertFalse(a.equals(b));
         assertEquals(a, AdbPolicy.decide("on_demand", 0, NOW + 99, false).stateKey());
     }
+
+    @Test
+    public void deadManOpensOnDemandAlsoAtBootAndOverASessionThatEnded() {
+        AdbPolicy.Decision d = AdbPolicy.decide("on_demand", 0, NOW, true, true);
+        assertTrue(d.adbOpen);
+        assertEquals("deadman", d.reason);
+        assertFalse(d.restrictDebugging);
+        assertTrue(AdbPolicy.decide("on_demand", NOW - 1, NOW, false, true).adbOpen);
+        assertEquals("a session is not needed", "deadman", AdbPolicy.decide("on_demand", NOW + 5000, NOW, false, true).reason);
+    }
+
+    @Test
+    public void deadManChangesNothingInKeepAndOffAndIsOffWhenNotRaised() {
+        assertEquals("keep", AdbPolicy.decide("keep", 0, NOW, false, true).reason);
+        assertEquals("off", AdbPolicy.decide("off", 0, NOW, false, true).reason);
+        assertFalse(AdbPolicy.decide("off", 0, NOW, false, true).adbOpen);
+        assertEquals("boot", AdbPolicy.decide("on_demand", NOW + 5000, NOW, true, false).reason);
+        assertEquals("no_session", AdbPolicy.decide("on_demand", 0, NOW, false, false).reason);
+    }
 }

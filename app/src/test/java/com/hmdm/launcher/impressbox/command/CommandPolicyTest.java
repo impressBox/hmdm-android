@@ -17,7 +17,9 @@
 package com.hmdm.launcher.impressbox.command;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
 
@@ -65,5 +67,17 @@ public class CommandPolicyTest {
     public void unknownNameHasNoEntry() {
         assertEquals(null, CommandPolicy.get("rm"));
         assertEquals(null, CommandPolicy.get(null));
+    }
+
+    @Test
+    public void onlyAnAdbSessionCloseIsExemptFromItsLimit() {
+        com.fasterxml.jackson.databind.ObjectMapper m = new com.fasterxml.jackson.databind.ObjectMapper();
+        assertTrue(CommandPolicy.limitExempt("adbSession", m.createObjectNode().put("minutes", 0)));
+        assertFalse(CommandPolicy.limitExempt("adbSession", m.createObjectNode().put("minutes", 1)));
+        assertFalse(CommandPolicy.limitExempt("adbSession", m.createObjectNode().put("minutes", "0")));
+        assertFalse(CommandPolicy.limitExempt("adbSession", m.createObjectNode()));
+        assertFalse(CommandPolicy.limitExempt("adbSession", null));
+        assertFalse(CommandPolicy.limitExempt("reboot", m.createObjectNode().put("minutes", 0)));
+        assertFalse(CommandPolicy.limitExempt(null, m.createObjectNode().put("minutes", 0)));
     }
 }
