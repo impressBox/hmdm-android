@@ -41,7 +41,13 @@ import java.util.zip.CRC32;
  *   (temporary file, then rename) when it has grown to twice the byte limit and at start when anything in it was
  *   not valid. A truncated last line or a damaged line is skipped, every other line is kept, and the loss is
  *   reported as a corruptFile drop.
- * - Nothing here throws on I/O trouble: the queue keeps working in memory and rewrites the file on the next try.
+ * - "Z crc reason" says the drop counts of that reason were handed out (takeDropped): they are not counted again
+ *   after a restart. Appending it is the only file work takeDropped does.
+ * - Nothing here throws on I/O trouble: the queue keeps working in memory. After a failed write the file is not
+ *   touched again for {@link #WRITE_RETRY_MS}; then it is rewritten in one go from memory (the failed temporary
+ *   file is deleted at once, so a full disk does not keep a partial copy). Memory stays bounded by the limits.
+ * - Flash writes: a document costs one appended line; the file is rewritten only when it has grown to twice the
+ *   byte limit, so at most one full rewrite per maxBytes of appended data (see {@link #rewriteCount()}).
  */
 public final class EventQueue {
 
@@ -52,6 +58,8 @@ public final class EventQueue {
     public static final long DEFAULT_MAX_BYTES = 4L * 1024 * 1024;
     public static final int MAX_BATCH_DOCUMENTS = 50;
     public static final long MAX_BATCH_BYTES = 524288;
+    /** After a failed file write, memory only for this long. */
+    public static final long WRITE_RETRY_MS = 60_000;
 
     private static final class Record {
         final String json;
@@ -100,12 +108,25 @@ public final class EventQueue {
     private long liveBytes;
     private long fileBytes;
     private boolean fileDirty;      // the file does not match memory: rewrite before the next append
+    private long writeRetryAt;      // no file work before this time after a failure
+    private long rewrites;
+    private final EventDocuments.Clock clock;
     private final long[] dropCount = new long[2];
     private final long[] dropFrom = new long[2];
     private final long[] dropTo = new long[2];
     private static final String[] REASONS = {DropInfo.QUEUE_FULL, DropInfo.CORRUPT_FILE};
 
     public EventQueue(File directory, int maxRecords, long maxBytes) {
+        this(directory, maxRecords, maxBytes, new EventDocuments.Clock() {
+            @Override
+            public long nowMs() {
+                return System.currentTimeMillis();
+            }
+        });
+    }
+
+    public EventQueue(File directory, int maxRecords, long maxBytes, EventDocuments.Clock clock) {
+        this.clock = clock;
         this.file = new File(directory, FILE_NAME);
         this.maxRecords = Math.max(1, maxRecords);
         this.maxBytes = Math.max(1, maxBytes);
@@ -124,7 +145,7 @@ public final class EventQueue {
         liveBytes += r.bytes;
         long[] dropped = trimToLimits();
         if (fileDirty || fileBytes > 2 * maxBytes) {
-            rewrite();
+            rewriteIfAllowed();
             return true;
         }
         StringBuilder sb = new StringBuilder(recordLine(r));
@@ -139,6 +160,16 @@ public final class EventQueue {
 
     public synchronized boolean append(BuiltDocument d) {
         return append(d.json, d.ts);
+    }
+
+    /** Full rewrites of the file so far (flash wear), for tests and the heartbeat. */
+    public synchronized long rewriteCount() {
+        return rewrites;
+    }
+
+    /** True while the file does not match memory (a write failed and is waiting for its retry). */
+    public synchronized boolean isFileDirty() {
+        return fileDirty;
     }
 
     public synchronized int size() {
@@ -174,10 +205,8 @@ public final class EventQueue {
         if (removed == 0) {
             return;
         }
-        if (fileDirty) {
-            rewrite();
-        } else if (records.isEmpty()) {
-            rewrite();
+        if (fileDirty || records.isEmpty()) {
+            rewriteIfAllowed();
         } else {
             appendToFile(line('T', Integer.toString(removed)));
         }
@@ -191,16 +220,18 @@ public final class EventQueue {
     /** Hands out the drop counts (queueFull, corruptFile) and clears them. Empty when nothing was dropped. */
     public synchronized List<DropInfo> takeDropped() {
         List<DropInfo> out = new ArrayList<>();
+        StringBuilder cleared = new StringBuilder();
         for (int i = 0; i < 2; i++) {
             if (dropCount[i] > 0) {
                 out.add(new DropInfo(REASONS[i], dropCount[i], dropFrom[i], dropTo[i]));
                 dropCount[i] = 0;
                 dropFrom[i] = 0;
                 dropTo[i] = 0;
+                cleared.append(line('Z', REASONS[i]));
             }
         }
-        if (!out.isEmpty()) {
-            rewrite();
+        if (!out.isEmpty() && !fileDirty) {
+            appendToFile(cleared.toString()); // one short line; a full rewrite here cost 4 MB per call
         }
         return out;
     }
@@ -260,13 +291,33 @@ public final class EventQueue {
     }
 
     private void appendToFile(String text) {
+        if (fileDirty) {
+            return; // memory is ahead of the file; the next rewrite brings it back
+        }
         byte[] b = text.getBytes(StandardCharsets.UTF_8);
+        File dir = file.getParentFile();
+        if (dir != null && !dir.isDirectory()) {
+            dir.mkdirs();
+        }
         try (FileOutputStream out = new FileOutputStream(file, true)) {
             out.write(b);
             fileBytes += b.length;
         } catch (IOException e) {
-            fileDirty = true;
+            failedWrite();
         }
+    }
+
+    private void failedWrite() {
+        fileDirty = true;
+        writeRetryAt = clock.nowMs() + WRITE_RETRY_MS;
+    }
+
+    /** A rewrite, but not while the last failed one is still in its waiting time. */
+    private void rewriteIfAllowed() {
+        if (fileDirty && clock.nowMs() < writeRetryAt) {
+            return;
+        }
+        rewrite();
     }
 
     /** Writes the live state to a temporary file and renames it over the queue file. */
@@ -294,8 +345,10 @@ public final class EventQueue {
             Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
             fileBytes = b.length;
             fileDirty = false;
-        } catch (IOException e) {
-            fileDirty = true;
+            rewrites++;
+        } catch (IOException | RuntimeException e) {
+            tmp.delete();
+            failedWrite();
         }
     }
 
@@ -392,6 +445,16 @@ public final class EventQueue {
                     for (long i = 0; i < n && !records.isEmpty(); i++) {
                         liveBytes -= records.pollFirst().bytes;
                     }
+                    return 1;
+                }
+                case 'Z': {
+                    int i = REASONS[0].equals(body) ? 0 : REASONS[1].equals(body) ? 1 : -1;
+                    if (i < 0) {
+                        return 0;
+                    }
+                    dropCount[i] = 0;
+                    dropFrom[i] = 0;
+                    dropTo[i] = 0;
                     return 1;
                 }
                 case 'M': {

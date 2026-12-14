@@ -59,7 +59,11 @@ public final class CommandRuntime {
             keys = CommandKeyRing.fromConfig("", kind);
         }
         sink = CommandEventSink.create(context);
-        verifier = new CommandVerifier(keys, CLOCK, new FileSeenIdStore(new File(dir, "seen-ids.txt")));
+        attachClock(context);
+        // the serial binding is required on every build except a lab build (see docs/launcher-remote-commands.md, step 4)
+        verifier = new CommandVerifier(keys, CLOCK, new FileSeenIdStore(new File(dir, "seen-ids.txt")),
+                new AndroidDeviceSerial(), kind != BuildKind.LAB,
+                line -> RemoteLogger.log(context, Const.LOG_INFO, line));
         PendingStore pending = new PendingStore(new File(dir, "pending.json"));
         executor = new CommandExecutor(new AndroidDeviceEnv(context), CLOCK,
                 new LimitTracker(new File(dir, "limits.txt")), pending, sink);
@@ -98,6 +102,16 @@ public final class CommandRuntime {
         } catch (Throwable e) {
             RemoteLogger.log(context, Const.LOG_WARN, "IBCMD registering " + family + " commands failed: " + e);
         }
+    }
+
+    /**
+     * Connects the server clock to its state file, so the highest server time seen survives a restart and a reboot.
+     * Called as the app starts, before the first HMDM answer; calling it again does nothing.
+     */
+    public static void attachClock(Context context) {
+        Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        CLOCK.attach(new File(app.getFilesDir(), "impressbox/command/server-clock.txt"),
+                line -> RemoteLogger.log(app, Const.LOG_WARN, line));
     }
 
     public static synchronized CommandRuntime get(Context context) {

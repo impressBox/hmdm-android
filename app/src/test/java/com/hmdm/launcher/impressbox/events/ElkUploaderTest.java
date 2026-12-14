@@ -321,20 +321,36 @@ public class ElkUploaderTest {
         fill(1);
         assertEquals(ElkUploader.Outcome.SENT, u.flushOnce());
         assertEquals(0, queue.size());
-        assertEquals(ElkUploader.Outcome.SENT, u.flushOnce());
-        String report = requests.get(2).ungzipped();
+        String report = requests.get(1).ungzipped();
         assertTrue(report, report.contains("\"severity\":\"warn\""));
         assertTrue(report, report.contains("Log server refused 4 documents (HTTP 400)"));
         assertEquals(ElkUploader.Outcome.IDLE, u.flushOnce());
+        assertEquals(2, requests.size());
     }
 
     @Test
-    public void everyOtherClientErrorIsFinalToo() {
-        for (int code : new int[]{401, 403, 404, 413, 422}) {
+    public void only400And413And422AreFinal() {
+        for (int code : new int[]{400, 413, 422}) {
             queue.append(docs.plain("info", "x"));
             status = code;
             ElkUploader u = uploader();
             assertEquals("HTTP " + code, ElkUploader.Outcome.REJECTED, u.flushOnce());
+            assertEquals(0, queue.size());
+        }
+    }
+
+    @Test
+    public void deployAndProxyAnswersAreRetriedWithBackoffNotDropped() {
+        for (int code : new int[]{401, 403, 404, 405, 410}) {
+            fill(3);
+            status = code;
+            ElkUploader u = uploader();
+            assertEquals("HTTP " + code, ElkUploader.Outcome.RETRY, u.flushOnce());
+            assertEquals(3, queue.size());
+            assertEquals(1, u.failuresInRow());
+            assertEquals(0, u.rejectedDocuments());
+            status = 200;
+            assertEquals(ElkUploader.Outcome.SENT, u.flushOnce());
             assertEquals(0, queue.size());
         }
     }
@@ -517,6 +533,112 @@ public class ElkUploaderTest {
         assertTrue(retry.split("\n")[0].contains("launcher.events.dropped"));
         assertEquals(retry.indexOf("launcher.events.dropped"), retry.lastIndexOf("launcher.events.dropped"));
         assertEquals(ElkUploader.Outcome.IDLE, u.flushOnce());
+    }
+
+    @Test
+    public void manyFailedAttemptsKeepOneCumulativeReportThatIsCountedInTheBatch() throws IOException {
+        queue = new EventQueue(tmp.newFolder(), 5, 1_000_000);
+        ElkUploader.Timing t = new ElkUploader.Timing();
+        t.maxBatchBytes = 3000;
+        ElkUploader u = uploader(t, 5000);
+        status = 503;
+        for (int round = 0; round < 40; round++) {
+            fill(4); // the queue holds 5: every round drops some
+            assertEquals(ElkUploader.Outcome.RETRY, u.flushOnce());
+        }
+        status = 200;
+        int before = requests.size();
+        assertEquals(ElkUploader.Outcome.SENT, u.flushOnce());
+        Request last = requests.get(before);
+        String body = last.ungzipped();
+        assertEquals("one report, not one per attempt", 1, count(body, "launcher.events.dropped\""));
+        assertTrue(body.getBytes(StandardCharsets.UTF_8).length <= 3000);
+        // every attempt carried at most the one report, never a growing list
+        for (Request r : requests) {
+            assertTrue(count(r.ungzipped(), "Event queue full") <= 1);
+        }
+        // the count in it is the total of all rounds: 160 appended, 5 kept at the end
+        assertTrue(body, body.contains("Event queue full: 155 oldest documents dropped"));
+    }
+
+    private static int count(String text, String what) {
+        int n = 0;
+        for (int i = text.indexOf(what); i >= 0; i = text.indexOf(what, i + 1)) {
+            n++;
+        }
+        return n;
+    }
+
+    @Test
+    public void lineHandOffIsBoundedAndTheRefusedLinesAreReported() throws Exception {
+        ElkUploader.Timing t = fast();
+        t.maxHandOffs = 10;
+        final ElkUploader u = uploader(t, 5000);
+        final java.util.concurrent.CountDownLatch running = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        u.every(0, 1_000_000, new Runnable() {
+            @Override
+            public void run() {
+                running.countDown();
+                try {
+                    release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    // test over
+                }
+            }
+        });
+        assertTrue(running.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        for (int i = 0; i < 100; i++) {
+            u.log("info", "storm " + i); // the worker is stuck, like in a 40 s HTTP stall
+        }
+        assertEquals(90, u.handOffDropped());
+        release.countDown();
+        assertTrue(waitFor(new java.util.concurrent.Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                return queue.size() == 10;
+            }
+        }, 5000));
+        assertEquals(ElkUploader.Outcome.SENT, u.flushOnce());
+        String body = requests.get(0).ungzipped();
+        assertTrue(body, body.split("\n")[0].contains("launcher.events.dropped"));
+        assertTrue(body, body.split("\n")[0].contains("\\\"dropped\\\":90"));
+        assertTrue(body.split("\n")[0].contains("queueFull"));
+        // the places are free again
+        u.log("info", "after the storm");
+        assertTrue(waitFor(new java.util.concurrent.Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                return queue.size() == 1;
+            }
+        }, 5000));
+        u.stop();
+    }
+
+    @Test
+    public void immediateFlushIsRateLimited() throws Exception {
+        ElkUploader.Timing t = fast();
+        t.intervalMs = 600_000;
+        t.nextBatchDelayMs = 600_000;
+        t.immediateMinGapMs = 600_000;
+        final ElkUploader u = uploader(t, 5000);
+        u.start();
+        for (int i = 0; i < 50; i++) {
+            u.log("info", "first " + i);
+        }
+        assertTrue(waitFor(new java.util.concurrent.Callable<Boolean>() {
+            @Override
+            public Boolean call() {
+                return u.sentDocuments() == 50;
+            }
+        }, 10_000));
+        for (int i = 0; i < 120; i++) {
+            u.log("info", "second " + i); // 50 or more waiting, but the last flush was just now
+        }
+        Thread.sleep(400);
+        assertEquals(1, requests.size());
+        assertEquals(120, queue.size());
+        u.stop();
     }
 
     // ---- worker thread ------------------------------------------------------------------------------------------

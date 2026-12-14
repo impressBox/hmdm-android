@@ -218,6 +218,133 @@ public class EventQueueTest {
         assertEquals(doc(4999), before.get(before.size() - 1));
     }
 
+    // ---- flash writes -------------------------------------------------------------------------------------------
+
+    private static final class TestClock implements EventDocuments.Clock {
+        long now = 1_797_235_200_000L;
+
+        @Override
+        public long nowMs() {
+            return now;
+        }
+    }
+
+    /**
+     * A 24 h outage with steady logging on a full queue: one document every 5 s (17 280) with an upload attempt every
+     * 30 s that finds drops to report. The file is rewritten only when it has grown to twice the byte limit, so the
+     * number of full rewrites stays small (see below), whatever the number of attempts.
+     */
+    @Test
+    public void dayOfOutageCausesAtMostFortyFullRewrites() throws IOException {
+        TestClock clock = new TestClock();
+        long maxBytes = 200_000;
+        EventQueue q = new EventQueue(dir(), 100_000, maxBytes, clock);
+        long reports = 0;
+        for (int i = 0; i < 17_280; i++) {
+            String d = doc(i) + "                                                  ";
+            q.append(d, clock.now);
+            clock.now += 5_000;
+            if (i % 6 == 0 && q.hasDropped()) {
+                reports += q.takeDropped().size();
+            }
+        }
+        assertTrue(reports > 100);
+        // 17 280 documents of about 95 bytes, each with a record, a trim and a drop line (about 220 bytes of file),
+        // is about 3.5 MB of appends; a rewrite leaves about 245 KB and the next comes at 400 KB: about 25 rewrites. Bound: 40
+        // per day (the old code rewrote at every upload attempt that found drops: more than 100 here).
+        assertTrue("rewrites " + q.rewriteCount(), q.rewriteCount() <= 40);
+        assertTrue(q.bytes() <= maxBytes);
+        assertTrue("file " + queueFile().length(), queueFile().length() < 3 * maxBytes);
+        List<String> before = docs(q);
+        assertEquals(before, docs(new EventQueue(dir(), 100_000, maxBytes, clock)));
+    }
+
+    @Test
+    public void takeDroppedDoesNotRewriteTheFile() throws IOException {
+        EventQueue q = fill(new EventQueue(dir(), 5, 1 << 20), 1, 40);
+        long rewrites = q.rewriteCount();
+        long length = queueFile().length();
+        assertEquals(1, q.takeDropped().size());
+        assertEquals(rewrites, q.rewriteCount());
+        assertTrue(queueFile().length() - length < 100); // one short line
+        assertTrue(q.takeDropped().isEmpty());
+    }
+
+    // ---- disk trouble -------------------------------------------------------------------------------------------
+
+    private File blockQueueFile() throws IOException {
+        File block = queueFile();
+        assertTrue(block.mkdir());
+        assertTrue(new File(block, "x").createNewFile()); // not empty: it cannot be replaced or deleted
+        return block;
+    }
+
+    private void unblock(File block) {
+        new File(block, "x").delete();
+        block.delete();
+    }
+
+    @Test
+    public void failedWritesKeepTheQueueInMemoryAndWaitBeforeTryingAgain() throws IOException {
+        TestClock clock = new TestClock();
+        File block = blockQueueFile();
+        EventQueue q = new EventQueue(dir(), 1000, 1 << 20, clock);
+        fill(q, 1, 3);
+        assertTrue(q.isFileDirty());
+        assertEquals(expected(1, 3), docs(q));
+        unblock(block); // the disk is fine again, but the waiting time has not passed
+        clock.now += 30_000;
+        fill(q, 4, 6);
+        assertTrue(q.isFileDirty());
+        assertFalse(queueFile().exists());
+        assertEquals(0, q.rewriteCount());
+        clock.now += 31_000;
+        fill(q, 7, 8);
+        assertFalse(q.isFileDirty());
+        assertEquals(1, q.rewriteCount());
+        assertEquals(expected(1, 8), docs(new EventQueue(dir(), 1000, 1 << 20, clock)));
+    }
+
+    @Test
+    public void failedRewriteDeletesItsTemporaryFileAndBacksOff() throws IOException {
+        TestClock clock = new TestClock();
+        File block = blockQueueFile();
+        EventQueue q = new EventQueue(dir(), 1000, 1 << 20, clock);
+        fill(q, 1, 2);
+        clock.now += 61_000;
+        // the rewrite writes the temporary file, then cannot rename it over the blocked name
+        fill(q, 3, 3);
+        File tmpFile = new File(queueFile().getPath() + ".tmp");
+        assertFalse("tmp file left behind", tmpFile.exists());
+        assertTrue(q.isFileDirty());
+        assertEquals(0, q.rewriteCount());
+        assertEquals(expected(1, 3), docs(q));
+        // within the waiting time no new attempt is made (nothing is written even though the name is free now)
+        unblock(block);
+        fill(q, 4, 4);
+        assertFalse(queueFile().exists());
+        clock.now += 61_000;
+        fill(q, 5, 5);
+        assertFalse(q.isFileDirty());
+        assertFalse(tmpFile.exists());
+        assertEquals(expected(1, 5), docs(new EventQueue(dir(), 1000, 1 << 20, clock)));
+    }
+
+    @Test
+    public void memoryStaysBoundedWhileTheDiskIsFull() throws IOException {
+        TestClock clock = new TestClock();
+        blockQueueFile();
+        EventQueue q = new EventQueue(dir(), 50, 1 << 20, clock);
+        for (int i = 0; i < 5000; i++) {
+            q.append(doc(i), i);
+            clock.now += 1000;
+        }
+        assertEquals(50, q.size());
+        assertEquals(doc(4999), docs(q).get(49));
+        assertEquals(4950, q.takeDropped().get(0).count);
+        assertFalse(new File(queueFile().getPath() + ".tmp").exists());
+    }
+
     // ---- restart -----------------------------------------------------------------------------------------------
 
     @Test

@@ -36,16 +36,21 @@ import java.util.zip.GZIPOutputStream;
  *
  * - A flush sends the oldest documents (at most {@link EventQueue#MAX_BATCH_DOCUMENTS}, {@link
  *   EventQueue#MAX_BATCH_BYTES} before gzip) as gzip NDJSON. Any 2xx answer removes them from the queue.
- * - 4xx (except 408 and 429): the server will not accept this batch, a retry would fail the same way. The batch is
- *   dropped and counted; the next successful flush is followed by one warn line that says how many were refused.
- * - 5xx, 408, 429, other codes, timeouts and I/O errors: the batch stays; wait 30 s, then double up to 300 s, plus
- *   up to 10 % of random delay, so a fleet that lost the server does not come back in step.
+ * - 400, 413, 422: the server will not accept this batch, a retry would fail the same way. The batch is dropped and
+ *   counted; the next POST carries one warn line that says how many were refused.
+ * - Everything else (5xx, 401, 403, 404 which a deploy or proxy can answer for a while, 408, 429, other codes,
+ *   timeouts and I/O errors): the batch stays; wait 30 s, then double up to 300 s, plus up to 10 % of random delay,
+ *   so a fleet that lost the server does not come back in step.
  * - Normal cadence 60 s plus up to 5 s of random delay; a full batch waiting is followed by the next one after 1 s;
- *   50 documents waiting start a flush at once (unless the last attempt failed).
+ *   50 documents waiting start a flush at once (unless the last attempt failed), but not more often than every
+ *   {@link Timing#immediateMinGapMs}.
+ * - Callers hand lines over through a bounded counter ({@link Timing#maxHandOffs}); a line that finds it full is
+ *   dropped and counted into the drop report.
  * - Offline: nothing is sent. Metered network: at most one batch per 15 minutes.
- * - Queue overflow is reported ahead of the next batch as launcher.events.dropped (EventQueue.takeDropped). The
- *   report is not put into the queue (a full queue would cut one more document for it): it rides in front of the
- *   next POST, and in front of every retry, until a POST is answered.
+ * - Queue overflow is reported ahead of the next batch as launcher.events.dropped (EventQueue.takeDropped). There is
+ *   one cumulative report per reason (counts and time range merged), built again for every POST and counted in the
+ *   batch's byte and document budget. It is not put into the queue (a full queue would cut one more document for
+ *   it): it rides in front of the next POST, and in front of every retry, until a POST is answered.
  */
 public final class ElkUploader {
 
@@ -93,6 +98,10 @@ public final class ElkUploader {
         public int fullBatchDocuments = EventQueue.MAX_BATCH_DOCUMENTS;
         public int maxBatchDocuments = EventQueue.MAX_BATCH_DOCUMENTS;
         public long maxBatchBytes = EventQueue.MAX_BATCH_BYTES;
+        /** Least time between two flushes started by "enough documents waiting". */
+        public long immediateMinGapMs = 5_000;
+        /** Lines handed to the worker and not yet taken; more are dropped and counted. */
+        public int maxHandOffs = 1000;
     }
 
     private final EventQueue queue;
@@ -105,13 +114,22 @@ public final class ElkUploader {
     private final ScheduledThreadPoolExecutor executor;
 
     // Touched only on the worker thread (and by tests that call flushOnce directly)
-    private final List<String> pendingReports = new ArrayList<>();
+    private final java.util.Map<String, long[]> pendingDrops = new java.util.LinkedHashMap<>(); // reason: count, from, to
+    private long lastFlushAt;
     private int failures;
     private long lastMeteredSend;
     private long rejectedPending;
     private long rejectedFrom;
     private long rejectedTo;
     private int rejectedStatus;
+
+    // Lines refused at the hand-off (any thread)
+    private final java.util.concurrent.atomic.AtomicInteger handOffs = new java.util.concurrent.atomic.AtomicInteger();
+    private final Object handOffLock = new Object();
+    private long handOffDropped;
+    private long handOffFrom;
+    private long handOffTo;
+    private volatile long handOffDroppedTotal;
 
     private volatile long sentDocuments;
     private volatile long rejectedDocuments;
@@ -157,10 +175,14 @@ public final class ElkUploader {
      */
     public void log(final String severity, final String message) {
         final long ts = clock.nowMs();
+        if (!reserveHandOff(ts)) {
+            return;
+        }
         try {
             executor.execute(new Runnable() {
                 @Override
                 public void run() {
+                    handOffs.decrementAndGet();
                     if (!conditions.enabled()) {
                         return;
                     }
@@ -169,6 +191,7 @@ public final class ElkUploader {
                 }
             });
         } catch (RuntimeException rejected) {
+            handOffs.decrementAndGet();
             // stopped: the line is lost, which is fine at shutdown
         }
     }
@@ -180,10 +203,14 @@ public final class ElkUploader {
     public void event(final String type, final String severity, final String message,
                       final java.util.Map<String, ?> payload) {
         final long ts = clock.nowMs();
+        if (!reserveHandOff(ts)) {
+            return;
+        }
         try {
             executor.execute(new Runnable() {
                 @Override
                 public void run() {
+                    handOffs.decrementAndGet();
                     if (!conditions.enabled()) {
                         return;
                     }
@@ -192,8 +219,31 @@ public final class ElkUploader {
                 }
             });
         } catch (RuntimeException rejected) {
+            handOffs.decrementAndGet();
             // stopped: the event is lost, which is fine at shutdown
         }
+    }
+
+    /** Takes one place in the hand-off; when none is free the line is counted as dropped and false is returned. */
+    private boolean reserveHandOff(long ts) {
+        if (handOffs.incrementAndGet() <= timing.maxHandOffs) {
+            return true;
+        }
+        handOffs.decrementAndGet();
+        synchronized (handOffLock) {
+            if (handOffDropped == 0) {
+                handOffFrom = ts;
+            }
+            handOffTo = Math.max(handOffTo, ts);
+            handOffDropped++;
+            handOffDroppedTotal++;
+        }
+        return false;
+    }
+
+    /** Lines refused because the worker was too far behind (all time). */
+    public long handOffDropped() {
+        return handOffDroppedTotal;
     }
 
     /**
@@ -292,32 +342,42 @@ public final class ElkUploader {
         if (net == Network.METERED && lastMeteredSend != 0 && now - lastMeteredSend < timing.meteredIntervalMs) {
             return Outcome.SKIPPED;
         }
-        reportDrops();
-        EventQueue.Batch batch = queue.peekBatch(timing.maxBatchDocuments, timing.maxBatchBytes);
-        if (batch.isEmpty() && pendingReports.isEmpty()) {
+        collectDrops();
+        List<String> reports = buildReports();
+        long reportBytes = 0;
+        for (String r : reports) {
+            reportBytes += EventDocuments.utf8Length(r) + 1L;
+        }
+        // the reports are part of the batch: they use its document and byte budget
+        EventQueue.Batch batch = queue.peekBatch(Math.max(1, timing.maxBatchDocuments - reports.size()),
+                Math.max(1, timing.maxBatchBytes - reportBytes));
+        if (batch.isEmpty() && reports.isEmpty()) {
             return Outcome.IDLE;
         }
+        long reportedRejected = rejectedPending;
+        lastFlushAt = now;
         int status;
         try {
-            status = transport.post(gzip(ndjson(batch)));
+            status = transport.post(gzip(ndjson(reports, batch)));
         } catch (IOException | RuntimeException e) {
             return failed();
         }
         if (status >= 200 && status < 300) {
             queue.remove(batch.size());
-            pendingReports.clear();
+            pendingDrops.clear();
+            rejectedPending -= reportedRejected;
             sentDocuments += batch.size();
             failures = 0;
             failuresInRow = 0;
             if (net == Network.METERED) {
                 lastMeteredSend = now;
             }
-            reportRejected();
             return Outcome.SENT;
         }
-        if (status >= 400 && status < 500 && status != 408 && status != 429) {
+        if (isFinalRefusal(status)) {
             queue.remove(batch.size());
-            pendingReports.clear();
+            pendingDrops.clear();
+            rejectedPending -= reportedRejected;
             rejectedDocuments += batch.size();
             if (rejectedPending == 0) {
                 rejectedFrom = now;
@@ -330,6 +390,14 @@ public final class ElkUploader {
             return Outcome.REJECTED;
         }
         return failed();
+    }
+
+    /**
+     * The server will never take this batch: 400, 413, 422. 401, 403 and 404 are what a deploy, a proxy or a wrong
+     * route answer for a while, so those batches wait with backoff like a 5xx.
+     */
+    static boolean isFinalRefusal(int status) {
+        return status == 400 || status == 413 || status == 422;
     }
 
     private Outcome failed() {
@@ -353,32 +421,59 @@ public final class ElkUploader {
         return timing.jitterMs > 0 ? (long) (random.nextDouble() * timing.jitterMs) : 0;
     }
 
-    private void reportDrops() {
-        if (!queue.hasDropped()) {
-            return;
+    /** Merges what the queue dropped and what the hand-off refused into the cumulative counts. */
+    private void collectDrops() {
+        if (queue.hasDropped()) {
+            for (DropInfo d : queue.takeDropped()) {
+                mergeDrop(d.reason, d.count, d.fromTs, d.toTs);
+            }
         }
-        List<DropInfo> drops = queue.takeDropped();
-        for (DropInfo d : drops) {
-            pendingReports.add(documents.current().eventsDropped(d.count, d.fromTs == 0 ? null : d.fromTs,
-                    d.toTs == 0 ? null : d.toTs, d.reason).json);
+        synchronized (handOffLock) {
+            if (handOffDropped > 0) {
+                mergeDrop(DropInfo.QUEUE_FULL, handOffDropped, handOffFrom, handOffTo);
+                handOffDropped = 0;
+                handOffFrom = 0;
+                handOffTo = 0;
+            }
         }
     }
 
-    private void reportRejected() {
-        if (rejectedPending == 0) {
+    private void mergeDrop(String reason, long count, long from, long to) {
+        long[] c = pendingDrops.get(reason);
+        if (c == null) {
+            pendingDrops.put(reason, new long[]{count, from, to});
             return;
         }
-        pendingReports.add(documents.current().plain(EventDocuments.SEVERITY_WARN,
-                "Log server refused " + rejectedPending + " documents (HTTP " + rejectedStatus + "), dropped",
-                clock.nowMs(), false).json);
-        rejectedPending = 0;
+        c[0] += count;
+        if (from > 0 && (c[1] == 0 || from < c[1])) {
+            c[1] = from;
+        }
+        c[2] = Math.max(c[2], to);
+    }
+
+    /** One drop report per reason and one "server refused" line, built from the cumulative counts. */
+    private List<String> buildReports() {
+        List<String> out = new ArrayList<>();
+        for (java.util.Map.Entry<String, long[]> e : pendingDrops.entrySet()) {
+            long[] c = e.getValue();
+            out.add(documents.current().eventsDropped(c[0], c[1] == 0 ? null : c[1], c[2] == 0 ? null : c[2],
+                    e.getKey()).json);
+        }
+        if (rejectedPending > 0) {
+            out.add(documents.current().plain(EventDocuments.SEVERITY_WARN,
+                    "Log server refused " + rejectedPending + " documents (HTTP " + rejectedStatus + "), dropped",
+                    clock.nowMs(), false).json);
+        }
+        return out;
     }
 
     // ---- scheduling ---------------------------------------------------------------------------------------------
 
     private void afterAppend() {
         if (failures == 0 && queue.size() >= timing.fullBatchDocuments) {
-            schedule(0);
+            // not on every line of a log storm: at most one flush per immediateMinGapMs
+            long wait = Math.max(0, timing.immediateMinGapMs - (clock.nowMs() - lastFlushAt));
+            schedule(wait);
         }
     }
 
@@ -412,7 +507,7 @@ public final class ElkUploader {
             Outcome o = flushOnce();
             switch (o) {
                 case SENT:
-                    delay = queue.size() > 0 || !pendingReports.isEmpty() ? timing.nextBatchDelayMs : timing.intervalMs + jitter();
+                    delay = queue.size() > 0 || rejectedPending > 0 || !pendingDrops.isEmpty() ? timing.nextBatchDelayMs : timing.intervalMs + jitter();
                     break;
                 case RETRY:
                     delay = backoffMs(failures);
@@ -429,9 +524,9 @@ public final class ElkUploader {
     }
 
     // Reports first, then the documents: the log server shows them in this order for equal times
-    private byte[] ndjson(EventQueue.Batch batch) {
+    private byte[] ndjson(List<String> reports, EventQueue.Batch batch) {
         StringBuilder sb = new StringBuilder();
-        for (String r : pendingReports) {
+        for (String r : reports) {
             sb.append(r).append('\n');
         }
         for (String d : batch.documents) {

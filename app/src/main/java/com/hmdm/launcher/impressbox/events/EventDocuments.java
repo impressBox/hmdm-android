@@ -139,7 +139,9 @@ public final class EventDocuments {
             for (int i = 0; i < pieces.size(); i++) {
                 Map<String, Object> p = chunkPayload(diagId, cmd, actor, section, i, pieces.size(), sectionTruncated,
                         pieces.get(i));
-                if (utf8Length(JsonWriter.write(p)) > MAX_DIAG_PAYLOAD_BYTES && maxBytes > 1) {
+                if (maxBytes > 1 && (utf8Length(JsonWriter.write(p)) > MAX_DIAG_PAYLOAD_BYTES
+                        || utf8Length(render(0, SEVERITY_INFO, chunkMessage(diagId, section, i, pieces.size()),
+                        "launcher.diag.chunk", p, 0, false)) > MAX_DOCUMENT_BYTES)) {
                     fits = false;
                     break;
                 }
@@ -231,6 +233,12 @@ public final class EventDocuments {
     private BuiltDocument make(String severity, String message, String type, Map<String, Object> payload, long ts,
                                boolean tsEstimated) {
         long seq = sequence.next();
+        return new BuiltDocument(render(seq, severity, message, type, payload, ts, tsEstimated), ts, seq);
+    }
+
+    /** The NDJSON line of one document (no line end). The line size is what the contract limits (maxDocumentBytes). */
+    private String render(long seq, String severity, String message, String type, Map<String, Object> payload,
+                          long ts, boolean tsEstimated) {
         Map<String, Object> doc = new LinkedHashMap<>();
         doc.put("source", "hmdm-launcher");
         doc.put("label", "launcher");
@@ -257,7 +265,7 @@ public final class EventDocuments {
         if (tsEstimated) {
             doc.put("tsEstimated", true);
         }
-        return new BuiltDocument(JsonWriter.write(doc), ts, seq);
+        return JsonWriter.write(doc);
     }
 
     static String cutMessage(String message) {

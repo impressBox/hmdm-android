@@ -477,6 +477,37 @@ public class EventDocumentsTest {
         assertEquals(text.toString(), join(chunks));
     }
 
+    /**
+     * Logcat text full of quotes and backslashes: the data is escaped once in the payload and again when the payload
+     * string is embedded in the line, so a chunk whose payload fits 180 000 bytes can still make a line over 200 000.
+     */
+    @Test
+    public void quoteAndBackslashHeavyTextKeepsEveryLineUnderTheDocumentLimit() throws IOException {
+        StringBuilder text = new StringBuilder();
+        for (int line = 0; line < 3000; line++) {
+            for (int i = 0; i < 40; i++) {
+                text.append(i % 2 == 0 ? '"' : '\\');
+            }
+            text.append('\n');
+        }
+        EventDocuments b = plainBuilder(new long[]{1});
+        List<BuiltDocument> docs = b.diagChunks("d5", "collectDiag", "u", "logcatAll", text.toString(), false);
+        assertTrue(docs.size() > 2);
+        long maxLine = 0;
+        for (BuiltDocument d : docs) {
+            int bytes = d.json.getBytes(StandardCharsets.UTF_8).length;
+            maxLine = Math.max(maxLine, bytes);
+            assertTrue("line of " + bytes + " bytes", bytes <= EventDocuments.MAX_DOCUMENT_BYTES);
+            String payload = MAPPER.readTree(d.json).get("action").get("payload").asText();
+            assertTrue(payload.getBytes(StandardCharsets.UTF_8).length <= EventDocuments.MAX_DIAG_PAYLOAD_BYTES);
+        }
+        assertEquals(text.toString(), join(payloadsOf(docs)));
+        // the measuring did not use up sequence numbers: they run 1..n without a gap
+        for (int i = 0; i < docs.size(); i++) {
+            assertEquals(i + 1, docs.get(i).seq);
+        }
+    }
+
     @Test
     public void chunkTextIsRedactedBeforeItIsSplit() throws IOException {
         List<BuiltDocument> docs = plainBuilder(new long[]{1}).diagChunks("d4", "exec", "u", "output",

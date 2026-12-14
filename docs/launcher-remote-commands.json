@@ -31,6 +31,7 @@
       "args": "Object, required: the arguments of the command; {} when it has none",
       "iat": "long, required: when the command was signed, UTC seconds since 1970",
       "exp": "long, required: the command is not started after this time, UTC seconds since 1970",
+      "sn": "String, optional in the format, expected from every signer: the hardware serial of the device (Build.getSerial), 1-64 printable ASCII characters without spaces. A signer takes it from the HMDM device info of the device. It binds the command to the hardware, which the server cannot rename (see verification step 4).",
       "actor": "String, required: the person or the rule that asked, 1-100 characters, for example user:42 or rule:player-down. Copied into every log line of the command. It is a label for the audit, not an authorisation."
     },
     "unknownFields": "A field that is not listed here, or an argument that the command does not list, is BAD_ARGUMENT. A new field needs a new contract version.",
@@ -47,9 +48,10 @@
     }
   },
   "verification": {
-    "clock": "The launcher compares iat and exp with HMDM server time when it has it: the Date header of the latest HMDM HTTPS answer of this boot, carried forward with the monotonic clock. Without one it uses the device clock. A device with a wrong clock can therefore still be given setTime.",
+    "clock": "The launcher compares iat and exp with HMDM server time when it has it: the Date header of the latest HMDM HTTPS answer, carried forward with the monotonic clock. The clock never goes back: the highest server time seen is kept in a small file (it may lag by up to 300 s), a Date below it is ignored, and so is a Date far ahead of a plausible device clock. Without any usable Date the launcher uses the device clock, never below the stored maximum. A device with a wrong clock can therefore still be given setTime.",
     "clockSkewSeconds": 120,
-    "seenIds": 500,
+    "seenIds": 1000,
+    "iatHighWaterMarkSeconds": 3840,
     "steps": [
       {
         "step": 1,
@@ -63,23 +65,23 @@
       },
       {
         "step": 3,
-        "check": "The payload is at most maxPayloadBytes, is one JSON object without duplicate keys, has every required field with the right type and no unknown field, v is 1, id is a UUID, exp is later than iat and exp - iat is at most maxLifetimeSeconds",
+        "check": "The payload is at most maxPayloadBytes, is one JSON object without duplicate keys, has every required field with the right type and no unknown field, v is 1, id is a UUID, exp is later than iat and exp - iat is at most maxLifetimeSeconds. iat and exp are between 2020-01-01 and 2100-01-01 (UTC seconds) before they are subtracted. sn, when present, is a valid serial string",
         "fails": "BAD_ARGUMENT"
       },
       {
         "step": 4,
-        "check": "device equals this device's HMDM device number, compared as exact strings",
+        "check": "device equals this device's HMDM device number, compared as exact strings. Then the serial: when the device can read its hardware serial, sn must be present and equal to it (case does not matter); an envelope without sn is refused by release builds, accepted (and logged) by lab builds; a different sn is refused by both. When the device cannot read its serial (SecurityException, null or 'unknown') the number check alone applies and the launcher logs it once",
         "fails": "WRONG_DEVICE"
       },
       {
         "step": 5,
-        "check": "now is not later than exp + clockSkewSeconds and not earlier than iat - clockSkewSeconds",
+        "check": "now is not later than exp + clockSkewSeconds and not earlier than iat - clockSkewSeconds; and iat is not below iatHighWaterMarkSeconds under the highest iat ever accepted (the mark is kept on disk), which is maxLifetimeSeconds + 2 * clockSkewSeconds",
         "fails": "EXPIRED"
       },
       {
         "step": 6,
-        "check": "id is not among the last seenIds ids that passed this step. The id is stored now, on disk, whatever happens next",
-        "fails": "DUPLICATE"
+        "check": "id is not among the ids that passed this step and are still live: an id is kept until its exp + clockSkewSeconds is behind the monotonic server clock. The id is stored now, on disk, whatever happens next. When seenIds live ids are stored no new id is accepted (RATE_LIMITED) and none is forgotten; an id that cannot be written to disk is DUPLICATE",
+        "fails": "DUPLICATE or RATE_LIMITED"
       },
       {
         "step": 7,
