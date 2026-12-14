@@ -15,32 +15,31 @@
  */
 package com.hmdm.launcher.impressbox.shell;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.BeforeClass;
-import org.junit.Rule;
 import org.junit.Test;
-import org.junit.rules.TemporaryFolder;
 
-import java.io.File;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.security.KeyPair;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.security.Signature;
+import java.security.interfaces.RSAPrivateKey;
+import java.util.Arrays;
+import javax.crypto.Cipher;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Base64;
 
 public class AdbKeysTest {
 
     private static KeyPair pair;
-
-    @Rule
-    public TemporaryFolder tmp = new TemporaryFolder();
 
     @BeforeClass
     public static void generate() throws Exception {
@@ -93,29 +92,74 @@ public class AdbKeysTest {
     }
 
     @Test
-    public void storeKeepsTheKeyAcrossInstances() throws Exception {
-        File f = new File(tmp.getRoot(), "adb/adbkey");
-        AdbKeys.Store a = new AdbKeys.Store(f, "n");
-        String line = a.publicKeyLine();
-        assertTrue(f.isFile());
-        AdbKeys.Store b = new AdbKeys.Store(f, "n");
-        assertEquals(line, b.publicKeyLine());
-        // the private half in the file is not part of the public line
-        String priv = Files.readAllLines(f.toPath(), StandardCharsets.UTF_8).get(0);
-        assertFalse(line.contains(priv));
-        // and it signs for the public half
+    public void signedBlockIsTheDigestInfoPrefixAndTheToken() {
         byte[] token = new byte[20];
-        assertTrue(AdbKeys.verifyToken(AdbKeys.parsePublicKeyLine(line), token, AdbKeys.signToken(b.pair().getPrivate(), token)));
+        for (int i = 0; i < 20; i++) {
+            token[i] = (byte) i;
+        }
+        assertEquals("3021300906052b0e03021a05000414000102030405060708090a0b0c0d0e0f10111213", hex(AdbAuth.signedBlock(token)));
+        assertEquals(35, AdbAuth.signedBlock(token).length);
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void aTokenOfTheWrongLengthIsRefused() {
+        AdbAuth.signedBlock(new byte[19]);
     }
 
     @Test
-    public void damagedFileGivesANewKey() throws Exception {
-        File f = new File(tmp.getRoot(), "adbkey");
-        String first = new AdbKeys.Store(f, "n").publicKeyLine();
-        Files.write(f.toPath(), "not a key\n".getBytes(StandardCharsets.UTF_8));
-        String second = new AdbKeys.Store(f, "n").publicKeyLine();
-        assertNotEquals(first, second);
-        assertEquals(second, new AdbKeys.Store(f, "n").publicKeyLine());
+    public void signatureEqualsAPlainSha1WithRsaSignatureOfAMessageWhoseDigestIsTheToken() throws Exception {
+        byte[] message = "abc".getBytes(StandardCharsets.UTF_8);
+        byte[] token = MessageDigest.getInstance("SHA-1").digest(message);
+        Signature s = Signature.getInstance("SHA1withRSA");
+        s.initSign(pair.getPrivate());
+        s.update(message);
+        assertArrayEquals(s.sign(), AdbKeys.signToken(pair.getPrivate(), token));
+    }
+
+    @Test
+    public void signatureEqualsAnIndependentPkcs1Builder() throws Exception {
+        byte[] token = new byte[20];
+        new SecureRandom().nextBytes(token);
+        RSAPrivateKey priv = (RSAPrivateKey) pair.getPrivate();
+        byte[] block = AdbAuth.signedBlock(token);
+        // EM = 00 01 FF..FF 00 block, then m^d mod n
+        byte[] em = new byte[256];
+        Arrays.fill(em, (byte) 0xff);
+        em[0] = 0;
+        em[1] = 1;
+        em[256 - block.length - 1] = 0;
+        System.arraycopy(block, 0, em, 256 - block.length, block.length);
+        BigInteger sig = new BigInteger(1, em).modPow(priv.getPrivateExponent(), priv.getModulus());
+        byte[] expected = new byte[256];
+        byte[] raw = sig.toByteArray();
+        for (int i = 0; i < raw.length && i < 256; i++) {
+            expected[255 - i] = raw[raw.length - 1 - i];
+        }
+        assertArrayEquals(expected, AdbKeys.signToken(priv, token));
+    }
+
+    @Test
+    public void signatureEqualsRsaPkcs1PaddingEncryptWithThePrivateKey() throws Exception {
+        byte[] token = new byte[20];
+        new SecureRandom().nextBytes(token);
+        Cipher c = Cipher.getInstance("RSA/ECB/PKCS1Padding");
+        c.init(Cipher.ENCRYPT_MODE, pair.getPrivate());
+        assertArrayEquals(c.doFinal(AdbAuth.signedBlock(token)), AdbKeys.signToken(pair.getPrivate(), token));
+    }
+
+    @Test
+    public void anotherKeysSignatureIsNotAccepted() throws Exception {
+        byte[] token = new byte[20];
+        KeyPair other = AdbKeys.generate();
+        assertFalse(AdbKeys.verifyToken(pair.getPublic(), token, AdbKeys.signToken(other.getPrivate(), token)));
+    }
+
+    private static String hex(byte[] b) {
+        StringBuilder sb = new StringBuilder();
+        for (byte x : b) {
+            sb.append(String.format("%02x", x));
+        }
+        return sb.toString();
     }
 
     private static byte[] reverse(byte[] in) {

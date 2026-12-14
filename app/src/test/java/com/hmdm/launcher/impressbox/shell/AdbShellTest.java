@@ -16,6 +16,7 @@
 package com.hmdm.launcher.impressbox.shell;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -189,5 +190,56 @@ public class AdbShellTest {
             throw new IllegalStateException("no key");
         }, now::get);
         assertEquals(AdbShell.Status.ERROR, s.probe().status);
+    }
+
+    private AdbShell provedShell(KeyPair k, int port) {
+        return new AdbShell("127.0.0.1", () -> Arrays.asList(port), () -> k.getPrivate(), now::get, name -> adbd.settings.get(name));
+    }
+
+    @Test
+    public void aRealPeerPassesTheProofAndLeavesNothingBehind() throws Exception {
+        AdbShell.Probe p = provedShell(key, adbd.port()).probe();
+        assertEquals(AdbShell.Status.OK, p.status);
+        assertEquals(AdbShell.Level.SHELL, p.level);
+        assertTrue(adbd.settings.isEmpty());
+        assertTrue(adbd.services.stream().anyMatch(s -> s.contains("settings put global impressbox_peer_proof ")));
+        assertTrue(adbd.services.stream().anyMatch(s -> s.contains("settings delete global impressbox_peer_proof")));
+    }
+
+    @Test
+    public void aPeerThatCannotWriteSettingsIsUntrustedAndGetsNoLevel() throws Exception {
+        adbd.uid = "0";
+        adbd.ignoreSettingsWrites = true;
+        AdbShell s = provedShell(key, adbd.port());
+        AdbShell.Probe p = s.probe();
+        assertEquals(AdbShell.Status.UNTRUSTED, p.status);
+        assertEquals(AdbShell.Level.NONE, p.level);
+        assertEquals("untrusted", p.status.name().toLowerCase(java.util.Locale.ROOT));
+        try {
+            s.run("echo hi", 5000, 1000);
+            fail();
+        } catch (AdbException e) {
+            assertEquals(AdbException.Kind.PROTOCOL, e.kind);
+        }
+        assertFalse(adbd.services.stream().anyMatch(x -> x.contains("echo hi")));
+    }
+
+    @Test
+    public void anUntrustedPortDoesNotHideATrustedOne() throws Exception {
+        try (FakeAdbd impostor = new FakeAdbd()) {
+            impostor.accepted = (RSAPublicKey) key.getPublic();
+            impostor.ignoreSettingsWrites = true;
+            AdbShell s = new AdbShell("127.0.0.1", () -> Arrays.asList(impostor.port(), adbd.port()),
+                    () -> key.getPrivate(), now::get, name -> adbd.settings.get(name));
+            AdbShell.Probe p = s.probe();
+            // the reader looks at the real system (adbd's map): the impostor wrote nothing there, the real one did
+            assertEquals(AdbShell.Status.OK, p.status);
+            assertEquals(adbd.port(), p.port);
+        }
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void theProofReaderIsRequired() {
+        new AdbShell("127.0.0.1", () -> Arrays.asList(1), () -> key.getPrivate(), now::get, null);
     }
 }

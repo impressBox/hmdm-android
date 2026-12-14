@@ -24,11 +24,13 @@ the number measured on the CI APK). dadb would have added about 2 MB (jar sizes 
 
 ## Key
 
-- The launcher makes its own RSA-2048 key pair on first use: `files/impressbox/adb/adbkey` (app-private storage, mode
-  owner-only, written through a temporary file and a rename). The private half never leaves that file and is never logged.
-  A damaged file is replaced by a new key.
-- The public half is shown in the format of an `adb_keys` file line: base64 of adb's 524-byte struct (word count, n0inv,
-  modulus and R^2 mod n little-endian, exponent), a space and the name `impressbox-launcher@<package>`:
+- The launcher's ADB key is an RSA-2048 key in AndroidKeyStore (alias `impressbox_adb_key`, signing only, no digest, PKCS#1
+  padding). The private half cannot be exported and no key file exists; an earlier file, if present, is deleted on start.
+  The key is created only when the alias does not exist. A key store error is kept as the error of the key (status
+  `error`) and retried after a minute; it never leads to a new key.
+- The AUTH answer is a signature over the SHA-1 DigestInfo prefix plus the 20-byte token (the key signs with `NONEwithRSA`).
+- The public half is shown in the format of an `adb_keys` file line (unchanged): base64 of adb's 524-byte struct (word count,
+  n0inv, modulus and R^2 mod n little-endian, exponent), a space and the name `impressbox-launcher@<package>`:
   - `getCapabilities` (push command): `data.adb.publicKey`;
   - the `launcher.status` heartbeat: `adb.publicKey`.
   The Writer (P3.9) adds this line to `/data/misc/adb/adb_keys` of the device where the class needs it.
@@ -44,6 +46,9 @@ the number measured on the CI APK). dadb would have added about 2 MB (jar sizes 
   read from the end of the output (only allow-listed commands reach it).
 - One command per connection. Timeout from the OPEN to the CLSE; on timeout the stream is closed and the result says
   `timedOut`. Output past the cap is counted, not kept.
+- Peer proof: a shell level is granted only after the peer proves it is the system's adbd: through the connection the
+  launcher writes a random value into a global setting, reads it back through the platform's settings provider, and deletes
+  it. A peer that cannot do this gets status `untrusted`: no level, no `exec`, no self-grant.
 - Level: `id -u` right after connecting: 2000 is `shell` (L2), 0 is `root` (L3), anything else is not a shell level. The
   result of the check is kept for 2 minutes (good) or 20 seconds (failed).
 - Answers when there is no level: adbd closed or silent is `unreachable` (ADB is closed: `adbSession` opens it), key
@@ -75,7 +80,8 @@ the number measured on the CI APK). dadb would have added about 2 MB (jar sizes 
 
 - `restartPlayer` method `forceStop` (P3.3): `PlayerCommands.setForceStopper(ShellPrivilege)` runs `am force-stop <player>`.
 - Self-grant: when a check shows the shell level, the launcher runs `pm grant <own package> android.permission.DUMP` and
-  `...READ_LOGS` (only those not held yet; again after 10 minutes while one is missing). Each grant leaves the
+  `...READ_LOGS` (only those not held yet; again after 10 minutes while one is missing; the time of an attempt is stored before the grant, so a
+  restart caused by the grant does not repeat it at once). Each grant leaves the
   devicelog lines `IBADB self-grant <perm> through the local adbd` and `... done` or `... failed: <reason>`. The line is
   written before the grant because Android may restart the process when READ_LOGS (a group-id permission) is granted.
   The heartbeat runs the check, so on a device with a working local ADB the grants happen within a few minutes of boot.
