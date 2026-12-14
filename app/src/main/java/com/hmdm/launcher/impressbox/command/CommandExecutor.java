@@ -141,6 +141,39 @@ public final class CommandExecutor {
         }
     }
 
+    /** Runs a task after a delay on a thread of its own (the real one is a daemon timer; a test passes its own). */
+    public interface DeadlineTimer {
+        void schedule(long delaySeconds, Runnable task);
+    }
+
+    private DeadlineTimer timer;
+    private java.util.function.Supplier<BootSnapshot> bootSource;
+
+    /**
+     * A pending reboot record that nobody finishes is resolved FAILED at its deadline while the process runs (not only
+     * at the next launcher start). {@code boot} gives the boot state at that moment.
+     */
+    public void setDeadlineTimer(DeadlineTimer timer, java.util.function.Supplier<BootSnapshot> boot) {
+        this.timer = timer;
+        this.bootSource = boot;
+    }
+
+    private void scheduleDeadline(PendingStore.Record rec) {
+        DeadlineTimer t = timer;
+        // reboot only: other waits (the network guard) have a finisher of their own that must not be overtaken
+        if (t == null || bootSource == null || !PendingStore.AWAIT_REBOOT.equals(rec.awaiting)) {
+            return;
+        }
+        long delay = Math.max(5, rec.deadlineSeconds - time.nowSeconds() + 1);
+        t.schedule(delay, () -> {
+            try {
+                resolvePending(bootSource.get(), PendingStore.AWAIT_REBOOT);
+            } catch (Throwable e) {
+                // the next launcher start resolves it
+            }
+        });
+    }
+
     /** Sends the results that came due (a boot happened, a deadline passed). Call at every launcher start. */
     public int resolvePending(long bootCountNow) {
         return resolvePending(BootSnapshot.countOnly(bootCountNow));
