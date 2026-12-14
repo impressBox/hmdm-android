@@ -91,4 +91,52 @@ public class StoragePathRuleTest {
         assertNull(StoragePathRule.resolveUnder(null, "a"));
         assertNull(StoragePathRule.resolveUnder(root, "a\0b"));
     }
+
+    // ---- remote files of the HMDM configuration (config "files" list) ----
+
+    @Test
+    public void remoteFileMustBeUnderTheExternalStorageAndNotUnderTheOwnData() throws IOException {
+        File root = root();
+        File data = tmp.newFolder("data", "com.app");
+        File dp = tmp.newFolder("user_de", "com.app");
+        new File(data, "files").mkdirs();
+        File[] own = {data, dp};
+        assertNotNull(StoragePathRule.resolveRemoteFile(root, "media/a.txt", own));
+        assertNotNull(StoragePathRule.resolveRemoteFile(root, "a.txt", own));
+        // absolute path with //, to the app's own files, the device-protected dir and to a place outside
+        assertNull(StoragePathRule.resolveRemoteFile(root, "/" + data.getPath() + "/files/x", own));
+        assertNull(StoragePathRule.resolveRemoteFile(root, "/" + dp.getPath() + "/files/x", own));
+        assertNull(StoragePathRule.resolveRemoteFile(root, "/" + tmp.getRoot().getPath() + "/elsewhere", own));
+        // relative path that leaves the storage
+        assertNull(StoragePathRule.resolveRemoteFile(root, "../data/com.app/files/x", own));
+        assertNull(StoragePathRule.resolveRemoteFile(root, "media/../../data/com.app/x", own));
+        // the root itself, empty, null, NUL
+        assertNull(StoragePathRule.resolveRemoteFile(root, "", own));
+        assertNull(StoragePathRule.resolveRemoteFile(root, null, own));
+        assertNull(StoragePathRule.resolveRemoteFile(root, "media/a\0.txt", own));
+        assertNull(StoragePathRule.resolveRemoteFile(root, ".", own));
+    }
+
+    @Test
+    public void remoteFileInsideAnOwnDirThatLiesUnderTheStorageIsRefused() throws IOException {
+        File root = root();
+        File own = new File(root, "Android/data/com.app/inner");
+        assertTrue(own.mkdirs());
+        assertNull(StoragePathRule.resolveRemoteFile(root, "Android/data/com.app/inner/state.txt", own));
+        assertNull(StoragePathRule.resolveRemoteFile(root, "Android/data/com.app/inner", own));
+        assertNotNull(StoragePathRule.resolveRemoteFile(root, "Android/data/com.app/other.txt", own));
+    }
+
+    @Test
+    public void remoteFileThroughALinkIntoTheOwnDataIsRefused() throws IOException {
+        File root = root();
+        File data = tmp.newFolder("data2");
+        Path link = new File(root, "media/link").toPath();
+        try {
+            Files.createSymbolicLink(link, data.toPath());
+        } catch (UnsupportedOperationException | IOException e) {
+            return; // no links here
+        }
+        assertNull(StoragePathRule.resolveRemoteFile(root, "media/link/x", data));
+    }
 }

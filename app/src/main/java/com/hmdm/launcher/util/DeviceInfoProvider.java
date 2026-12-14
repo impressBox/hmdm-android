@@ -239,29 +239,13 @@ public class DeviceInfoProvider {
 
     @SuppressLint("MissingPermission")
     public static String getSerialNumber() {
-        String serialNumber = null;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                String s = Build.getSerial();
-                Log.d(Const.LOG_TAG, "Serial number: " + s);
-                return s;
-            } catch (SecurityException e) {
-                Log.w(Const.LOG_TAG, "Failed to get serial number from Build.getSerial()");
-                e.printStackTrace();
-            }
+        // impressBox: one serial function for what HMDM shows and what the command verifier binds to
+        // (Build.getSerial() from API 26, then the system properties, then Build.SERIAL).
+        String serial = com.hmdm.launcher.impressbox.command.AndroidDeviceSerial.read();
+        if (serial != null) {
+            return serial;
         }
-        try {
-            Class<?> c = Class.forName("android.os.SystemProperties");
-            Method get = c.getMethod("get", String.class);
-            serialNumber = (String) get.invoke(c, "ril.serialnumber");
-        } catch (Exception e) {
-            Log.w(Const.LOG_TAG, "Failed to get serial number from ril.serialnumber");
-            e.printStackTrace();
-        }
-        if (serialNumber != null && !serialNumber.equals("")) {
-            return serialNumber;
-        }
-        Log.d(Const.LOG_TAG, "Build.SERIAL=" + Build.SERIAL);
+        Log.w(Const.LOG_TAG, "No usable serial number");
         return Build.SERIAL;
     }
 

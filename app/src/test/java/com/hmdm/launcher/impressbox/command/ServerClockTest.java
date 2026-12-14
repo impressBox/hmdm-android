@@ -109,16 +109,19 @@ public class ServerClockTest {
     }
 
     @Test
-    public void aBackwardHeaderDoesNotMoveTheAnchorEvenByASecondAtATime() {
+    public void aSmallBackwardDateIsFollowedButNeverBelowTheSlewBound() {
         long[] mono = {0};
         ServerClock c = new ServerClock(() -> mono[0], () -> 0);
         c.observeDateHeader(Y2021_HOUR_LATER);
-        for (int i = 0; i < 20; i++) {
-            mono[0] += 10_000;
-            // each answer claims the time of the previous one: the clock still moves forward by real elapsed time
-            c.observeDateHeader("Fri, 01 Jan 2021 01:00:0" + (i % 9) + " GMT");
+        mono[0] += 100_000; // clock: T+3700
+        c.observeDateHeader("Fri, 01 Jan 2021 01:00:00 GMT"); // 100 s behind: followed
+        assertEquals(T2021 + 3600, c.nowSeconds());
+        // many small steps back cannot walk the clock further than the slew bound below its highest time
+        for (int i = 0; i < 50; i++) {
+            mono[0] += 1_000;
+            c.observeDateHeader(String.format("Fri, 01 Jan 2021 00:%02d:00 GMT", 59 - Math.min(i, 30)));
         }
-        assertEquals(T2021 + 3600 + 200, c.nowSeconds());
+        assertTrue(c.nowSeconds() >= T2021 + 3700 - ServerClock.MAX_SLEW_BACK_SECONDS);
     }
 
     @Test
@@ -204,5 +207,150 @@ public class ServerClockTest {
         c.observeDateHeader(Y2021);
         assertEquals(T2021, c.nowSeconds());
         assertEquals(0, c.persistedMaxSeconds());
+    }
+
+    // ---- N5: drift, HMDM clock jumps; N6: offline boot without a battery clock ----
+
+    private static String httpDate(long epochSeconds) {
+        return java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME
+                .format(java.time.Instant.ofEpochSecond(epochSeconds).atZone(java.time.ZoneOffset.UTC));
+    }
+
+    @Test
+    public void aMonotonicClock100PpmFastStaysWithinTheSkewOver200Days() {
+        long realStart = T2021;
+        long[] realMillis = {0}; // true time since the start
+        // elapsedRealtime is 100 ppm fast
+        ServerClock c = new ServerClock(() -> (long) (realMillis[0] * 1.0001), () -> 0);
+        long worst = 0;
+        long end = 200L * 86400 * 1000;
+        for (long t = 0; t <= end; t += 5 * 60 * 1000) { // a Date every five minutes
+            realMillis[0] = t;
+            c.observeDateHeader(httpDate(realStart + t / 1000));
+            worst = Math.max(worst, Math.abs(c.nowSeconds() - (realStart + t / 1000)));
+        }
+        assertTrue("worst error " + worst + " s", worst <= 2);
+        // three minutes after the last answer the clock is still right to the skew
+        realMillis[0] += 3 * 60 * 1000;
+        assertTrue(Math.abs(c.nowSeconds() - (realStart + realMillis[0] / 1000)) <= CommandVerifier.CLOCK_SKEW_SECONDS);
+    }
+
+    @Test
+    public void anHmdmClockThatJumpsAMonthAheadIsRefusedAndItsFixIsNotStuck() {
+        long[] mono = {0};
+        ServerClock c = new ServerClock(() -> mono[0], () -> 0);
+        c.attach(stateFile(), s -> { });
+        c.observeDateHeader(Y2021);
+        mono[0] += 10 * 60 * 1000;
+        long before = c.nowSeconds();
+        c.observeDateHeader(httpDate(T2021 + 600 + 30L * 86400)); // NTP fault: +30 days
+        assertEquals(before, c.nowSeconds());
+        assertEquals(T2021, c.persistedMaxSeconds());
+        mono[0] += 60 * 1000;
+        c.observeDateHeader(httpDate(T2021 + 660)); // the host clock is fixed
+        assertEquals(T2021 + 660, c.nowSeconds());
+        // a jump of less than a day is believed
+        c.observeDateHeader(httpDate(T2021 + 660 + 3600));
+        assertEquals(T2021 + 660 + 3600, c.nowSeconds());
+    }
+
+    @Test
+    public void aBootWithoutAnyDateAdvancesTheFallbackWithTheMonotonicClock() {
+        // a box without a battery clock: the device clock starts in 1970
+        ServerClock first = new ServerClock(() -> 0, () -> 0);
+        first.attach(stateFile(), s -> { });
+        first.observeDateHeader(Y2021_HOUR_LATER);
+        long stored = first.persistedMaxSeconds();
+
+        long[] mono = {5_000}; // after the reboot, offline
+        long[] device = {0};
+        ServerClock boot = new ServerClock(() -> mono[0], () -> device[0]);
+        boot.attach(stateFile(), s -> { });
+        assertEquals(stored, boot.nowSeconds());
+        mono[0] += 3L * 3600 * 1000;
+        assertEquals(stored + 3 * 3600, boot.nowSeconds());
+        device[0] += 3L * 3600 * 1000;
+        assertEquals("the device clock never lowers it", stored + 3 * 3600, boot.nowSeconds());
+
+        // LimitTracker windows roll and a reboot deadline passes with that clock
+        LimitTracker limits = new LimitTracker(new java.io.File(tmp.getRoot(), "limits.txt"));
+        mono[0] = 5_000;
+        long t0 = boot.nowSeconds();
+        assertEquals(0, limits.tryAcquire("restartPlayer", t0));
+        assertTrue(limits.tryAcquire("restartPlayer", boot.nowSeconds()) > 0);
+        mono[0] += 130_000;
+        assertEquals(0, limits.tryAcquire("restartPlayer", boot.nowSeconds()));
+        long deadline = boot.nowSeconds() + 600;
+        mono[0] += 601_000;
+        assertTrue(boot.nowSeconds() > deadline);
+    }
+
+    @Test
+    public void theFirstDateAfterALongPowerOffIsBelievedWithoutABatteryClock() {
+        ServerClock first = new ServerClock(() -> 0, () -> 0);
+        first.attach(stateFile(), s -> { });
+        first.observeDateHeader(Y2021);
+        ServerClock boot = new ServerClock(() -> 0, () -> 0); // device clock in 1970
+        boot.attach(stateFile(), s -> { });
+        boot.observeDateHeader(httpDate(T2021 + 90L * 86400)); // off for three months
+        assertTrue(boot.hasServerTime());
+        assertEquals(T2021 + 90L * 86400, boot.nowSeconds());
+        // from then on the day bound holds
+        boot.observeDateHeader(httpDate(T2021 + 200L * 86400));
+        assertEquals(T2021 + 90L * 86400, boot.nowSeconds());
+    }
+
+    @Test
+    public void aSlewBackIsCoveredByTheLongerKeepOfSeenIds() {
+        InMemorySeenIdStore ids = new InMemorySeenIdStore();
+        long exp = T2021 + 3600 + 300;
+        long edge = exp + CommandVerifier.CLOCK_SKEW_SECONDS + ServerClock.REPLAY_MARGIN_SECONDS;
+        // the id is still known at the edge: a clock set back by the slew cannot make it valid again
+        ids.add("id-a", exp - 600, exp, T2021 + 3600);
+        assertEquals(SeenIdStore.Add.DUPLICATE, ids.add("id-a", exp - 600, exp, edge));
+        assertTrue(edge - ServerClock.MAX_SLEW_BACK_SECONDS > exp + CommandVerifier.CLOCK_SKEW_SECONDS);
+    }
+
+    // ---- two copies of the stored maximum ----
+
+    private java.io.File second() {
+        return new java.io.File(new java.io.File(tmp.getRoot(), "second"), "server-clock.txt");
+    }
+
+    @Test
+    public void theMaximumOfTheCopiesWinsAndAMissingCopyIsLoggedAndWritten() throws Exception {
+        java.util.List<java.io.File> both = java.util.Arrays.asList(stateFile(), second());
+        ServerClock first = new ServerClock(() -> 0, () -> 0);
+        first.attach(both, s -> { }, true);
+        first.observeDateHeader(Y2021_HOUR_LATER);
+        assertTrue(second().isFile());
+
+        assertTrue(stateFile().delete()); // the HMDM file list removed the primary copy
+        java.util.List<String> log = new java.util.ArrayList<>();
+        ServerClock after = new ServerClock(() -> 0, () -> 0);
+        after.attach(both, log::add, true);
+        assertEquals(T2021 + 3600, after.persistedMaxSeconds());
+        assertEquals(1, log.size());
+        assertTrue("written again", stateFile().isFile());
+        after.observeDateHeader(Y2021);
+        assertFalse("a replayed old Date is still refused", after.hasServerTime());
+
+        // the other copy wins when it is the higher one
+        java.nio.file.Files.write(stateFile().toPath(), Long.toString(T2021 + 7200).getBytes("UTF-8"));
+        ServerClock third = new ServerClock(() -> 0, () -> 0);
+        third.attach(both, s -> { }, true);
+        assertEquals(T2021 + 7200, third.persistedMaxSeconds());
+    }
+
+    @Test
+    public void bothCopiesGoneOnAnEnrolledDeviceIsLogged() {
+        java.util.List<String> log = new java.util.ArrayList<>();
+        ServerClock c = new ServerClock(() -> 0, () -> 0);
+        c.attach(java.util.Arrays.asList(stateFile(), second()), log::add, true);
+        assertEquals(1, log.size());
+        java.util.List<String> fresh = new java.util.ArrayList<>();
+        new ServerClock(() -> 0, () -> 0).attach(java.util.Arrays.asList(new java.io.File(tmp.getRoot(), "x.txt"),
+                new java.io.File(tmp.getRoot(), "y.txt")), fresh::add, false);
+        assertTrue("a device that never ran is not suspicious", fresh.isEmpty());
     }
 }

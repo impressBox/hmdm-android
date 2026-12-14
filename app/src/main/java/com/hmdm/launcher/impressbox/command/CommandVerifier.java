@@ -228,7 +228,9 @@ public final class CommandVerifier {
                 return VerifyResult.refuse(CommandCode.RATE_LIMITED, 6, "too many live command ids")
                         .about(id, cmd, actor);
             case UNSAVED:
-                return VerifyResult.refuse(CommandCode.DUPLICATE, 6, "id could not be stored").about(id, cmd, actor);
+                // not a replay: the state files cannot be written (full or broken storage). The code must say so,
+                // or an operator reads DUPLICATE and never looks at the disk.
+                return VerifyResult.refuse(CommandCode.FAILED, 6, "state not writable").about(id, cmd, actor);
             default:
                 return VerifyResult.refuse(CommandCode.DUPLICATE, 6, "id already seen").about(id, cmd, actor);
         }

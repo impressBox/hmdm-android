@@ -300,9 +300,9 @@ public class CommandVerifierTest {
         assertEquals(SeenIdStore.Add.FULL, small.add("d", 1000, 1600, 1000));
         assertEquals(3, small.size());
         // still valid by the clock (exp + tolerance): nothing is forgotten
-        assertEquals(SeenIdStore.Add.FULL, small.add("d", 1000, 1600, 1600 + CommandVerifier.CLOCK_SKEW_SECONDS));
-        assertEquals(SeenIdStore.Add.DUPLICATE, small.add("a", 1000, 1600, 1600 + CommandVerifier.CLOCK_SKEW_SECONDS));
-        assertEquals(SeenIdStore.Add.ADDED, small.add("d", 1000, 1600, 1600 + CommandVerifier.CLOCK_SKEW_SECONDS + 1));
+        assertEquals(SeenIdStore.Add.FULL, small.add("d", 1000, 1600, 1600 + InMemorySeenIdStore.KEEP_AFTER_EXPIRY_SECONDS));
+        assertEquals(SeenIdStore.Add.DUPLICATE, small.add("a", 1000, 1600, 1600 + InMemorySeenIdStore.KEEP_AFTER_EXPIRY_SECONDS));
+        assertEquals(SeenIdStore.Add.ADDED, small.add("d", 1000, 1600, 1600 + InMemorySeenIdStore.KEEP_AFTER_EXPIRY_SECONDS + 1));
         assertEquals(1, small.size());
         assertEquals(1000, InMemorySeenIdStore.DEFAULT_CAPACITY);
         assertNotNull(small.snapshot());

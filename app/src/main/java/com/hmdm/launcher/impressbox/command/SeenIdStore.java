@@ -31,7 +31,7 @@ public interface SeenIdStore {
         DUPLICATE,
         /** The store holds as many live ids as its capacity: nothing was stored, nothing was forgotten. */
         FULL,
-        /** The id could not be stored (disk refused the write, or the id is not storable): treated as a replay. */
+        /** The id could not be stored (disk refused the write, or the id is not storable): the command is refused (FAILED "state not writable", never executed). */
         UNSAVED
     }
 

@@ -92,17 +92,21 @@ The order is part of the contract: each test vector has exactly one right answer
 | 3 | Payload: size, one JSON object, no duplicate keys, all fields with the right type, no unknown field, `v` is 1, `id` is a UUID, `iat` and `exp` inside 2020..2100, `0 < exp - iat <= 3600`, `sn` (if present) is a serial string | `BAD_ARGUMENT` |
 | 4 | `device` equals this device's HMDM number, and `sn` equals the hardware serial where the device can read it | `WRONG_DEVICE` |
 | 5 | `iat - 120 <= now <= exp + 120`, and `iat` is not more than 3840 s below the highest `iat` ever accepted | `EXPIRED` |
-| 6 | `id` not among the live ids that reached this step (an id is kept until `exp + 120` is behind the monotonic server clock); the id is stored now, on disk. A store full of live ids (1000) refuses the new id | `DUPLICATE`, `RATE_LIMITED` when full |
+| 6 | `id` not among the live ids that reached this step (an id is kept until `exp + 120 + 900` is behind the monotonic server clock; the 900 s cover a clock slew back and the lag of the stored maximum); the id is stored now, on disk (two copies). A store full of live ids (1000) refuses the new id; a state that cannot be written refuses it too | `DUPLICATE`, `RATE_LIMITED` when full, `FAILED` "state not writable" |
 | 7 | `cmd` is in the list and open to pushes | `UNKNOWN_COMMAND` |
 | 8 | `args` match the command | `BAD_ARGUMENT` |
 | 9 | Executor: Android version, privilege level, configuration, limits, action | the other codes |
 
 - **Clock:** `now` is HMDM server time when the launcher has it (the `Date` header of the latest HMDM answer,
   carried forward with the monotonic clock), otherwise the device clock. A device with a wrong clock can therefore
-  still be given `setTime`. The server clock never goes back: the highest server time seen is stored in
-  `server-clock.txt` (rewritten when it advanced by 300 s, so it may lag by that much), a `Date` below it is ignored
-  and logged once, and the first `Date` after a boot must not be below the stored value. A `Date` more than 400 days
-  past a plausible device clock is ignored too. The rate limits use the same clock.
+  still be given `setTime`. Every accepted `Date` replaces the anchor, so a drifting monotonic clock is corrected at
+  the next answer. The clock may be set back by at most 10 minutes below the highest time it has reached (this boot's
+  anchor or the stored maximum); a `Date` further back is ignored and logged once. A `Date` more than one day ahead of
+  the running anchor is ignored (the first `Date` of a boot is held against the device clock, 7 days, or, with no
+  plausible device clock, against the stored maximum, 400 days). The highest time is stored in `server-clock.txt`
+  (rewritten when it advanced by 300 s) in two places (the files directory and the device-protected storage); the
+  higher copy wins and a missing copy is logged and written again. Without a `Date` the clock is the device clock,
+  but not below the stored maximum carried forward with the monotonic clock. The rate limits use the same clock.
 - **Device binding:** the HMDM number can be changed by the server (`newNumber`), the hardware serial cannot. The
   launcher reads it with `Build.getSerial()` (API 26+; the device owner may read it on 29+, `READ_PHONE_STATE`
   covers 26-28). A signer takes `sn` from the HMDM device info of the device (`cmdsign.py --serial`). If the launcher

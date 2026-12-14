@@ -84,7 +84,7 @@ public class FileSeenIdStoreTest {
         FileSeenIdStore s = new FileSeenIdStore(file(), 2);
         s.add("id-1", NOW - 60, NOW + 540, NOW);
         s.add("id-2", NOW - 60, NOW + 540, NOW);
-        long edge = NOW + 540 + CommandVerifier.CLOCK_SKEW_SECONDS;
+        long edge = NOW + 540 + InMemorySeenIdStore.KEEP_AFTER_EXPIRY_SECONDS;
         assertEquals(SeenIdStore.Add.FULL, s.add("id-3", NOW, NOW + 600, edge));
         assertEquals(SeenIdStore.Add.ADDED, s.add("id-3", NOW, NOW + 600, edge + 1));
         assertEquals(1, s.size());
@@ -108,8 +108,7 @@ public class FileSeenIdStoreTest {
         FileSeenIdStore s = new FileSeenIdStore(file());
         assertEquals(2, s.size());
         assertEquals(SeenIdStore.Add.DUPLICATE, add(s, "good-1"));
-        long edge = NOW + CommandVerifier.MAX_LIFETIME_SECONDS + CommandVerifier.CLOCK_SKEW_SECONDS
-                + CommandVerifier.CLOCK_SKEW_SECONDS;
+        long edge = NOW + CommandVerifier.MAX_LIFETIME_SECONDS + 2 * InMemorySeenIdStore.KEEP_AFTER_EXPIRY_SECONDS;
         assertEquals(SeenIdStore.Add.DUPLICATE, s.add("good-2", NOW, NOW + 60, edge));
         assertEquals(SeenIdStore.Add.ADDED, s.add("good-2", NOW, NOW + 60, edge + 1));
     }
@@ -178,5 +177,53 @@ public class FileSeenIdStoreTest {
         pool.shutdown();
         assertEquals(1, wins);
         assertEquals(1, new FileSeenIdStore(file()).size());
+    }
+
+    private File second() {
+        return new File(new File(tmp.getRoot(), "second"), "seen.txt");
+    }
+
+    private FileSeenIdStore twoCopies(List<String> log, boolean enrolled) {
+        return new FileSeenIdStore(java.util.Arrays.asList(file(), second()), 10, log::add, enrolled);
+    }
+
+    @Test
+    public void theStateIsKeptInTwoCopiesAndDeletingOneDoesNotForgetAnId() {
+        List<String> log = new ArrayList<>();
+        FileSeenIdStore s = twoCopies(log, true);
+        assertEquals(1, log.size()); // enrolled device with no state at all
+        add(s, "id-1");
+        assertTrue(file().isFile() && second().isFile());
+        assertTrue(file().delete()); // the primary copy is removed from outside
+        log.clear();
+        FileSeenIdStore after = twoCopies(log, true);
+        assertEquals(SeenIdStore.Add.DUPLICATE, add(after, "id-1"));
+        assertEquals(NOW - 60, after.iatMark());
+        assertEquals("one line about the missing copy", 1, log.size());
+        assertTrue("written again", file().isFile());
+    }
+
+    @Test
+    public void theLaterExpiryAndTheHigherMarkWinBetweenTheCopies() throws Exception {
+        Files.createDirectories(second().getParentFile().toPath());
+        Files.write(file().toPath(), ("#iatMark\t" + (NOW + 10) + "\nid-1\t" + (NOW + 100) + "\n").getBytes("UTF-8"));
+        Files.write(second().toPath(), ("#iatMark\t" + (NOW + 50) + "\nid-1\t" + (NOW + 900) + "\nid-2\t" + (NOW + 5)
+                + "\n").getBytes("UTF-8"));
+        FileSeenIdStore s = twoCopies(new ArrayList<>(), true);
+        assertEquals(NOW + 50, s.iatMark());
+        assertEquals(2, s.size());
+    }
+
+    @Test
+    public void aWriteSucceedsWhenOneCopyIsWritableAndFailsWhenNoneIs() throws Exception {
+        File blocker = tmp.newFile("blocker");
+        List<String> log = new ArrayList<>();
+        FileSeenIdStore one = new FileSeenIdStore(java.util.Arrays.asList(new File(blocker, "a.txt"), second()), 10,
+                log::add, false);
+        assertEquals(SeenIdStore.Add.ADDED, add(one, "id-1"));
+        assertTrue(second().isFile());
+        FileSeenIdStore none = new FileSeenIdStore(java.util.Arrays.asList(new File(blocker, "a.txt"),
+                new File(blocker, "b.txt")), 10, null, false);
+        assertEquals(SeenIdStore.Add.UNSAVED, add(none, "id-1"));
     }
 }

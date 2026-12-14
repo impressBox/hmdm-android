@@ -32,11 +32,18 @@ public class InMemorySeenIdStore implements SeenIdStore {
     /** More than the rate limits of all commands let through in the longest lifetime of an envelope plus tolerance. */
     public static final int DEFAULT_CAPACITY = 1000;
 
+    /**
+     * An id is kept until its expiry plus the clock tolerance plus the margin of {@link ServerClock}: the clock may be
+     * set back by a slew (and a restart may lose a few minutes of the stored maximum), so an id forgotten at the
+     * edge could otherwise become valid again.
+     */
+    static final long KEEP_AFTER_EXPIRY_SECONDS = CommandVerifier.CLOCK_SKEW_SECONDS + ServerClock.REPLAY_MARGIN_SECONDS;
+
     /** Expiry of an id read from an old file that did not record one. */
     static final long UNKNOWN_EXPIRY = -1;
     /** Such an id is kept this long from the first add after the start: the longest lifetime plus the tolerance. */
     static final long UNKNOWN_EXPIRY_KEEP_SECONDS =
-            CommandVerifier.MAX_LIFETIME_SECONDS + CommandVerifier.CLOCK_SKEW_SECONDS;
+            CommandVerifier.MAX_LIFETIME_SECONDS + KEEP_AFTER_EXPIRY_SECONDS;
 
     protected final int capacity;
     protected final Map<String, Long> ids = new LinkedHashMap<>();
@@ -106,7 +113,7 @@ public class InMemorySeenIdStore implements SeenIdStore {
             Map.Entry<String, Long> e = it.next();
             if (e.getValue() == UNKNOWN_EXPIRY) {
                 e.setValue(now + UNKNOWN_EXPIRY_KEEP_SECONDS);
-            } else if (e.getValue() + CommandVerifier.CLOCK_SKEW_SECONDS < now) {
+            } else if (e.getValue() + KEEP_AFTER_EXPIRY_SECONDS < now) {
                 it.remove();
             }
         }

@@ -62,7 +62,9 @@ public final class CommandRuntime {
         sink = CommandEventSink.create(context);
         attachClock(context);
         // the serial binding is required on every build except a lab build (see docs/launcher-remote-commands.md, step 4)
-        verifier = new CommandVerifier(keys, CLOCK, new FileSeenIdStore(new File(dir, "seen-ids.txt")),
+        verifier = new CommandVerifier(keys, CLOCK,
+                new FileSeenIdStore(replayStateFiles(context, "seen-ids.txt"), InMemorySeenIdStore.DEFAULT_CAPACITY,
+                        line -> RemoteLogger.log(context, Const.LOG_WARN, line), isEnrolled(context)),
                 new AndroidDeviceSerial(), kind != BuildKind.LAB,
                 line -> RemoteLogger.log(context, Const.LOG_INFO, line));
         PendingStore pending = new PendingStore(new File(dir, "pending.json"));
@@ -111,8 +113,40 @@ public final class CommandRuntime {
      */
     public static void attachClock(Context context) {
         Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
-        CLOCK.attach(new File(app.getFilesDir(), "impressbox/command/server-clock.txt"),
-                line -> RemoteLogger.log(app, Const.LOG_WARN, line));
+        CLOCK.attach(replayStateFiles(app, "server-clock.txt"),
+                line -> RemoteLogger.log(app, Const.LOG_WARN, line), isEnrolled(app));
+    }
+
+    /**
+     * The two copies of a replay state file: the app's files directory (as before) and the device-protected storage,
+     * a second location in the app's own data that the HMDM remote-file list cannot reach (see RemoteFilePaths).
+     * Without device-protected storage the second copy goes to the no-backup directory.
+     */
+    static java.util.List<File> replayStateFiles(Context context, String name) {
+        java.util.List<File> files = new java.util.ArrayList<>();
+        files.add(new File(context.getFilesDir(), "impressbox/command/" + name));
+        File second = null;
+        try {
+            second = context.createDeviceProtectedStorageContext().getFilesDir();
+        } catch (RuntimeException e) {
+            // falls back below
+        }
+        if (second == null || second.equals(context.getFilesDir())) {
+            second = context.getNoBackupFilesDir();
+        }
+        if (second != null) {
+            files.add(new File(second, "impressbox/command/" + name));
+        }
+        return files;
+    }
+
+    private static boolean isEnrolled(Context context) {
+        try {
+            String id = com.hmdm.launcher.helper.SettingsHelper.getInstance(context).getDeviceId();
+            return id != null && !id.isEmpty();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     public static synchronized CommandRuntime get(Context context) {

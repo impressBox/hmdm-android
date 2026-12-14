@@ -518,9 +518,10 @@ public class ConfigUpdater {
 
                     if (remoteFile.isRemove()) {
                         RemoteLogger.log(context, Const.LOG_DEBUG, "Removing file: " + remoteFile.getPath());
-                        File file = InstallUtils.getFileByPath(remoteFile.getPath());
+                        // impressBox: same path rule as when the list was built (never the launcher's own data)
+                        File file = com.hmdm.launcher.impressbox.guard.RemoteFilePaths.resolve(context, remoteFile.getPath());
                         try {
-                            if (file.exists()) {
+                            if (file != null && file.exists()) {
                                 file.delete();
                             }
                             RemoteFileTable.deleteByPath(DatabaseHelper.instance(context).getWritableDatabase(), remoteFile.getPath());
@@ -580,8 +581,11 @@ public class ConfigUpdater {
 
                         if (file != null) {
                             remoteFileStatus.downloaded = true;
-                            File finalFile = InstallUtils.getFileByPath(remoteFile.getPath());
+                            File finalFile = com.hmdm.launcher.impressbox.guard.RemoteFilePaths.resolve(context, remoteFile.getPath());
                             try {
+                                if (finalFile == null) {
+                                    throw new IllegalStateException("remote file path refused");
+                                }
                                 if (finalFile.exists()) {
                                     finalFile.delete();
                                 }

@@ -222,6 +222,16 @@ public class CommandBindingTest {
     }
 
     @Test
+    public void aStateThatCannotBeWrittenIsFailedNotDuplicate() throws Exception {
+        File blocker = tmp.newFile("blocker");
+        CommandVerifier v = verifier(null, false, new FileSeenIdStore(new File(blocker, "seen.txt")), () -> now);
+        VerifyResult r = v.verify(env(id(1), DEV_A, null, now - 10, now + 500), DEV_A);
+        assertEquals(CommandCode.FAILED, r.code);
+        assertEquals(6, r.step);
+        assertEquals("state not writable", r.message);
+    }
+
+    @Test
     public void aStoreFullOfLiveIdsRefusesNewCommandsInsteadOfForgetting() throws Exception {
         InMemorySeenIdStore store = new InMemorySeenIdStore(3);
         CommandVerifier v = verifier(null, false, store, () -> now);
@@ -233,7 +243,7 @@ public class CommandBindingTest {
         assertEquals(6, full.step);
         assertEquals(CommandCode.DUPLICATE, v.verify(env(id(1), DEV_A, null, now - 10, now + 500), DEV_A).code);
         // once the ids have expired by the clock there is room again
-        now = T0 + 500 + CommandVerifier.CLOCK_SKEW_SECONDS + 1;
+        now = T0 + 500 + InMemorySeenIdStore.KEEP_AFTER_EXPIRY_SECONDS + 1;
         assertTrue(v.verify(env(id(4), DEV_A, null, now - 10, now + 500), DEV_A).accepted());
     }
 

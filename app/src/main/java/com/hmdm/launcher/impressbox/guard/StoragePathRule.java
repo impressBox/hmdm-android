@@ -36,6 +36,41 @@ public final class StoragePathRule {
         return isStrictlyInside(root, target) ? target : null;
     }
 
+    /**
+     * The target of a remote-file entry of the HMDM configuration, or null when it is refused. A path that starts with
+     * {@code //} names an absolute path, any other path is relative to the external storage root. The resolved target
+     * (".." parts and links included) must lie strictly under {@code externalRoot} and must not be, or lie under,
+     * any of {@code forbiddenDirs} (the app's own data directories, which hold the command state).
+     */
+    public static File resolveRemoteFile(File externalRoot, String path, File... forbiddenDirs) {
+        if (externalRoot == null || path == null || path.isEmpty() || path.indexOf('\0') >= 0) {
+            return null;
+        }
+        File target = path.startsWith("//") ? new File(path.substring(1)) : new File(externalRoot, path);
+        if (!isStrictlyInside(externalRoot, target)) {
+            return null;
+        }
+        try {
+            File canonical = target.getCanonicalFile();
+            if (forbiddenDirs != null) {
+                for (File forbidden : forbiddenDirs) {
+                    if (forbidden != null && isInsideOrSame(forbidden, canonical)) {
+                        return null;
+                    }
+                }
+            }
+            return canonical;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private static boolean isInsideOrSame(File dir, File target) throws IOException {
+        String d = dir.getCanonicalPath();
+        String t = target.getCanonicalPath();
+        return t.equals(d) || t.startsWith(d.endsWith(File.separator) ? d : d + File.separator);
+    }
+
     public static boolean isStrictlyInside(File root, File target) {
         try {
             String rootPath = root.getCanonicalPath();

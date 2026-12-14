@@ -42,6 +42,24 @@ public interface DeviceSerial {
         return s;
     }
 
+    /**
+     * The first usable serial of the candidates, tried in order; a candidate that throws counts as "no serial". The
+     * same chain serves what the launcher reports to HMDM and what the verifier binds commands to.
+     */
+    static String firstUsable(java.util.List<java.util.function.Supplier<String>> candidates) {
+        for (java.util.function.Supplier<String> c : candidates) {
+            try {
+                String s = clean(c.get());
+                if (s != null) {
+                    return s;
+                }
+            } catch (RuntimeException e) { // includes SecurityException
+                // next candidate
+            }
+        }
+        return null;
+    }
+
     /** Both sides compared the way the signer writes them: case does not matter. */
     static boolean same(String a, String b) {
         return a != null && b != null && a.equalsIgnoreCase(b);
