@@ -30,6 +30,7 @@ import java.util.Base64;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -51,6 +52,8 @@ public final class CommandVerifier {
             "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     private static final Set<String> FIELDS = new HashSet<>(Arrays.asList(
             "v", "id", "device", "cmd", "args", "iat", "exp", "actor"));
+    /** {@code sn}: the hardware serial of the device the command is for (optional in the format, see step 4). */
+    private static final String SERIAL_FIELD = "sn";
 
     private static final JsonFactory STRICT = JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
@@ -60,11 +63,31 @@ public final class CommandVerifier {
     private final CommandKeyRing keys;
     private final ServerTimeSource time;
     private final SeenIdStore seenIds;
+    private final DeviceSerial serial;
+    private final boolean requireSerial;
+    private final Consumer<String> log;
+    private boolean loggedNoSerial;
+    private boolean loggedLabNoSn;
 
+    /** A verifier that cannot read the device serial: the HMDM number is the only identity checked. */
     public CommandVerifier(CommandKeyRing keys, ServerTimeSource time, SeenIdStore seenIds) {
+        this(keys, time, seenIds, () -> null, false, s -> { });
+    }
+
+    /**
+     * @param serial        this device's hardware serial (null from it = unknown)
+     * @param requireSerial true for release builds: an envelope without {@code sn} is refused on a device that knows
+     *                      its serial, so a server cannot strip the binding. Lab builds accept it and log it.
+     * @param log           one line per notable decision (never an envelope)
+     */
+    public CommandVerifier(CommandKeyRing keys, ServerTimeSource time, SeenIdStore seenIds, DeviceSerial serial,
+                           boolean requireSerial, Consumer<String> log) {
         this.keys = keys;
         this.time = time;
         this.seenIds = seenIds;
+        this.serial = serial;
+        this.requireSerial = requireSerial;
+        this.log = log;
     }
 
     /**
@@ -120,7 +143,8 @@ public final class CommandVerifier {
             return arg(3, "payload is not a JSON object");
         }
         for (Iterator<String> it = p.fieldNames(); it.hasNext(); ) {
-            if (!FIELDS.contains(it.next())) {
+            String name = it.next();
+            if (!FIELDS.contains(name) && !SERIAL_FIELD.equals(name)) {
                 return arg(3, "unknown payload field");
             }
         }
@@ -152,6 +176,13 @@ public final class CommandVerifier {
         if (!p.get("args").isObject()) {
             return arg(3, "args is not an object");
         }
+        String sn = null;
+        if (p.has(SERIAL_FIELD)) {
+            sn = text(p, SERIAL_FIELD);
+            if (sn == null || !DeviceSerial.ENVELOPE_SN.matcher(sn).matches()) {
+                return arg(3, "bad sn");
+            }
+        }
         JsonNode iatNode = p.get("iat");
         JsonNode expNode = p.get("exp");
         if (!isLong(iatNode) || !isLong(expNode)) {
@@ -159,13 +190,22 @@ public final class CommandVerifier {
         }
         long iat = iatNode.asLong();
         long exp = expNode.asLong();
+        // range first: no subtraction on values that can overflow
+        if (iat < ServerClock.MIN_SECONDS || iat >= ServerClock.MAX_SECONDS
+                || exp < ServerClock.MIN_SECONDS || exp >= ServerClock.MAX_SECONDS) {
+            return arg(3, "iat or exp out of range");
+        }
         if (exp <= iat || exp - iat > MAX_LIFETIME_SECONDS) {
             return arg(3, "lifetime out of range");
         }
 
-        // Step 4: this device
+        // Step 4: this device: the HMDM number, and the hardware serial where the device can read it
         if (deviceNumber == null || !deviceNumber.equals(device)) {
             return VerifyResult.refuse(CommandCode.WRONG_DEVICE, 4, "signed for another device").about(id, cmd, actor);
+        }
+        String serialRefusal = serialRefusal(sn);
+        if (serialRefusal != null) {
+            return VerifyResult.refuse(CommandCode.WRONG_DEVICE, 4, serialRefusal).about(id, cmd, actor);
         }
 
         // Step 5: expiry against server time
@@ -173,10 +213,24 @@ public final class CommandVerifier {
         if (now < iat - CLOCK_SKEW_SECONDS || now > exp + CLOCK_SKEW_SECONDS) {
             return VerifyResult.refuse(CommandCode.EXPIRED, 5, "outside iat..exp").about(id, cmd, actor);
         }
+        // an envelope signed long before the newest accepted one is expired whatever the clock says
+        if (iat < seenIds.iatMark() - MAX_LIFETIME_SECONDS - 2 * CLOCK_SKEW_SECONDS) {
+            return VerifyResult.refuse(CommandCode.EXPIRED, 5, "older than the newest accepted command")
+                    .about(id, cmd, actor);
+        }
 
         // Step 6: duplicate id; stored now, whatever happens next
-        if (!seenIds.addIfAbsent(id)) {
-            return VerifyResult.refuse(CommandCode.DUPLICATE, 6, "id already seen").about(id, cmd, actor);
+        switch (seenIds.add(id, iat, exp, now)) {
+            case ADDED:
+                break;
+            case FULL:
+                // every slot holds an id that is still valid: refuse rather than forget one
+                return VerifyResult.refuse(CommandCode.RATE_LIMITED, 6, "too many live command ids")
+                        .about(id, cmd, actor);
+            case UNSAVED:
+                return VerifyResult.refuse(CommandCode.DUPLICATE, 6, "id could not be stored").about(id, cmd, actor);
+            default:
+                return VerifyResult.refuse(CommandCode.DUPLICATE, 6, "id already seen").about(id, cmd, actor);
         }
 
         // Step 7: known command, open to pushes
@@ -190,6 +244,39 @@ public final class CommandVerifier {
             return arg(8, why).about(id, cmd, actor);
         }
         return VerifyResult.ok(new VerifiedCommand(kid, id, device, cmd, p.get("args"), iat, exp, actor));
+    }
+
+    /** Null when the serial binding holds, else the reason. */
+    private String serialRefusal(String sn) {
+        String own;
+        try {
+            own = DeviceSerial.clean(serial.serial());
+        } catch (RuntimeException e) {
+            own = null;
+        }
+        if (own == null) {
+            if (!loggedNoSerial) {
+                loggedNoSerial = true;
+                log.accept("IBCMD device serial unknown: commands are checked by device number only");
+            }
+            return null;
+        }
+        if (sn == null) {
+            if (requireSerial) {
+                log.accept("IBCMD command without serial refused");
+                return "envelope carries no serial";
+            }
+            if (!loggedLabNoSn) {
+                loggedLabNoSn = true;
+                log.accept("IBCMD lab build: command without serial accepted");
+            }
+            return null;
+        }
+        if (!DeviceSerial.same(own, sn)) {
+            log.accept("IBCMD command signed for another serial refused");
+            return "signed for another serial";
+        }
+        return null;
     }
 
     private static boolean signatureValid(PublicKey key, byte[] input, byte[] sig) {

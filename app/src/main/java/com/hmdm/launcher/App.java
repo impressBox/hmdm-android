@@ -52,6 +52,9 @@ public class App extends Application {
             return;
         }
 
+        // impressBox: the server clock of the signed commands never goes back (state file, before the first HMDM answer)
+        CommandRuntime.attachClock(this);
+
         Picasso.Builder builder = new Picasso.Builder(this);
         builder.downloader(new OkHttp3Downloader(this,Integer.MAX_VALUE));
         Picasso built = builder.build();

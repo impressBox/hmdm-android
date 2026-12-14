@@ -86,4 +86,9 @@ final class TestSupport {
         return "{\"actor\":\"test:unit\",\"args\":" + argsJson + ",\"cmd\":\"" + cmd + "\",\"device\":\"" + device
                 + "\",\"exp\":" + exp + ",\"iat\":" + iat + ",\"id\":\"" + id + "\",\"v\":1}";
     }
+
+    /** The payload with an {@code sn} field (the serial the command is bound to). */
+    static String withSn(String payloadJson, String sn) {
+        return payloadJson.replace(",\"v\":1}", ",\"sn\":\"" + sn + "\",\"v\":1}");
+    }
 }
