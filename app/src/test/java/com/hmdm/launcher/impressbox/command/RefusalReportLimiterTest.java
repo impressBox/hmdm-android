@@ -16,6 +16,7 @@
 
 package com.hmdm.launcher.impressbox.command;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -32,5 +33,20 @@ public class RefusalReportLimiterTest {
         assertFalse(l.allow(1100));
         assertFalse(l.allow(4599));
         assertTrue("the first report left the window", l.allow(4601));
+    }
+
+    @Test
+    public void heldBackReportsAreCountedUntilTaken() {
+        RefusalReportLimiter l = new RefusalReportLimiter();
+        for (int i = 0; i < 10; i++) {
+            assertTrue(l.allow(1000 + i));
+        }
+        assertFalse(l.allow(1100));
+        assertFalse(l.allow(1101));
+        assertFalse(l.allow(1102));
+        assertEquals(3, l.takeSuppressed());
+        assertEquals("reset by taking", 0, l.takeSuppressed());
+        assertTrue(l.allow(4700));
+        assertEquals(0, l.takeSuppressed());
     }
 }

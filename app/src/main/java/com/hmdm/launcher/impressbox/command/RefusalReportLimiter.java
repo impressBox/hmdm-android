@@ -27,6 +27,7 @@ public final class RefusalReportLimiter {
     private final int max;
     private final long windowSeconds;
     private final ArrayDeque<Long> times = new ArrayDeque<>();
+    private int suppressed;
 
     public RefusalReportLimiter() {
         this(DEFAULT_MAX, DEFAULT_WINDOW_SECONDS);
@@ -43,9 +44,17 @@ public final class RefusalReportLimiter {
             times.pollFirst();
         }
         if (times.size() >= max) {
+            suppressed++;
             return false;
         }
         times.addLast(nowSeconds);
         return true;
+    }
+
+    /** Reports held back since the last call; the next report that goes out says how many (and this resets it). */
+    public synchronized int takeSuppressed() {
+        int n = suppressed;
+        suppressed = 0;
+        return n;
     }
 }

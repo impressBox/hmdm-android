@@ -14,9 +14,12 @@ the second caller of the same command executor. The Headwind server is not chang
   counters in `limits.txt` (table `CommandPolicy`, checked against this JSON by `CommandPolicyTest`), results waiting
   for a reboot in `pending.json` (sent at the next launcher start). Server time comes from the `Date` header of every
   HMDM answer (`ServerDateInterceptor` -> `ServerClock`).
-- Events for now: one line per stage through RemoteLogger, `IBCMD <received|started|result> {json}`; a refusal in
-  step 1 or 2 is `IBCMD received {kid, length, sha256, step, code}`, at most 10 per hour. They move to the events queue
-  (`docs/launcher-events.json`) when that is merged; only the `EventSink` changes.
+- Events: `launcher.cmd.rejected|received|started|result` documents of `docs/launcher-events.json`, built by
+  `CommandEvents` and queued through `ElkLog.event` (`DocumentSink` is the `EventSink` of `CommandRuntime`). Secret
+  arguments (`CommandSecrets`, checked against this file by a test) are `***` in every document and line. At most 10
+  `rejected` per hour; the next one carries `suppressed`. Read-only commands that worked stay in logcat.
+  The HMDM devicelog keeps one line per result, `IBCMD result {json}` (also `IBCMD received {json}` for a refusal and
+  for a rejected envelope); `ElkLog.onLog` skips those lines so the log server does not get them twice.
 - Keys: `BuildConfig.COMMAND_PUBLIC_KEYS` (`kid=base64 SPKI`, comma separated) and `COMMAND_BUILD_KIND` (`release` or
   `lab`, Gradle properties `commandPublicKeys`, `commandBuildKind`). A release build loads only `prod-` keys, a lab build
   only `lab-` keys; `test-` keys are loaded by no build, only by the unit tests.

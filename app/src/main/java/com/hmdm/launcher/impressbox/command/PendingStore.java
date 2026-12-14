@@ -51,6 +51,8 @@ public final class PendingStore {
         /** Launcher-owned boot marker taken before the reboot (-1 / 0 when none): uptime and wall clock in ms. */
         public final long markerElapsedMs;
         public final long markerWallMs;
+        /** Who asked, as in the events: push | localApi. */
+        public final String via;
 
         public Record(String id, String cmd, String actor, String awaiting, long anchor, long startedSeconds,
                       long deadlineSeconds) {
@@ -59,6 +61,13 @@ public final class PendingStore {
 
         public Record(String id, String cmd, String actor, String awaiting, long anchor, long startedSeconds,
                       long deadlineSeconds, long markerElapsedMs, long markerWallMs) {
+            this(id, cmd, actor, awaiting, anchor, startedSeconds, deadlineSeconds, markerElapsedMs, markerWallMs,
+                    CallerType.PUSH.label);
+        }
+
+        public Record(String id, String cmd, String actor, String awaiting, long anchor, long startedSeconds,
+                      long deadlineSeconds, long markerElapsedMs, long markerWallMs, String via) {
+            this.via = via == null || via.isEmpty() ? CallerType.PUSH.label : via;
             this.markerElapsedMs = markerElapsedMs;
             this.markerWallMs = markerWallMs;
             this.id = id;
@@ -234,6 +243,7 @@ public final class PendingStore {
             n.put("deadline", r.deadlineSeconds);
             n.put("markerElapsed", r.markerElapsedMs);
             n.put("markerWall", r.markerWallMs);
+            n.put("via", r.via);
         }
         return StateFiles.writeAtomic(file, root.toString());
     }
@@ -245,6 +255,7 @@ public final class PendingStore {
         }
         return new Record(n.get("id").asText(), n.get("cmd").asText(), n.path("actor").asText(""),
                 n.get("awaiting").asText(), n.path("anchor").asLong(-1), n.path("started").asLong(0),
-                n.get("deadline").asLong(), n.path("markerElapsed").asLong(-1), n.path("markerWall").asLong(0));
+                n.get("deadline").asLong(), n.path("markerElapsed").asLong(-1), n.path("markerWall").asLong(0),
+                n.path("via").asText(CallerType.PUSH.label));
     }
 }

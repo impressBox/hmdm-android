@@ -149,7 +149,7 @@ public final class PlayerCommands {
                 pending.remove(r.id);
                 CommandResult failed = CommandResult.of(e instanceof SecurityException ? CommandCode.REFUSED
                         : CommandCode.FAILED, "the reboot call failed: " + e.getMessage());
-                sink.emit(EventSink.WARN, CommandEvents.result(r.id, r.cmd, r.actor, null, failed));
+                sink.emit(CommandEvents.result(r, failed, 0));
             }
         }, "impressbox-reboot").start();
         // the marker is written by the executor before the reboot call (2 s delay), so it also works without BOOT_COUNT
