@@ -131,7 +131,7 @@ Rules that tie them together:
   There is one session per device; it always gets a `closed` event, at the latest at the next boot.
 - **First aid.** In `observe` mode there is only a `decision` with `wouldRestart`. In `act` mode a `decision` with
   `restart` is followed by one `result` with the same `decisionId`.
-- **VPN.** `handshake` is sent on a change of state only. The handshake age is in every `launcher.status`.
+- **VPN.** `handshake` is sent on a change of state only. The handshake age is in every `launcher.status`. `up`, `down` and `handshake` share a limit of 6 events per 10 minutes: the rest are dropped and the next one carries `suppressed` (the count); `launcher.status` always has the true state. Enrolment success is sent when the address is new or after a failure; the same failure again at most once an hour.
 - **Times.** `ts` is in milliseconds. Every other moment in a payload (`iat`, `exp`, `expiresAt`, `openedAt`) is in
   UTC seconds, as in the remote commands contract.
 

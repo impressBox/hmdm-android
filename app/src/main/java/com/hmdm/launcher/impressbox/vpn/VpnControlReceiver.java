@@ -28,9 +28,25 @@ public class VpnControlReceiver extends BroadcastReceiver {
 
     public static final String ACTION_APPLY = "com.hmdm.launcher.impressbox.vpn.APPLY";
 
+    /** Rewrite status.json only (impressBox P2.1: the keeper wants a fresh handshake age every minute). */
+    public static final String ACTION_STATUS = "com.hmdm.launcher.impressbox.vpn.STATUS";
+
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (intent == null || !ACTION_APPLY.equals(intent.getAction())) {
+        if (intent == null) {
+            return;
+        }
+        if (ACTION_STATUS.equals(intent.getAction())) {
+            final PendingResult statusResult = goAsync();
+            VpnTunnel.refreshStatus(context, new Runnable() {
+                @Override
+                public void run() {
+                    statusResult.finish();
+                }
+            });
+            return;
+        }
+        if (!ACTION_APPLY.equals(intent.getAction())) {
             return;
         }
         final PendingResult result = goAsync();
@@ -40,6 +56,12 @@ public class VpnControlReceiver extends BroadcastReceiver {
                 result.finish();
             }
         });
+    }
+
+    public static void sendStatusRequest(Context context) {
+        Intent intent = new Intent(ACTION_STATUS);
+        intent.setClass(context, VpnControlReceiver.class);
+        context.sendBroadcast(intent);
     }
 
     public static void send(Context context) {

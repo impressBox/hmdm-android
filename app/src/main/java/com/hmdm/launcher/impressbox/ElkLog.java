@@ -85,11 +85,12 @@ public final class ElkLog {
     }
 
     /**
-     * Queues one structured event (docs/launcher-events.json). Same switches as {@link #onLog}: nothing without a
-     * log address, nothing while elk_enabled is off. Never throws; returns at once.
+     * Queues one structured event (docs/launcher-events.json) from any thread of the main process. Same switches
+     * as {@link #onLog}. Never throws.
      */
-    public static void event(Context context, EventSpec spec) {
-        if (!isConfigured() || context == null || spec == null) {
+    public static void event(Context context, String type, String severity, String message,
+                             java.util.Map<String, ?> payload) {
+        if (!isConfigured() || context == null || type == null) {
             return;
         }
         try {
@@ -99,10 +100,17 @@ public final class ElkLog {
             }
             ElkUploader u = uploader(context);
             if (u != null) {
-                u.event(spec);
+                u.event(type, severity, message, payload);
             }
         } catch (RuntimeException ignored) {
             // events must never break the caller
+        }
+    }
+
+    /** Same as above for a finished {@link EventSpec} of the P1.3 builders. */
+    public static void event(Context context, EventSpec spec) {
+        if (spec != null) {
+            event(context, spec.type, spec.severity, spec.message, spec.payload);
         }
     }
 

@@ -174,10 +174,11 @@ public final class ElkUploader {
     }
 
     /**
-     * Queues one structured event (P1.3: boot, configuration, application, push). Same rules as {@link #log}: returns
-     * at once, the time is taken now, the file write happens on the worker thread.
+     * Queues one structured event (docs/launcher-events.json). Same rules as {@link #log}: returns at once, the
+     * time is taken now, the file write is on the worker thread.
      */
-    public void event(final EventSpec spec) {
+    public void event(final String type, final String severity, final String message,
+                      final java.util.Map<String, ?> payload) {
         final long ts = clock.nowMs();
         try {
             executor.execute(new Runnable() {
@@ -186,8 +187,7 @@ public final class ElkUploader {
                     if (!conditions.enabled()) {
                         return;
                     }
-                    queue.append(documents.current().event(spec.type, spec.severity, spec.message, spec.payload, ts,
-                            false));
+                    queue.append(documents.current().event(type, severity, message, payload, ts, false));
                     afterAppend();
                 }
             });
