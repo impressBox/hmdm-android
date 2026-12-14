@@ -200,8 +200,9 @@ public final class Redactor {
 
     /**
      * 0: no secret word in text[from, to). 1: password, passphrase, passwd, secret, token, credential, signature,
-     * sessionid, private/preshared key, the word pin, psk, key or sig. 2: as 1 and header-style: authorization,
-     * cookie, api key, the word auth (the value of "Name: value" runs to the end of the line).
+     * sessionid, private/preshared key, the word pin, psk, key or sig. 2: as 1 and header-style: cookie, api key,
+     * the word auth (the value of "Name: value" runs to the end of the line). 3: authorization (as 2, and the
+     * credential after the scheme word of "authorization=Scheme credential").
      */
     private static int secretKind(String text, int from, int to) {
         int kind = 0;
@@ -211,44 +212,46 @@ public final class Redactor {
                     if (matchesAscii(text, k, "passw") && k + 5 <= to) {
                         if (matchesAscii(text, k, "password") && k + 8 <= to
                                 || matchesAscii(text, k, "passwd") && k + 6 <= to) {
-                            kind = 1;
+                            kind = Math.max(kind, 1);
                         }
                     }
                     if (matchesAscii(text, k, "passphrase") && k + 10 <= to
                             || isShortWord(text, k, to, "pin") || isShortWord(text, k, to, "psk")
                             || matchesSeq(text, k, to, "private", "key") || matchesSeq(text, k, to, "preshared", "key")
                             || matchesSeq(text, k, to, "pre", "shared", "key")) {
-                        kind = 1;
+                        kind = Math.max(kind, 1);
                     }
                     break;
                 case 's':
                     if (matchesAscii(text, k, "secret") && k + 6 <= to || matchesAscii(text, k, "signature") && k + 9 <= to
                             || matchesSeq(text, k, to, "session", "id") || isShortWord(text, k, to, "sig", true)) {
-                        kind = 1;
+                        kind = Math.max(kind, 1);
                     }
                     break;
                 case 't':
                     if (matchesAscii(text, k, "token") && k + 5 <= to) {
-                        kind = 1;
+                        kind = Math.max(kind, 1);
                     }
                     break;
                 case 'k':
                     if (isShortWord(text, k, to, "key", true)) {
-                        kind = 1;
+                        kind = Math.max(kind, 1);
                     }
                     break;
                 case 'c':
                     if (matchesAscii(text, k, "cookie") && k + 6 <= to) {
-                        return 2;
+                        kind = Math.max(kind, 2);
                     }
                     if (matchesAscii(text, k, "credential") && k + 10 <= to) {
-                        kind = 1;
+                        kind = Math.max(kind, 1);
                     }
                     break;
                 case 'a':
-                    if (matchesAscii(text, k, "authorization") && k + 13 <= to || matchesSeq(text, k, to, "api", "key")
-                            || isShortWord(text, k, to, "auth", true)) {
-                        return 2;
+                    if (matchesAscii(text, k, "authorization") && k + 13 <= to) {
+                        return 3;
+                    }
+                    if (matchesSeq(text, k, to, "api", "key") || isShortWord(text, k, to, "auth", true)) {
+                        kind = Math.max(kind, 2);
                     }
                     break;
                 default:
@@ -360,7 +363,7 @@ public final class Redactor {
                     end = q + 1;
                     count(steps, end - p);
                 }
-            } else if (kind == 2 && sep == ':') {
+            } else if (kind >= 2 && sep == ':') {
                 // header style (Authorization: Scheme credential, Cookie: a=b; c=d): the rest of the line
                 int e = lineEnd(text, p);
                 count(steps, e - p);
@@ -403,7 +406,7 @@ public final class Redactor {
                         end = e;
                     }
                 }
-                if (kind == 2 && end > 0 && end < n && (text.charAt(end) == ' ' || text.charAt(end) == '\t')) {
+                if (kind == 3 && end > 0 && end < n && (text.charAt(end) == ' ' || text.charAt(end) == '\t')) {
                     // Authorization=Scheme credential: the credential after the scheme word
                     int v = end;
                     while (v < n && (text.charAt(v) == ' ' || text.charAt(v) == '\t')) {
@@ -414,7 +417,8 @@ public final class Redactor {
                         e++;
                     }
                     count(steps, e - end);
-                    if (e > v) {
+                    // a Bearer or Basic word stays for the scheme rule below, which masks the credential after it
+                    if (e > v && !matchesAscii(text, v, "bearer") && !matchesAscii(text, v, "basic")) {
                         end = e;
                     }
                 }
