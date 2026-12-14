@@ -495,4 +495,43 @@ public class CommandExecutorTest {
         assertEquals(Boolean.TRUE, result.payload.get("confirmedByEffect"));
         assertEquals(120_000L, result.payload.get("durationMs"));
     }
+    // ---- impressBox P6.1: first aid is a third caller, for the two player commands only
+
+    @Test
+    public void firstAidMayRunStartAndRestartPlayerWithItsActorAndTheSharedLimit() {
+        ok("startPlayer");
+        ok("restartPlayer");
+        assertEquals(CommandCode.OK, executor.execute(req("startPlayer", CallerType.FIRST_AID), handlers).code);
+        assertEquals(CommandCode.OK, executor.execute(req("restartPlayer", CallerType.FIRST_AID), handlers).code);
+        // a push command uses the same limit: 12 startPlayer an hour in all
+        for (int i = 0; i < 11; i++) {
+            assertEquals(CommandCode.OK, executor.execute(push("startPlayer"), handlers).code);
+        }
+        assertEquals(CommandCode.RATE_LIMITED, executor.execute(req("startPlayer", CallerType.FIRST_AID), handlers).code);
+    }
+
+    @Test
+    public void firstAidCannotRunAnythingElse() {
+        for (String cmd : new String[] {"reboot", "exec", "adbSession", "setSetting", "collectDiag", "getStatus", "wifiAdd"}) {
+            ok(cmd);
+            CommandResult r = executor.execute(req(cmd, CallerType.FIRST_AID), handlers);
+            assertEquals(cmd, CommandCode.UNKNOWN_COMMAND, r.code);
+        }
+    }
+
+    @Test
+    public void firstAidIsHeldByTheDeviceOwnerCheckLikeAPush() {
+        ok("startPlayer");
+        owner = false;
+        build();
+        assertEquals(CommandCode.NOT_DEVICE_OWNER, executor.execute(req("startPlayer", CallerType.FIRST_AID), handlers).code);
+    }
+
+    @Test
+    public void thePolicyListsOnlyThePlayerCommandsForFirstAid() {
+        assertTrue(CommandPolicy.firstAidAllowed("startPlayer"));
+        assertTrue(CommandPolicy.firstAidAllowed("restartPlayer"));
+        assertFalse(CommandPolicy.firstAidAllowed("reboot"));
+        assertFalse(CommandPolicy.firstAidAllowed(null));
+    }
 }

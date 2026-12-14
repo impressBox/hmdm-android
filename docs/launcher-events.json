@@ -779,17 +779,18 @@
       }
     },
     "launcher.firstaid.decision": {
-      "when": "A first-aid reflex fired: in observe mode what it would do, in act mode what it does, and each time a cap or the cool-down stops it. Sent before the action.",
+      "when": "A first-aid reflex fired: in observe mode what it would do, in act mode what it does, and each time a cap or the cool-down stops it (a stopped decision is repeated at most every 30 minutes). Sent before the action. Nothing is sent while first_aid_mode is off (the default).",
       "severity": "warn",
       "payload": {
-        "reflex": "String: playerGone | healthSilent",
+        "reflex": "String: playerGone | notInFront | healthSilent",
         "mode": "String: observe | act",
-        "decision": "String: wouldRestart | restart | skippedCap | skippedCooldown",
+        "decision": "String: wouldStart | wouldRestart | start | restart | skippedCap | skippedCooldown",
+        "action": "String: startPlayer (playerGone, notInFront) | restartPlayer (healthSilent): the command that is, would be or was stopped from running",
         "actor": "String: always launcher-first-aid",
-        "decisionId": "String: made by the launcher; the same id is in the firstaid.result that follows",
+        "decisionId": "String: made by the launcher; in act mode it is also the cmdId of the command (actor launcher-first-aid) and args.decisionId of its launcher.cmd.* events, and the same id is in the firstaid.result that follows",
         "pkg": "String: the player's package",
-        "evidence": "Object: goneSec long (playerGone); silentSec long (healthSilent); foregroundPackage String; playerRunning boolean",
-        "restartsLastHour": "int: restarts done in the last 60 minutes, before this one",
+        "evidence": "Object: goneSec long (playerGone); behindSec long (notInFront); silentSec long (healthSilent); foregroundPackage String, when known; playerRunning boolean: the health port answers",
+        "restartsLastHour": "int: actions (start or restart) in the last 60 minutes, before this one; in observe mode the would-actions count, as they would in act mode",
         "capPerHour": "int",
         "sinceLastRestartSec": "long: absent when there was none since boot"
       },
@@ -802,23 +803,23 @@
         "launcherVersion": "6.39.2",
         "seq": 122,
         "severity": "warn",
-        "message": "First aid (observe): player gone for 95 s, would restart",
+        "message": "First aid (observe): player gone for 95 s, would start",
         "action": {
           "type": "launcher.firstaid.decision",
-          "payload": "{\"v\":1,\"reflex\":\"playerGone\",\"mode\":\"observe\",\"decision\":\"wouldRestart\",\"actor\":\"launcher-first-aid\",\"decisionId\":\"fa-0007\",\"pkg\":\"com.impressplayer\",\"evidence\":{\"goneSec\":95,\"foregroundPackage\":\"com.hmdm.launcher\",\"playerRunning\":false},\"restartsLastHour\":0,\"capPerHour\":3}"
+          "payload": "{\"v\":1,\"reflex\":\"playerGone\",\"mode\":\"observe\",\"decision\":\"wouldStart\",\"action\":\"startPlayer\",\"actor\":\"launcher-first-aid\",\"decisionId\":\"fa-0007\",\"pkg\":\"com.impressplayer\",\"evidence\":{\"goneSec\":95,\"foregroundPackage\":\"com.hmdm.launcher\",\"playerRunning\":false},\"restartsLastHour\":0,\"capPerHour\":3}"
         },
         "timestamp": "12-14 10:00:30.000",
         "ts": 1797235230000
       }
     },
     "launcher.firstaid.result": {
-      "when": "After a decision restart: whether the player was healthy again within the check time. Not sent in observe mode.",
+      "when": "After a decision start or restart (act mode): whether the player was healthy again within the check time. Not sent in observe mode.",
       "severity": "info when recovered, error when not",
       "payload": {
         "decisionId": "String: the decision this answers",
-        "reflex": "String: playerGone | healthSilent",
+        "reflex": "String: playerGone | notInFront | healthSilent",
         "actor": "String: always launcher-first-aid",
-        "method": "String: startActivity | forceStopAndStart",
+        "method": "String: startActivity | forceStopAndStart | hide | killBackground; absent when the command did not run",
         "recovered": "boolean",
         "afterSec": "long: seconds from the action to the check that decided",
         "detail": "String: present when not recovered, at most 300 characters"

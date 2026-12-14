@@ -109,7 +109,7 @@ without the MDM server's log rules. DEBUG goes out only while `elk_debug` is on.
 | `launcher.cmd.received` | A verified command arrived | `cmdId`, `cmd`, `actor`, `via`, `args` (redacted); `code`, `codeName` when refused here |
 | `launcher.cmd.started` | The executor took it | `cmdId`, `cmd`, `actor`, `via` |
 | `launcher.cmd.result` | Exactly one per started command | `cmdId`, `cmd`, `actor`, `via`, `code`, `codeName`, `message`, `data`, `durationMs` |
-| `launcher.firstaid.decision` | A first-aid reflex fired or was capped | `reflex`, `mode`, `decision`, `actor` = `launcher-first-aid`, `evidence`, `restartsLastHour` |
+| `launcher.firstaid.decision` | A first-aid reflex fired or was capped | `reflex`, `mode`, `decision`, `action`, `actor` = `launcher-first-aid`, `decisionId`, `evidence`, `restartsLastHour` |
 | `launcher.firstaid.result` | After a first-aid restart | `decisionId`, `method`, `recovered`, `afterSec` |
 | `launcher.diag.chunk` | One piece of the long output of `collectDiag` or `exec` | `diagId`, `cmd`, `section`, `index`, `count`, `data` |
 | `launcher.events.dropped` | The queue was full | `dropped`, `fromTs`, `toTs` |
@@ -129,8 +129,24 @@ Rules that tie them together:
   next boot, or the player healthy again. `launcher.boot` then carries `lastCmdId`.
 - **ADB.** `launcher.adb.state` reports the real state, also a change made by someone else (`reason: external`).
   There is one session per device; it always gets a `closed` event, at the latest at the next boot.
-- **First aid.** In `observe` mode there is only a `decision` with `wouldRestart`. In `act` mode a `decision` with
-  `restart` is followed by one `result` with the same `decisionId`.
+- **First aid (P6.1, as built).** Setting `first_aid_mode` = `off` (default, also for a typo) | `observe` | `act`;
+  `first_aid_start_after_s` (N, 30-600, default 60), `first_aid_health_silent_min` (M, 2-60, default 5),
+  `first_aid_allowed_foreground` (packages that may be in front instead of the player, comma separated, e.g. Hikvision
+  WonderCast). Nothing runs unless the configuration expects a player (kiosk mode or a main app). Two reflexes, checked every
+  20 s on the ELK uploader's thread (no loop of its own, so it runs only while the log pipeline exists):
+  1. the process is gone, or the player is not in front and not one of the allowed packages, for N s while the health port
+     does not answer: `startPlayer` (`reflex` `playerGone` / `notInFront`). While the health port answers, the foreground is
+     never a reason (health first, foreground second);
+  2. the health port (`127.0.0.1:3050/status`) silent for M min and the process not known to be gone: `restartPlayer`
+     (`healthSilent`; the command picks force-stop or hide itself, as the remote command does).
+  Caps compiled in: at most 3 actions (start and restart together) in any 60 minutes, then `skippedCap` and nothing more;
+  at least 2 minutes between two actions and the reboot command's playback gate (`skippedCooldown`). A stopped decision is
+  reported at most every 30 minutes. In `observe` there is only a `decision` with `wouldStart` or `wouldRestart`; the
+  would-actions are counted in memory so caps and timing behave as in `act`. In `act` the `decision` is sent first, then the
+  action goes through the executor as `startPlayer` / `restartPlayer` with `actor` `launcher-first-aid`, `cmdId` = `decisionId`
+  and `args.decisionId` (so the limits, the 2-minute start log and the `launcher.cmd.*` events are the remote command's own),
+  then one `launcher.firstaid.result` with the same `decisionId`. First aid can run only these two commands: never `reboot`.
+  `launcher.status` carries `firstAid.mode` and `restartsLastHour`.
 - **VPN.** `handshake` is sent on a change of state only. The handshake age is in every `launcher.status`. `up`, `down` and `handshake` share a limit of 6 events per 10 minutes: the rest are dropped and the next one carries `suppressed` (the count); `launcher.status` always has the true state. Enrolment success is sent when the address is new or after a failure; the same failure again at most once an hour.
 - **Times.** `ts` is in milliseconds. Every other moment in a payload (`iat`, `exp`, `expiresAt`, `openedAt`) is in
   UTC seconds, as in the remote commands contract.

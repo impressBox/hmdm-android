@@ -53,7 +53,7 @@ public final class CommandExecutor {
             // the push entry reports "received" itself (it knows the key and the refusals of the verifier)
             emit(spec, EventSink.INFO, CommandEvents.received(r, null));
         }
-        if (spec == null || !(r.caller == CallerType.PUSH ? spec.push : spec.localApi)) {
+        if (spec == null || !callerAllowed(r.caller, spec)) {
             return finish(r, spec, began, CommandResult.of(CommandCode.UNKNOWN_COMMAND, "unknown command " + r.cmd));
         }
         CommandHandler handler = handlers.find(r.cmd);
@@ -116,6 +116,18 @@ public final class CommandExecutor {
             limits.refund(r.cmd, now);
         }
         return finish(r, spec, began, res);
+    }
+
+    // impressBox P6.1: first aid is a third caller; it may run only the two player commands, with the limits of the push path
+    private static boolean callerAllowed(CallerType caller, CommandPolicy.Entry spec) {
+        switch (caller) {
+            case PUSH:
+                return spec.push;
+            case FIRST_AID:
+                return spec.push && CommandPolicy.firstAidAllowed(spec.name);
+            default:
+                return spec.localApi;
+        }
     }
 
     /** Sends the results that came due (a boot happened, a deadline passed). Call at every launcher start. */
