@@ -99,7 +99,19 @@ public final class AdbPolicy {
     /** As above; {@code deadMan} (HMDM silent for 6 hours, rule switched on) opens ADB in on_demand, also at boot. */
     public static Decision decide(String setting, long sessionExpiresAtMs, long nowMs, boolean atBoot,
                                   boolean deadMan) {
+        return decide(setting, sessionExpiresAtMs, nowMs, atBoot, deadMan, false);
+    }
+
+    /**
+     * As above; {@code netguardNeedsAdb} (an Ethernet change through the shell route has a restore record on disk) keeps
+     * ADB open in off and on_demand, also at boot, until the record is gone.
+     */
+    public static Decision decide(String setting, long sessionExpiresAtMs, long nowMs, boolean atBoot,
+                                  boolean deadMan, boolean netguardNeedsAdb) {
         Mode mode = parseMode(setting);
+        if (netguardNeedsAdb && mode != Mode.KEEP) {
+            return new Decision(mode, true, "netguard");
+        }
         switch (mode) {
             case OFF:
                 return new Decision(mode, false, "off");

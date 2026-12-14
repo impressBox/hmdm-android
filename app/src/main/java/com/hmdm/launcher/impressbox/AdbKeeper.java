@@ -178,7 +178,7 @@ public class AdbKeeper {
             }
             // a session not yet judged against the boot is ignored (safe default): the first check closes ADB
             AdbPolicy.Decision decision = AdbPolicy.decide(modeSetting, sessions.activeExpiryMs(), System.currentTimeMillis(),
-                    firstCheck && !sessionJudged, deadMan);
+                    firstCheck && !sessionJudged, deadMan, netguardNeedsAdb(context));
             firstCheck = false;
             if (!decision.adbOpen) {
                 close(context, decision);
@@ -251,6 +251,16 @@ public class AdbKeeper {
             lastState = state;
         } catch (Exception e) {
             Log.w(Const.LOG_TAG, "ADB check failed: " + e.getMessage());
+        }
+    }
+
+    /** An Ethernet change waits for a restore that needs the local adbd (a guard record exists on disk). */
+    private static boolean netguardNeedsAdb(Context context) {
+        try {
+            return new com.hmdm.launcher.impressbox.netguard.GuardStore(
+                    com.hmdm.launcher.impressbox.netguard.NetGuardCommands.storeFile(context)).needsAdb();
+        } catch (RuntimeException e) {
+            return false;
         }
     }
 

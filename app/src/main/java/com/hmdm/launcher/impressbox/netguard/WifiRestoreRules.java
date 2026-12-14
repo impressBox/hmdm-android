@@ -88,6 +88,29 @@ public final class WifiRestoreRules {
                 remove.add(n.id);
             }
         }
+        // the saved id is always removed: a list that is empty or not up to date must not leave the added network behind
+        if (added >= 0 && added != prev && !remove.contains(added)) {
+            remove.add(added);
+        }
         return new Plan(remove, false, prev, null);
+    }
+
+    /**
+     * Whether a {@code removeNetwork(id)} that answered false may be accepted. Only when the list read now is non-empty
+     * and does not hold the id (the network is gone already); an unknown, empty or unreadable list proves nothing.
+     *
+     * @param listUnknown the plan was made without a usable list
+     * @param listNow     the configured networks read after the refusal, null when the call failed
+     */
+    public static boolean removalRefusalAcceptable(boolean listUnknown, int id, List<Net> listNow) {
+        if (listUnknown || listNow == null || listNow.isEmpty()) {
+            return false;
+        }
+        for (Net n : listNow) {
+            if (n.id == id) {
+                return false;
+            }
+        }
+        return true;
     }
 }
