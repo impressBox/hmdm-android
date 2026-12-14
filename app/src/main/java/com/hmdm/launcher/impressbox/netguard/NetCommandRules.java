@@ -57,6 +57,7 @@ public final class NetCommandRules {
             case NetState.DNS:
                 return sdk >= 29;
             default:
+                // ethernetSet is not offered by level or device owner but by device class: EthernetClasses (empty until proven)
                 return false;
         }
     }
@@ -115,6 +116,18 @@ public final class NetCommandRules {
                 d.put("previousMode", s.path("mode").asText("opportunistic"));
                 putIf(d, "previousHost", s.path("host"));
                 break;
+            case NetState.ETHERNET: {
+                if (s.has("route")) {
+                    d.put("route", s.path("route").asText());
+                }
+                if (s.has("iface")) {
+                    d.put("iface", s.path("iface").asText());
+                }
+                if (s.path("config").isObject()) {
+                    d.set("previous", s.path("config"));
+                }
+                break;
+            }
             default:
                 break;
         }

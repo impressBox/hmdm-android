@@ -82,6 +82,8 @@ public final class CommandPolicy {
         add("wifiAdd", Level.L0, 26, true, false, 6, HOUR, 0, false);
         add("setProxy", Level.L0, 26, true, false, 6, HOUR, 0, false);
         add("setPrivateDns", Level.L0, 29, true, false, 6, HOUR, 0, false);
+        // P4.3d: shell UID on Android 8-10, root elsewhere (or a vendor adapter); offered only on classes proven in the lab
+        add("ethernetSet", Level.L2, 26, true, false, 6, HOUR, 0, false);
     }
 
     private CommandPolicy() {

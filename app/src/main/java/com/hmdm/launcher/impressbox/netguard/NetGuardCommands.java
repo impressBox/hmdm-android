@@ -44,6 +44,9 @@ import com.hmdm.launcher.impressbox.command.CommandResult;
 import com.hmdm.launcher.impressbox.command.EventSink;
 import com.hmdm.launcher.impressbox.command.HandlerRegistry;
 import com.hmdm.launcher.impressbox.command.PendingStore;
+import com.hmdm.launcher.impressbox.shell.AdbException;
+import com.hmdm.launcher.impressbox.shell.ShellPrivilege;
+import com.hmdm.launcher.impressbox.shell.ShellResult;
 import com.hmdm.launcher.json.RemoteLogConfigResponse;
 import com.hmdm.launcher.server.ServerService;
 import com.hmdm.launcher.server.ServerServiceKeeper;
@@ -79,6 +82,7 @@ public final class NetGuardCommands {
     private final PendingStore pending;
     private final EventSink sink;
     private final NetworkGuard guard;
+    private final EthernetRoutes ethernetRoutes = new EthernetRoutes();
 
     private NetGuardCommands(Context context, PendingStore pending, EventSink sink) {
         this.context = context;
@@ -86,9 +90,28 @@ public final class NetGuardCommands {
         this.sink = sink;
         File file = new File(context.getFilesDir(), "impressbox/netguard/pending.json");
         guard = new NetworkGuard(new GuardStore(file), new AndroidDevice(), new AndroidEvents());
+        ethernetRoutes.add(new EthernetShellRoute(NetGuardCommands::runShell, context.getPackageCodePath()));
+        VendorEthernetRoutes.addTo(context, ethernetRoutes);
     }
 
-    /** Registers the commands this Android level offers; the others stay UNSUPPORTED (no handler). */
+    /** The local adb shell of P3.7 for {@link EthernetShellRoute}. */
+    private static EthernetShellRoute.Result runShell(String command, int timeoutMs, int maxOutput) throws Exception {
+        NetGuardCommands self;
+        synchronized (NetGuardCommands.class) {
+            self = instance;
+        }
+        try {
+            ShellResult r = ShellPrivilege.get(self.context).shell().run(command, timeoutMs, maxOutput);
+            return new EthernetShellRoute.Result(r.exitCode, r.text());
+        } catch (AdbException e) {
+            throw new IllegalStateException("local adb shell: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Registers the commands this Android level offers; the others stay UNSUPPORTED (no handler).
+     * {@code ethernetSet} is registered only on a device class that {@link EthernetClasses} lists as proven (none yet).
+     */
     public static synchronized void register(Context context, HandlerRegistry registry, PendingStore pending,
                                              EventSink sink) {
         instance = new NetGuardCommands(context.getApplicationContext(), pending, sink);
@@ -102,6 +125,9 @@ public final class NetGuardCommands {
         if (NetCommandRules.offered(NetState.DNS, sdk, true)) {
             registry.register(NetState.DNS, instance::setPrivateDns);
         }
+        if (EthernetClasses.offered(Build.MANUFACTURER, Build.MODEL, sdk)) {
+            registry.register(NetState.ETHERNET, instance::ethernetSet);
+        }
     }
 
     /** For getCapabilities: the guarded commands this device offers now (Android level, device owner, Wi-Fi hardware). */
@@ -110,6 +136,10 @@ public final class NetGuardCommands {
         if (!context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI)) {
             out = new ArrayList<>(out);
             out.remove(NetState.WIFI);
+        }
+        if (EthernetClasses.offered(Build.MANUFACTURER, Build.MODEL, Build.VERSION.SDK_INT)) {
+            out = new ArrayList<>(out);
+            out.add(NetState.ETHERNET);
         }
         return out;
     }
@@ -265,6 +295,20 @@ public final class NetGuardCommands {
                 return null;
             }
         }, a.path("verifySeconds").asInt(0));
+    }
+
+    private CommandOutcome ethernetSet(CommandRequest r) {
+        int sdk = Build.VERSION.SDK_INT;
+        EthernetClasses.Entry cls = EthernetClasses.find(Build.MANUFACTURER, Build.MODEL, sdk);
+        // the level is asked only when the shell route is the one in use (the probe talks to the local adbd)
+        com.hmdm.launcher.impressbox.shell.AdbShell.Level level = cls != null && EthernetShellRoute.ID.equals(cls.routeId)
+                ? ShellPrivilege.get(context).probe().level
+                : com.hmdm.launcher.impressbox.shell.AdbShell.Level.NONE;
+        EthernetPlan.Prepared p = EthernetPlan.prepare(r.args, cls, sdk, level, ethernetRoutes);
+        if (p.refusal != null) {
+            return CommandOutcome.done(p.refusal);
+        }
+        return guarded(r, p.change, p.verifySeconds);
     }
 
     // ---- guard on its own thread
@@ -498,7 +542,7 @@ public final class NetGuardCommands {
 
     private final class AndroidDevice implements NetworkGuard.Device {
         @Override
-        public void restore(String kind, String previous) {
+        public void restore(String kind, String previous) throws Exception {
             switch (kind) {
                 case NetState.WIFI:
                     restoreWifi(previous);
@@ -508,6 +552,9 @@ public final class NetGuardCommands {
                     break;
                 case NetState.DNS:
                     applyDns(previous);
+                    break;
+                case NetState.ETHERNET:
+                    EthernetChange.restore(previous, ethernetRoutes);
                     break;
                 default:
                     throw new IllegalArgumentException("unknown kind " + kind);

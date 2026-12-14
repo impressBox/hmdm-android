@@ -30,6 +30,7 @@ public final class NetState {
     public static final String WIFI = "wifiAdd";
     public static final String PROXY = "setProxy";
     public static final String DNS = "setPrivateDns";
+    public static final String ETHERNET = "ethernetSet";
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -106,6 +107,18 @@ public final class NetState {
             return dns("hostname", specifier.trim());
         }
         return dns("opportunistic", null);
+    }
+
+    /**
+     * The Ethernet configuration as it was before the change, with the interface and the route that read it (the restore
+     * writes through the same route). No secrets.
+     */
+    public static String ethernet(String iface, String routeId, EthernetConfig previous) {
+        ObjectNode n = MAPPER.createObjectNode();
+        n.put("iface", iface);
+        n.put("route", routeId);
+        n.set("config", previous.toJson());
+        return n.toString();
     }
 
     /** The parsed state, an empty object when the text is not usable. */

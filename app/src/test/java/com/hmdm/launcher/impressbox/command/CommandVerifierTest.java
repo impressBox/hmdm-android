@@ -260,6 +260,19 @@ public class CommandVerifierTest {
         assertArgs(CommandCode.BAD_ARGUMENT, "setPrivateDns", "{\"mode\":\"hostname\"}");
         assertArgs(CommandCode.BAD_ARGUMENT, "setPrivateDns", "{\"mode\":\"off\",\"host\":\"dns.example\"}");
         assertArgs(CommandCode.BAD_ARGUMENT, "setPrivateDns", "{\"mode\":\"off\",\"verifySeconds\":29}");
+        assertArgs(CommandCode.OK, "ethernetSet", "{\"mode\":\"dhcp\"}");
+        assertArgs(CommandCode.OK, "ethernetSet", "{\"mode\":\"static\",\"address\":\"192.168.1.20\",\"prefix\":24,"
+                + "\"gateway\":\"192.168.1.1\",\"dns\":[\"1.1.1.1\"],\"iface\":\"eth0\",\"verifySeconds\":60}");
+        assertArgs(CommandCode.BAD_ARGUMENT, "ethernetSet", "{\"mode\":\"static\",\"address\":\"192.168.1.20\",\"prefix\":24,"
+                + "\"gateway\":\"192.168.1.1\"}");
+        assertArgs(CommandCode.BAD_ARGUMENT, "ethernetSet", "{\"mode\":\"static\",\"address\":\"192.168.1.20\",\"prefix\":24,"
+                + "\"gateway\":\"192.168.1.1\",\"dns\":[]}");
+        assertArgs(CommandCode.BAD_ARGUMENT, "ethernetSet", "{\"mode\":\"static\",\"address\":\"192.168.1.20\",\"prefix\":24,"
+                + "\"gateway\":\"192.168.1.1\",\"dns\":[\"1.1.1.1\",\"1.1.1.2\",\"1.1.1.3\",\"1.1.1.4\",\"1.1.1.5\"]}");
+        assertArgs(CommandCode.BAD_ARGUMENT, "ethernetSet", "{\"mode\":\"dhcp\",\"address\":\"192.168.1.20\"}");
+        assertArgs(CommandCode.BAD_ARGUMENT, "ethernetSet", "{\"mode\":\"static\",\"address\":\"192.168.1.20\",\"prefix\":31,"
+                + "\"gateway\":\"192.168.1.1\",\"dns\":[\"1.1.1.1\"]}");
+        assertArgs(CommandCode.BAD_ARGUMENT, "ethernetSet", "{\"mode\":\"auto\"}");
     }
 
     @Test
@@ -273,7 +286,7 @@ public class CommandVerifierTest {
             }
             assertEquals(e.getKey(), push, CommandSpecs.isPushCommand(e.getKey()));
         }
-        assertEquals(TestSupport.contract().get("commands").size(), 17);
+        assertEquals(TestSupport.contract().get("commands").size(), 18);
         assertNull(CommandSpecs.check("getStatus", new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()));
     }
 
