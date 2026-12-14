@@ -57,21 +57,24 @@ public class SystemUtils {
             } else {
                 p = Runtime.getRuntime().exec(cmdArray);
             }
-            p.waitFor();
-            BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
-
-            String line = "";
-            while ((line = reader.readLine()) != null) {
-                output.append(line + "\n");
-            }
-
-            if (output.toString().trim().equalsIgnoreCase("")) {
-                // No output, try to read an error!
-                BufferedReader errorReader = new BufferedReader(new InputStreamReader(p.getErrorStream()));
-                while ((line = errorReader.readLine()) != null) {
+            // impressBox: the reads run under a watchdog that destroys the process at the timeout (was: waitFor() first)
+            final Process proc = p;
+            com.hmdm.launcher.impressbox.command.ProcessGuard.guard(proc, 60_000, pr -> {
+                BufferedReader reader = new BufferedReader(new InputStreamReader(pr.getInputStream()));
+                String line = "";
+                while ((line = reader.readLine()) != null) {
                     output.append(line + "\n");
                 }
-            }
+
+                if (output.toString().trim().equalsIgnoreCase("")) {
+                    // No output, try to read an error!
+                    BufferedReader errorReader = new BufferedReader(new InputStreamReader(pr.getErrorStream()));
+                    while ((line = errorReader.readLine()) != null) {
+                        output.append(line + "\n");
+                    }
+                }
+                return null;
+            });
         } catch (Exception e) {
             e.printStackTrace();
         }

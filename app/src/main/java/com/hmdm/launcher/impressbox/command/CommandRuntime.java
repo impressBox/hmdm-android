@@ -23,6 +23,7 @@ import android.provider.Settings;
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.impressbox.adb.AdbSessionService;
+import com.hmdm.launcher.impressbox.command.player.HideRestart;
 import com.hmdm.launcher.impressbox.command.player.PlayerCommands;
 import com.hmdm.launcher.impressbox.shell.ShellCommands;
 import com.hmdm.launcher.util.RemoteLogger;
@@ -127,6 +128,8 @@ public final class CommandRuntime {
 
     /** Sends the results that came due while the launcher was away (a reboot, a restart). Blocking: a worker thread. */
     public static void resolvePending(Context context) {
+        // a restartPlayer HIDE cut off between the hide and the unhide: unhide the player first, whatever else fails
+        PlayerCommands.recoverHiddenPlayer(context, HideRestart.UNHIDE_ATTEMPTS);
         CommandRuntime rt = null;
         try {
             rt = get(context);

@@ -184,10 +184,14 @@ public final class ShellPrivilege implements ForceStopper {
         }
         try {
             Process p = new ProcessBuilder("getprop", name).redirectErrorStream(true).start();
-            try (java.io.BufferedReader r = new java.io.BufferedReader(
-                    new java.io.InputStreamReader(p.getInputStream(), "UTF-8"))) {
-                String line = r.readLine();
-                return line == null ? null : line.trim();
+            try {
+                return com.hmdm.launcher.impressbox.command.ProcessGuard.guard(p, 5_000, proc -> {
+                    try (java.io.BufferedReader r = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(proc.getInputStream(), "UTF-8"))) {
+                        String line = r.readLine();
+                        return line == null ? null : line.trim();
+                    }
+                });
             } finally {
                 p.destroy();
             }

@@ -34,6 +34,7 @@ import android.util.Log;
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.command.ProcessGuard;
 import com.hmdm.launcher.impressbox.settings.SettingsAllowList;
 import com.hmdm.launcher.impressbox.settings.SettingsWriter;
 import com.hmdm.launcher.impressbox.settings.WolKeys;
@@ -355,15 +356,19 @@ public class WakeOnLanKeeper {
         Process process = null;
         try {
             process = Runtime.getRuntime().exec(new String[] {"getprop"});
-            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-            String line;
-            while ((line = reader.readLine()) != null) {
-                Matcher m = GETPROP_LINE.matcher(line.trim());
-                if (m.matches() && looksLikeWakeOnLan(m.group(1))) {
-                    result.put(m.group(1), m.group(2));
+            // the watchdog destroys getprop if it does not end (a wedged property service must not hold the keeper)
+            ProcessGuard.guard(process, 10_000, p -> {
+                BufferedReader reader = new BufferedReader(new InputStreamReader(p.getInputStream()));
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    Matcher m = GETPROP_LINE.matcher(line.trim());
+                    if (m.matches() && looksLikeWakeOnLan(m.group(1))) {
+                        result.put(m.group(1), m.group(2));
+                    }
                 }
-            }
-            reader.close();
+                reader.close();
+                return null;
+            });
         } catch (Exception e) {
             Log.w(Const.LOG_TAG, "WoL: cannot list system properties: " + e.getMessage());
         } finally {
