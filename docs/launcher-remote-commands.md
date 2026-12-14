@@ -156,10 +156,11 @@ asks (push, local API, first aid), and survive a reboot. A refused command does 
 | `wifiAdd` | `ssid`, `security` = `open`, `wpa2-psk`, `wpa3-sae`; `passphrase` (secret); `hidden`; `connect`; `verifySeconds` | L0 | 8+ (`wpa3-sae`: 10+) | 6 / h | Network guard |
 | `setProxy` | `mode` = `none`, `manual`, `pac`; `host`, `port`, `exclusionList`; `pacUrl`; `verifySeconds` | L0 | 8+ | 6 / h | Network guard. No proxy credentials |
 | `setPrivateDns` | `mode` = `off`, `opportunistic`, `hostname`; `host`; `verifySeconds` | L0 (`off`: L1) | 10+ | 6 / h | Network guard |
+| `ethernetSet` | `mode` = `dhcp`, `static`; `iface` (default `eth0`); `address`, `prefix` 8-30, `gateway`, `dns` (1-4), static only; `verifySeconds` | L2 (shell UID: Android 8-10; root: any) or a vendor adapter | 8+ | 6 / h | Network guard. Offered only on proven device classes: none yet |
 
 Argument types, result fields and every refusal are in the JSON.
 
-- **Network guard** (`wifiAdd`, `setProxy`, `setPrivateDns`): remember the state, apply, wait up to `verifySeconds`
+- **Network guard** (`wifiAdd`, `setProxy`, `setPrivateDns`, `ethernetSet`): remember the state, apply, wait up to `verifySeconds`
   (30-300, default 90) for one successful HTTPS request to the HMDM server, otherwise restore the state and answer
   `ROLLED_BACK`. One guarded command at a time. A device class that cannot restore the previous state does not
   offer the command.
@@ -197,6 +198,22 @@ Argument types, result fields and every refusal are in the JSON.
     `opportunistic`/`hostname` use `setGlobalPrivateDnsModeOpportunistic/SpecifiedHost`; a host that does not serve DNS-over-TLS
     makes the call return an error code, which is `FAILED` after the (no-op) restore, not `ROLLED_BACK`. `off` writes the setting and
     answers `NEEDS_PRIVILEGE` without WRITE_SECURE_SETTINGS; restoring to `off` needs it too.
+- **`ethernetSet` as built (P4.3d1, `impressbox/netguard/Ethernet*`):** a `NetworkGuard.Change` like the three above (`EthernetChange`): the
+  restore state is the configuration **read before the change through the same route** (DHCP or static, interface, route id; no
+  secrets), in the pending record before anything is written; after the write the route is read back and must show the new
+  configuration, else the guard restores and the code is `FAILED`. `NetGuardCommands.recoverAtStart()` restores a change cut off by a
+  crash or reboot and answers its command id `ROLLED_BACK`. Pure input rules (`EthernetRules`) refuse with `BAD_ARGUMENT` before the guard:
+  addresses plain dotted IPv4 without leading zeros; none of 0.0.0.0, 0.x.x.x, 255.255.255.255, 127/8, 224/4, 240/4; prefix 8-30; address
+  not the network or broadcast address of its subnet; gateway in the same subnet, not the address, not network/broadcast; DNS 1-4.
+  - Route layer: `EthernetRoute` (`id`, `read`, `write`). `EthernetShellRoute` (id `shell`) runs
+    `CLASSPATH=<own apk> app_process / com.hmdm.launcher.impressbox.netguard.EthernetShellMain get|set ...` over the launcher's local ADB shell
+    (P3.7); the main calls `IEthernetManager.getConfiguration/setConfiguration` by reflection (8.0: no interface argument) and changes only
+    the assignment and static part of the current `IpConfiguration` (its proxy stays). Usable as root on any Android, as shell UID only on
+    Android 8-10 (`EthernetPlan.shellRouteProblem`, else `NEEDS_PRIVILEGE`). `VendorEthernetRoutes` is the empty slot for vendor adapters
+    (Hikvision P4.3e, NovaStar after P4.3c).
+  - Offered only where proven: `EthernetClasses` is a per-class allow-list (manufacturer, optional model, SDK range, route id) and is
+    **empty** in this change, so no handler is registered and `getCapabilities` shows `ethernetSet` as `UNSUPPORTED` on every device. P4.3d2 (device
+    lab) adds a class only after the route wrote, read back and restored on a lab box of that class.
 - **Player commands as built (P3.3):** `reboot` is refused (`REFUSED`) only when the player is running (health answers, not known to be behind another app)
   and has been so less than 120 s (no force argument exists), or while another reboot waits. A player that is not
   running never blocks it. Without `Settings.Global.BOOT_COUNT` the reboot still happens: a marker (uptime, wall clock)

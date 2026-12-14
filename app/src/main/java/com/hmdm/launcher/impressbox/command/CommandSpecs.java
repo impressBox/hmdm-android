@@ -36,7 +36,7 @@ final class CommandSpecs {
     private static final Set<String> PUSH_COMMANDS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             "getCapabilities", "getStatus", "reboot", "startPlayer", "restartPlayer", "adbSession", "collectDiag",
             "exec", "setSetting", "setAutoTime", "setTime", "setTimeZone", "setSystemUpdatePolicy", "wifiAdd",
-            "setProxy", "setPrivateDns")));
+            "setProxy", "setPrivateDns", "ethernetSet")));
 
     private static final long MILLIS_2024 = 1704067200000L;
     private static final long MILLIS_2100 = 4102444800000L;
@@ -166,6 +166,27 @@ final class CommandSpecs {
                 a.str("host", hostname, 1, 253);
                 if (!hostname) {
                     a.forbid("host");
+                }
+                a.integer("verifySeconds", false, 30, 300);
+                break;
+            case "ethernetSet":
+                // what the numbers mean (subnet, forbidden addresses) is netguard/EthernetRules, checked before the guard starts
+                a.allow("iface", "mode", "address", "prefix", "gateway", "dns", "verifySeconds");
+                a.str("iface", false, 1, 15);
+                a.oneOf("mode", true, "dhcp", "static");
+                boolean isStatic = "static".equals(text(args, "mode"));
+                a.str("address", isStatic, 7, 15);
+                a.integer("prefix", isStatic, 8, 30);
+                a.str("gateway", isStatic, 7, 15);
+                if (isStatic && !args.has("dns")) {
+                    a.fail("missing argument dns");
+                }
+                a.strArray("dns", 4, null);
+                if (isStatic && args.has("dns") && args.get("dns").isArray() && args.get("dns").size() < 1) {
+                    a.fail("dns is empty");
+                }
+                if (!isStatic) {
+                    a.forbid("address", "prefix", "gateway", "dns");
                 }
                 a.integer("verifySeconds", false, 30, 300);
                 break;

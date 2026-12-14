@@ -604,6 +604,34 @@
       },
       "refuses": "UNSUPPORTED below Android 10. ROLLED_BACK when the host does not answer as a DNS-over-TLS server or HMDM is not reachable within verifySeconds. NEEDS_PRIVILEGE for mode off without L1.",
       "note": "opportunistic and hostname use the device-owner API of Android 10. Android has no device-owner call for off: the launcher writes the private_dns_mode setting, which needs L1."
+    },
+    "ethernetSet": {
+      "level": "L2",
+      "minSdk": 26,
+      "callers": [
+        "push"
+      ],
+      "limit": {
+        "max": 6,
+        "perSeconds": 3600
+      },
+      "networkGuard": true,
+      "args": {
+        "mode": "String, required: dhcp | static",
+        "iface": "String, optional, default eth0: 1-15 characters, a-z and 0-9, starting with a letter",
+        "address": "String, static only: dotted IPv4 address of the device",
+        "prefix": "int, static only: 8-30",
+        "gateway": "String, static only: dotted IPv4, a host of the same subnet as address, not address itself",
+        "dns": "Array of String, static only: 1-4 dotted IPv4 servers",
+        "verifySeconds": "int, optional, 30-300, default 90"
+      },
+      "results": {
+        "route": "String: the route that wrote it, shell or a vendor adapter id",
+        "iface": "String",
+        "previous": "Object: the configuration before the change, {mode: dhcp} or {mode: static, address, prefix, gateway, dns}"
+      },
+      "refuses": "UNSUPPORTED on every device class that is not proven (the command is then absent from getCapabilities); at this contract version no class is proven. BAD_ARGUMENT for an address of 0.0.0.0, the limited broadcast, loopback, multicast, 0.x.x.x or class E, for a gateway outside the subnet, the network or broadcast address of the subnet, a prefix outside 8-30, no DNS server or more than four, or arguments of the other mode; nothing is written then. NEEDS_PRIVILEGE when the local adb shell is not reachable, or is the shell UID on Android 11 or later (it needs root there). ROLLED_BACK when HMDM is not reachable over the new configuration within verifySeconds, or after a restart in the middle of the change. FAILED when the route's read-back does not show the new configuration (the old one is restored first).",
+      "note": "Inside the network guard. The previous configuration (DHCP or static) is read through the same route that writes, and is on disk in the pending record before anything is written. Routes: the shell route runs a main class of the launcher with app_process over the local adb shell and calls the hidden IEthernetManager (shell UID: Android 8-10; root: any level); vendor adapters (Hikvision, NovaStar) are separate routes. The command is offered only on device classes that an allow-list in the launcher names, each proven in the lab to write and restore; the list is empty until then."
     }
   },
   "testKey": {
