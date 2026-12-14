@@ -27,6 +27,8 @@ import com.hmdm.launcher.impressbox.events.ElkUploader;
 import com.hmdm.launcher.impressbox.events.EventDocuments;
 import com.hmdm.launcher.impressbox.events.EventQueue;
 import com.hmdm.launcher.impressbox.events.FileSequence;
+import com.hmdm.launcher.impressbox.identity.PlayerDeviceIdProvider;
+import com.hmdm.launcher.impressbox.status.StatusHeartbeat;
 
 import java.io.File;
 import java.util.Random;
@@ -153,6 +155,8 @@ public final class ElkLog {
             }
         }, clock, new Random(), new ElkUploader.Timing());
         u.start();
+        // impressBox: launcher.status every 15 minutes on the uploader's own thread (P1.4)
+        StatusHeartbeat.start(appContext, u);
         uploader = u;
         return u;
     }
@@ -164,6 +168,12 @@ public final class ElkLog {
             documents = new EventDocuments(number, DeviceSetup.getSerialNumber(), BuildConfig.VERSION_NAME, sequence,
                     clock, TimeZone.getDefault());
             documentsNumber = number;
+        }
+        // The player's deviceId (reported by the player, else computed: P1.11/P5.2) on every document once known (P1.11b/c)
+        try {
+            documents.setDeviceId(PlayerDeviceIdProvider.get(appContext));
+        } catch (RuntimeException e) {
+            // keep the last known value; events without deviceId are still fine
         }
         return documents;
     }

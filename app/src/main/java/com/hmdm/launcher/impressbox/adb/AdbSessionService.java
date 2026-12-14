@@ -69,6 +69,11 @@ public final class AdbSessionService {
         return instance;
     }
 
+    /** End of the open session (epoch ms), 0 when none or before the service exists. For the status heartbeat. */
+    public static synchronized long currentExpiryMs() {
+        return instance == null ? 0 : instance.manager.activeExpiryMs();
+    }
+
     public AdbSessionManager manager() {
         return manager;
     }

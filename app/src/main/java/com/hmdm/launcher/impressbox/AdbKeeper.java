@@ -103,6 +103,16 @@ public class AdbKeeper {
         });
     }
 
+    /** The port adbd listens on over TCP (5555), 0 when it does not. Blocking (local connect): not on the main thread. For the status heartbeat. */
+    public static int listeningTcpPort() {
+        return isPortListening(ADB_TCP_PORT) ? ADB_TCP_PORT : 0;
+    }
+
+    /** End of the open on-demand ADB session (epoch ms), 0 = none. For the status heartbeat. */
+    public static long sessionExpiresAtMs() {
+        return AdbSessionService.currentExpiryMs();
+    }
+
     /** Runs {@link #ensure} once after {@code delayMs} (the end of a session). No effect before {@link #start}. */
     public static void scheduleEnsure(final Context context, long delayMs) {
         Handler h = handler;
