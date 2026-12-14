@@ -29,7 +29,7 @@ import java.util.regex.Pattern;
  * pin_code, devicePin, PIN2; not mapping, spinner, skipping), becomes "***". Text: name=value and name: value pairs with such a name, Bearer and
  * Basic credentials and the password inside a URL.
  */
-final class Redactor {
+public final class Redactor {
 
     static final String MASK = "***";
 
@@ -96,7 +96,8 @@ final class Redactor {
         }
     }
 
-    static String redactText(String text) {
+    /** Masks secrets in free text (name=value pairs, Bearer/Basic credentials, URL passwords). */
+    public static String redactText(String text) {
         if (text == null || text.isEmpty()) {
             return text;
         }

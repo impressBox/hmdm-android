@@ -196,6 +196,45 @@ public final class ElkUploader {
         }
     }
 
+    /**
+     * Queues the long output of one command as launcher.diag.chunk documents (contract "Chunking"): one call, all
+     * sections, in the order of {@code texts}. {@code truncated} names the sections that were cut to fit the command's
+     * total. Runs the build and the file writes on the uploader's thread and waits for them (at most 60 s), so the
+     * caller must not be that thread; the chunks are in the queue when this returns, before the command's result.
+     *
+     * @return section name to {chunks, data bytes} of what was queued; empty when the uploader is stopped or took too long
+     */
+    public java.util.Map<String, int[]> diag(final String diagId, final String cmd, final String actor,
+                                             final java.util.Map<String, String> texts,
+                                             final java.util.Set<String> truncated) {
+        java.util.concurrent.Future<java.util.Map<String, int[]>> f;
+        try {
+            f = executor.submit(new java.util.concurrent.Callable<java.util.Map<String, int[]>>() {
+                @Override
+                public java.util.Map<String, int[]> call() {
+                    java.util.Map<String, int[]> counts = new java.util.LinkedHashMap<>();
+                    if (!conditions.enabled()) {
+                        return counts;
+                    }
+                    for (java.util.Map.Entry<String, String> e : texts.entrySet()) {
+                        List<BuiltDocument> chunks = documents.current().diagChunks(diagId, cmd, actor, e.getKey(),
+                                e.getValue(), truncated.contains(e.getKey()));
+                        for (BuiltDocument d : chunks) {
+                            queue.append(d);
+                        }
+                        counts.put(e.getKey(), new int[]{chunks.size(),
+                                EventDocuments.utf8Length(Redactor.redactText(e.getValue()))});
+                    }
+                    afterAppend();
+                    return counts;
+                }
+            });
+            return f.get(60, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return new java.util.LinkedHashMap<>();
+        }
+    }
+
     /** Documents of the queue delivered (2xx) since this object was made. */
     /**
      * Runs {@code task} on the uploader's own thread after {@code initialDelayMs} and then every {@code periodMs} (measured from the

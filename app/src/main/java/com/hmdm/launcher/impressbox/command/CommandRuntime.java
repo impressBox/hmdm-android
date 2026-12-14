@@ -64,6 +64,8 @@ public final class CommandRuntime {
                 new LimitTracker(new File(dir, "limits.txt")), pending, sink);
         // P3.3: reboot, startPlayer, restartPlayer
         PlayerCommands.register(context, pushHandlers, pending, sink);
+        // P3.6: collectDiag
+        com.hmdm.launcher.impressbox.command.diag.DiagCommands.register(context, pushHandlers);
         // P3.4: adbSession (only where the ADB keeper runs, otherwise it stays UNSUPPORTED)
         if (BuildConfig.KEEP_ADB_ENABLED) {
             AdbSessionService.register(context, pushHandlers);
