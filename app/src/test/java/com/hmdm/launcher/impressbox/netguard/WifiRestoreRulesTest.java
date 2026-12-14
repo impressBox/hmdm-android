@@ -60,11 +60,11 @@ public class WifiRestoreRulesTest {
     }
 
     @Test
-    public void aTrustedEmptyListMeansNothingLeftToRemove() {
+    public void aTrustedEmptyListIsStillRemovedByTheSavedId() {
         Plan p = WifiRestoreRules.plan(STATE, new ArrayList<Net>(), true);
         assertNull(p.problem);
         assertFalse(p.listUnknown);
-        assertTrue(p.remove.isEmpty());
+        assertEquals(Arrays.asList(12), p.remove);
         assertEquals(3, p.enable);
     }
 

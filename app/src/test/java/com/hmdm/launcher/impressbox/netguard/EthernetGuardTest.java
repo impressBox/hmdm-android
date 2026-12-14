@@ -626,6 +626,7 @@ public class EthernetGuardTest {
         link.addresses = Arrays.asList("10.0.0.50");
         link.showAtMs = 12_000;
         link.shown = "192.168.1.20";
+        dev.okFromProbe = 1;
         Outcome o = guard.run("c-wait", new EthernetChange(route, "eth0", wanted(), link, link), 30);
         assertEquals(Verdict.KEPT, o.verdict);
         assertEquals(12_000, link.now);
