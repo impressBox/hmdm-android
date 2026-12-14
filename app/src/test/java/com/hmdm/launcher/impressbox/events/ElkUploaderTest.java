@@ -194,12 +194,16 @@ public class ElkUploaderTest {
     }
 
     private ElkUploader uploader(ElkUploader.Timing timing, int readTimeoutMs) {
+        return uploader(timing, new ElkHttpTransport(url, 2000, readTimeoutMs));
+    }
+
+    private ElkUploader uploader(ElkUploader.Timing timing, ElkUploader.Transport transport) {
         return new ElkUploader(queue, new ElkUploader.Documents() {
             @Override
             public EventDocuments current() {
                 return docs;
             }
-        }, new ElkHttpTransport(url, 2000, readTimeoutMs), new ElkUploader.Conditions() {
+        }, transport, new ElkUploader.Conditions() {
             @Override
             public boolean enabled() {
                 return enabled;
@@ -377,15 +381,25 @@ public class ElkUploaderTest {
         assertEquals(1, u.failuresInRow());
     }
 
+    /**
+     * The transport fails the way a refused connection does (java.net.ConnectException). It used to close the fake
+     * server and connect to its old port, which is not deterministic: the kernel can hand that port to another
+     * socket, and a client whose own ephemeral port equals the target port connects to itself (TCP simultaneous
+     * open), so the "refused" connection sometimes succeeded (CI run 49266376354).
+     */
     @Test
-    public void refusedConnectionKeepsTheBatch() throws IOException {
+    public void refusedConnectionKeepsTheBatch() {
         fill(2);
-        int port = server.getLocalPort();
-        stopServer();
-        url = "http://127.0.0.1:" + port + "/lb";
-        ElkUploader u = uploader();
+        ElkUploader u = uploader(new ElkUploader.Timing(), new ElkUploader.Transport() {
+            @Override
+            public int post(byte[] gzipBody) throws IOException {
+                throw new java.net.ConnectException("Connection refused");
+            }
+        });
         assertEquals(ElkUploader.Outcome.RETRY, u.flushOnce());
         assertEquals(2, queue.size());
+        assertEquals(1, u.failuresInRow());
+        assertEquals(0, requests.size());
     }
 
     @Test
