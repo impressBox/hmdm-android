@@ -102,7 +102,7 @@ without the MDM server's log rules. DEBUG goes out only while `elk_debug` is on.
 | `launcher.vpn.down` | Tunnel up → down | `reason`, `upForSec` |
 | `launcher.vpn.handshake` | Handshake state changed | `state` (`fresh`, `stale`, `never`), `handshakeAgeSec` |
 | `launcher.vpn.alwaysOn` | Always-on VPN set or cleared | `enabled`, `ok` |
-| `launcher.adb.state` | ADB changed, whoever did it; once after boot | `adbEnabled`, `tcpPort`, `wirelessDebugging`, `adbMode`, `previous`, `reason`, `actor` |
+| `launcher.adb.state` | ADB changed, whoever did it; once after boot | `adbEnabled`, `tcpPort`, `wirelessDebugging`, `adbMode`, `previous`, `reason`, `actor`, `silentSec` |
 | `launcher.adb.session.opened` | `adbSession` opened ADB or moved the expiry | `cmdId`, `actor`, `minutes`, `expiresAt`, `extended` |
 | `launcher.adb.session.closed` | The session ended | `cmdId`, `actor`, `reason`, `closedBy`, `durationSec` |
 | `launcher.cmd.rejected` | A command envelope with an unknown key or a bad signature | `codeName`, `keyId`, `envelopeBytes`, `envelopeSha256`; nothing of the payload |
@@ -134,6 +134,34 @@ Rules that tie them together:
 - **VPN.** `handshake` is sent on a change of state only. The handshake age is in every `launcher.status`. `up`, `down` and `handshake` share a limit of 6 events per 10 minutes: the rest are dropped and the next one carries `suppressed` (the count); `launcher.status` always has the true state. Enrolment success is sent when the address is new or after a failure; the same failure again at most once an hour.
 - **Times.** `ts` is in milliseconds. Every other moment in a payload (`iat`, `exp`, `expiresAt`, `openedAt`) is in
   UTC seconds, as in the remote commands contract.
+
+### Boot, configuration, application and push events (P1.3)
+
+Code: `impressbox/events/StructuredEvents` (builders), `BootTracker`, `ConfigFingerprints`, `ConfigTrigger`,
+`AppChanges`, `PushRules` (all pure, unit-tested) and the glue `impressbox/LauncherEvents`.
+
+- **Boot.** One `launcher.boot` per device boot, queued once the device number is known (at launcher process start, and
+  again after each configuration sync until it is sent). The launcher keeps a marker file and decides "new boot" by
+  `Settings.Global.BOOT_COUNT` when the ROM has it; without it by uptime going backwards, or by the boot epoch (wall
+  clock minus uptime) moving more than 60 s while the clock was set both times. A box with no battery clock never
+  produces a second event when the time is set. `bootReason` is read from `sys.boot.reason` / `ro.boot.bootreason`
+  without root and left out when empty. `bootEpochMs` is the launcher's own boot marker, `lastSeenTs` the last time the
+  launcher was seen before this boot, `previousVersion` the version before an update.
+- **Configuration.** After every sync one `launcher.config.updated` (or `launcher.config.failed`). The launcher keeps one
+  16-hex hash per top-level setting on the device; only the names of the settings whose hash moved are sent
+  (`changedKeys`), never a value, and `configRevision` is a 12-hex hash over all of them. The HMDM configuration has
+  no name or id on the device, so `configName` is not sent. `trigger`: `manual` (asked on screen), `push` (within two
+  minutes of a `configUpdated` push), `boot` (first sync since the process started), else `periodic`. The counts
+  `appsToInstall` / `appsToRemove` are not sent yet.
+- **Applications.** `installed` / `updated` after the installer reports success (the version is read from the package
+  list, `previousVersion` is the one seen before the install began). `failed` for every failed attempt (download,
+  installer status, session error) with an `attempt` counter per package and target version. `removed` / `failed` for
+  an uninstall are decided by looking at the package list for up to 60 s, because the installer's answer to an
+  uninstall carries no package name.
+- **Push.** One `launcher.push.received` per push, before it is handled: the type (anything that is not a short token
+  becomes `other`), the byte size of the payload and `handled`. For `impressbox.cmd` also `cmdId`, read from the
+  unverified envelope only when it looks like an id; nothing else of the envelope. `transport` is not sent by this
+  build.
 
 Example of an event (payload shown as it is sent, a string):
 

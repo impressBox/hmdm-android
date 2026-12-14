@@ -25,13 +25,13 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 
 /** Small state files written whole and swapped in with a rename, so a crash leaves the old or the new file, never half. */
-final class StateFiles {
+public final class StateFiles {
 
     private StateFiles() {
     }
 
     /** The text of the file, null when it is missing or unreadable. */
-    static String read(File file) {
+    public static String read(File file) {
         try {
             if (!file.isFile()) {
                 return null;
@@ -43,7 +43,7 @@ final class StateFiles {
     }
 
     /** True when the new content is on disk. */
-    static boolean writeAtomic(File file, String content) {
+    public static boolean writeAtomic(File file, String content) {
         try {
             File dir = file.getAbsoluteFile().getParentFile();
             if (dir != null && !dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {

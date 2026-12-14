@@ -32,6 +32,9 @@ import android.util.Log;
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.adb.AdbSessionManager;
+import com.hmdm.launcher.impressbox.adb.AdbSessionService;
+import com.hmdm.launcher.impressbox.adb.OnOffSetting;
 import com.hmdm.launcher.util.LegacyUtils;
 import com.hmdm.launcher.util.RemoteLogger;
 import com.hmdm.launcher.util.Utils;
@@ -72,9 +75,6 @@ public class AdbKeeper {
     private static String lastState;
     private static String lastPolicyState;
     private static boolean firstCheck = true;
-    /** End of an open ADB session (epoch ms), 0 = none. Set by the adbSession command (P3.4); in memory only, so ADB is closed after a restart. */
-    private static volatile long sessionExpiresAtMs = 0;
-
     private AdbKeeper() {}
 
     /** Checks now and then every CHECK_INTERVAL_MS, on a background thread. Safe to call more than once. */
@@ -89,6 +89,14 @@ public class AdbKeeper {
         handler.post(new Runnable() {
             @Override
             public void run() {
+                // Judge the saved session against the boot first: closed after a device boot, kept after a launcher restart
+                if (!AdbSessionService.get(appContext).manager().isRestored()) {
+                    try {
+                        AdbSessionService.get(appContext).manager().restore();
+                    } catch (RuntimeException e) {
+                        Log.w(Const.LOG_TAG, "ADB: cannot restore the session: " + e.getMessage());
+                    }
+                }
                 ensure(appContext);
                 handler.postDelayed(this, CHECK_INTERVAL_MS);
             }
@@ -102,12 +110,29 @@ public class AdbKeeper {
 
     /** End of the open on-demand ADB session (epoch ms), 0 = none. For the status heartbeat. */
     public static long sessionExpiresAtMs() {
-        return sessionExpiresAtMs;
+        return AdbSessionService.currentExpiryMs();
     }
 
-    /** Opens (expiresAtMs in the future) or ends (0) the on-demand ADB session, and applies it now. */
+    /** Runs {@link #ensure} once after {@code delayMs} (the end of a session). No effect before {@link #start}. */
+    public static void scheduleEnsure(final Context context, long delayMs) {
+        Handler h = handler;
+        if (h == null) {
+            return;
+        }
+        final Context appContext = context.getApplicationContext();
+        h.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                ensure(appContext);
+            }
+        }, Math.max(0, delayMs) + 500);
+    }
+
+    /**
+     * Applies the on-demand ADB session now. The session itself (end time, kept on disk, closed at expiry and at boot)
+     * belongs to adb/AdbSessionManager, which this reads in {@link #ensure}; the manager calls this after it changed it.
+     */
     public static void setSession(Context context, long expiresAtMs) {
-        sessionExpiresAtMs = expiresAtMs;
         ensure(context);
     }
 
@@ -123,7 +148,23 @@ public class AdbKeeper {
             } catch (Exception e) {
                 Log.w(Const.LOG_TAG, "ADB: cannot read " + AdbPolicy.SETTING_MODE + ": " + e.getMessage());
             }
-            AdbPolicy.Decision decision = AdbPolicy.decide(modeSetting, sessionExpiresAtMs, System.currentTimeMillis(), firstCheck);
+            // The on-demand session (end at expiry, mode or remote_shell changed) and the dead-man rule (HMDM silent 6 h)
+            AdbSessionManager sessions = AdbSessionService.get(context).manager();
+            boolean sessionJudged = sessions.isRestored();
+            try {
+                sessions.tick(modeSetting, AdbSessionService.get(context).setting(OnOffSetting.REMOTE_SHELL));
+            } catch (RuntimeException e) {
+                Log.w(Const.LOG_TAG, "ADB: session check failed: " + e.getMessage());
+            }
+            boolean deadMan = false;
+            try {
+                deadMan = sessions.deadMan(modeSetting, AdbSessionService.get(context).setting(OnOffSetting.ADB_DEADMAN));
+            } catch (RuntimeException e) {
+                Log.w(Const.LOG_TAG, "ADB: dead-man check failed: " + e.getMessage());
+            }
+            // a session not yet judged against the boot is ignored (safe default): the first check closes ADB
+            AdbPolicy.Decision decision = AdbPolicy.decide(modeSetting, sessions.activeExpiryMs(), System.currentTimeMillis(),
+                    firstCheck && !sessionJudged, deadMan);
             firstCheck = false;
             if (!decision.adbOpen) {
                 close(context, decision);

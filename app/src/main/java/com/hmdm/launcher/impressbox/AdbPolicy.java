@@ -24,7 +24,10 @@ package com.hmdm.launcher.impressbox;
  * off        ADB closed, DISALLOW_DEBUGGING_FEATURES applied (again on every check).
  * on_demand  ADB closed, restriction applied, unless an open session with an expiry in the future exists.
  *            The session itself (adbSession command, P3.4) is an input: sessionExpiresAtMs. Right after boot
- *            any session is ignored, so ADB is closed at every boot.
+ *            any session is ignored, so ADB is closed at every boot. (The launcher keeps the session on disk and
+ *            judges it against the boot itself, see adb/AdbSessionManager.restore; atBoot is the safe default for a
+ *            check that runs before that.)
+ *            Dead-man rule (PLAN D3, setting adb_deadman): while HMDM has been silent for 6 hours ADB is open, also at boot.
  */
 public final class AdbPolicy {
 
@@ -90,11 +93,20 @@ public final class AdbPolicy {
      * @param atBoot              true on the first check after the device (or launcher) started
      */
     public static Decision decide(String setting, long sessionExpiresAtMs, long nowMs, boolean atBoot) {
+        return decide(setting, sessionExpiresAtMs, nowMs, atBoot, false);
+    }
+
+    /** As above; {@code deadMan} (HMDM silent for 6 hours, rule switched on) opens ADB in on_demand, also at boot. */
+    public static Decision decide(String setting, long sessionExpiresAtMs, long nowMs, boolean atBoot,
+                                  boolean deadMan) {
         Mode mode = parseMode(setting);
         switch (mode) {
             case OFF:
                 return new Decision(mode, false, "off");
             case ON_DEMAND:
+                if (deadMan) {
+                    return new Decision(mode, true, "deadman");
+                }
                 if (atBoot) {
                     return new Decision(mode, false, "boot");
                 }

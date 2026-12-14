@@ -69,6 +69,8 @@ public class PushNotificationProcessor {
 
     public static void process(PushMessage message, Context context) {
         RemoteLogger.log(context, Const.LOG_INFO, "Got Push Message, type " + message.getMessageType());
+        // impressBox: launcher.push.received event, type and size only (P1.3)
+        com.hmdm.launcher.impressbox.LauncherEvents.pushReceived(context, message);
         if (message.getMessageType().equals(PushMessage.TYPE_CONFIG_UPDATED)) {
             // Update local configuration
             ConfigUpdater.notifyConfigUpdate(context);
@@ -268,6 +270,8 @@ public class PushNotificationProcessor {
 
         try {
             String pkg = payload.getString("pkg");
+            // impressBox: launcher.app.removed / failed event after the package list is checked (P1.3)
+            com.hmdm.launcher.impressbox.LauncherEvents.appRemoveWatch(context, pkg, "push");
             InstallUtils.silentUninstallApplication(context, pkg);
             RemoteLogger.log(context, Const.LOG_INFO, "Uninstalled application: " + pkg);
         } catch (Exception e) {

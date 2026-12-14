@@ -15,19 +15,19 @@
  */
 package com.hmdm.launcher.impressbox.shell;
 
+import com.hmdm.launcher.impressbox.adb.OnOffSetting;
 import com.hmdm.launcher.impressbox.command.CommandCode;
 import com.hmdm.launcher.impressbox.command.CommandPolicy;
 import com.hmdm.launcher.impressbox.command.CommandResult;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /** Small decisions around {@code exec}, kept apart from Android so they can be tested. Pure Java. */
 public final class ShellRules {
 
     /** HMDM configuration setting that gates {@code exec} and {@code adbSession}. Default off. */
-    public static final String SETTING_REMOTE_SHELL = "remote_shell";
+    public static final String SETTING_REMOTE_SHELL = OnOffSetting.REMOTE_SHELL;
     public static final int DEFAULT_PORT = 5555;
     public static final int DEFAULT_TIMEOUT_SECONDS = 30;
     public static final int DEFAULT_MAX_OUTPUT = 65536;
@@ -37,13 +37,9 @@ public final class ShellRules {
     private ShellRules() {
     }
 
-    /** True for on, true, 1 (any case); absent, empty or anything else is off. */
+    /** True for on, true, 1 (any case); absent, empty or anything else is off. The same reading as adbSession's (P3.4). */
     public static boolean remoteShellOn(String value) {
-        if (value == null) {
-            return false;
-        }
-        String s = value.trim().toLowerCase(Locale.ROOT);
-        return s.equals("on") || s.equals("true") || s.equals("1");
+        return OnOffSetting.isOn(value);
     }
 
     /**

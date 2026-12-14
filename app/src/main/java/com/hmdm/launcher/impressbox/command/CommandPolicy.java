@@ -92,6 +92,15 @@ public final class CommandPolicy {
         TABLE.put(name, new Entry(name, level, minSdk, push, localApi, max, perSeconds, minInterval, readOnly));
     }
 
+    /**
+     * True when this run does not use the limit of its command: closing an ADB session ({@code adbSession} with
+     * {@code minutes} 0) must always be possible, however many sessions were opened this hour. Contract: "limit.exemptWhen".
+     */
+    public static boolean limitExempt(String cmd, com.fasterxml.jackson.databind.JsonNode args) {
+        return "adbSession".equals(cmd) && args != null && args.path("minutes").isInt()
+                && args.path("minutes").asInt(-1) == 0;
+    }
+
     /** The entry of a command, null when the name is not a command. */
     public static Entry get(String cmd) {
         return cmd == null ? null : TABLE.get(cmd);

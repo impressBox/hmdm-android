@@ -101,6 +101,44 @@ public class CommandExecutorTest {
         handlers.register(cmd, r -> CommandOutcome.done(CommandResult.ok("done " + r.cmd)));
     }
 
+    private CommandRequest adb(int minutes) {
+        return new CommandRequest("id-" + (++calls), "adbSession", mapper.createObjectNode().put("minutes", minutes),
+                "jump:anna", CallerType.PUSH);
+    }
+
+    @Test
+    public void aCloseOfAnAdbSessionDoesNotUseTheLimitAndIsNotBlockedByIt() {
+        ok("adbSession");
+        for (int i = 0; i < 6; i++) {
+            assertEquals(CommandCode.OK, executor.execute(adb(30), handlers).code);
+        }
+        CommandResult seventh = executor.execute(adb(30), handlers);
+        assertEquals("the limit of 6 an hour is used up", CommandCode.RATE_LIMITED, seventh.code);
+        for (int i = 0; i < 10; i++) {
+            assertEquals("close " + i, CommandCode.OK, executor.execute(adb(0), handlers).code);
+        }
+        assertEquals("closes did not take runs", CommandCode.RATE_LIMITED, executor.execute(adb(30), handlers).code);
+    }
+
+    @Test
+    public void aRefusedCloseDoesNotGiveBackARunOfAnOpen() {
+        handlers.register("adbSession", r -> CommandOutcome.done(CommandResult.of(
+                r.args.path("minutes").asInt() == 0 ? CommandCode.REFUSED : CommandCode.OK, "x")));
+        for (int i = 0; i < 6; i++) {
+            executor.execute(adb(30), handlers);
+        }
+        executor.execute(adb(0), handlers); // refused: refund would remove an open's run if it were not exempt
+        assertEquals(CommandCode.RATE_LIMITED, executor.execute(adb(30), handlers).code);
+    }
+
+    @Test
+    public void anOpenThatIsRefusedStillGivesItsRunBack() {
+        handlers.register("adbSession", r -> CommandOutcome.done(CommandResult.of(CommandCode.REFUSED, "adb_mode is off")));
+        for (int i = 0; i < 20; i++) {
+            assertEquals(CommandCode.REFUSED, executor.execute(adb(30), handlers).code);
+        }
+    }
+
     @Test
     public void aConfigurationGateAnswersBeforeThePrivilegeCheck() {
         // exec needs L2, the device has none, and the switch is off: the switch is what the caller must hear about
