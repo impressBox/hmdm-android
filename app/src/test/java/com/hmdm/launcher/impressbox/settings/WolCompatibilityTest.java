@@ -108,7 +108,7 @@ public class WolCompatibilityTest {
     public void whatWasArbitraryBeforeIsRefusedNow() {
         // a key without a Wake-on-LAN name, however it is spelled in wol_settings
         assertEquals(Verdict.NOT_LISTED, wol("global", "wifi_on", "0", OWNER_WSS).verdict);
-        assertEquals(Verdict.NOT_LISTED, wol("secure", "default_input_method", "x", OWNER_WSS).verdict);
+        assertEquals(Verdict.NOT_LISTED, wol("secure", "location_mode", "3", OWNER_WSS).verdict);
         assertEquals(Verdict.NOT_LISTED, wol("system", "screen_off_timeout", "1", OWNER_WSS).verdict);
         // a value that is not a plain token
         assertEquals(Verdict.BAD_VALUE, wol("global", "wake_on_lan", "1; rm -rf", OWNER_WSS).verdict);
