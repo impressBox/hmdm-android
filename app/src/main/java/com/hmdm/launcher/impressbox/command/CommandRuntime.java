@@ -63,6 +63,8 @@ public final class CommandRuntime {
                 new LimitTracker(new File(dir, "limits.txt")), pending, sink);
         // P3.3: reboot, startPlayer, restartPlayer
         PlayerCommands.register(context, pushHandlers, pending, sink);
+        // P4.1: setSetting (settings allow-list)
+        com.hmdm.launcher.impressbox.settings.SettingsCommands.register(context, pushHandlers);
     }
 
     public static synchronized CommandRuntime get(Context context) {

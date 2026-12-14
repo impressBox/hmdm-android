@@ -208,3 +208,9 @@ openssl dgst -sha256 -verify pub.pem -signature sig.bin in.bin   # Verified OK
 - Which device classes open a classic ADB TCP port for `adbSession`, and which reach L2, is known only after the
   lab tests. `getCapabilities` reports the truth per device.
 - The `setSetting` allow-list starts small on purpose. A new key is a change of the JSON, reviewed like code.
+- `wol_settings` (launcher setting of the Wake-on-LAN feature) goes through the same class. It still takes
+  `[global:|secure:|system:]key=value` items, but a key must have a Wake-on-LAN name (`wol`, `wake_on_lan`,
+  `lan_wake`, `network_standby`, `magic_packet`, ...) and the value must be a plain token of at most 64 characters
+  (`1`, `true`, `on`, `enable`, ...). Before this change any key could be written. A configuration that names a
+  vendor key without such a name is refused and shows up as `launcher.settings.refused` with source `wol`; check
+  the log server for it after the first rollout.
