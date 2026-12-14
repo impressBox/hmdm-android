@@ -1,6 +1,7 @@
 package com.hmdm.launcher.impressbox;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -105,6 +106,50 @@ public class ImpressboxVersionTest {
         assertTrue(rank(b10).compareTo(rank(b100)) < 0);
         assertTrue(rank(b100).compareTo(rank(rel2)) < 0);
         assertTrue(rank(ImpressboxVersion.compute("6.39", 1, null, null, null).name).compareTo(rank(rel2)) < 0);
+    }
+
+    private static ImpressboxVersion.Result lab(String ref, int run) {
+        return ImpressboxVersion.compute("6.39", 1, String.valueOf(run), "branch", ref, true);
+    }
+
+    @Test
+    public void labBuildHasLabInTheNameAndNoExtraDigits() {
+        assertEquals("6.39.1-zilvaras-lab.12", lab("zilvaras", 12).name);
+        assertEquals("6.39.1-build-lab.12", lab("123", 12).name);
+        assertEquals("6.39.1-local-lab.0", ImpressboxVersion.compute("6.39", 1, null, null, null, true).name);
+        for (String ref : new String[]{"zilvaras/hmdm-P0.3", "a1b2", "main", null}) {
+            String plain = branch(ref, 12).name;
+            String labName = lab(ref, 12).name;
+            assertTrue(labName, labName.contains("-lab."));
+            assertFalse(plain, plain.contains("-lab"));
+            assertEquals(rank(plain), rank(labName));
+            assertEquals(branch(ref, 12).code, lab(ref, 12).code);
+        }
+        assertEquals(branch("main", 5).name, ImpressboxVersion.compute("6.39", 1, "5", "branch", "main", false).name);
+    }
+
+    @Test
+    public void labBuildRanksBetweenReleasesLikeABranchBuild() {
+        String rel1 = "6.39.1";
+        String rel2 = "6.39.2";
+        assertTrue(rank(rel1).compareTo(rank(lab("zilvaras", 9).name)) < 0);
+        assertTrue(rank(lab("zilvaras", 9).name).compareTo(rank(lab("zilvaras", 10).name)) < 0);
+        assertTrue(rank(lab("zilvaras", 100).name).compareTo(rank(rel2)) < 0);
+        assertTrue(rank(ImpressboxVersion.compute("6.39", 1, null, null, null, true).name).compareTo(rank(rel2)) < 0);
+    }
+
+    @Test
+    public void labTagBuildIsRefused() {
+        for (String t : new String[]{"6.39.2", "v6.39.2", "garbage"}) {
+            try {
+                ImpressboxVersion.compute("6.39", 1, "7", "tag", t, true);
+                fail("lab tag accepted: " + t);
+            } catch (IllegalArgumentException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains("release"));
+            }
+        }
+        // a release tag still builds
+        assertEquals("6.39.2", ImpressboxVersion.compute("6.39", 1, "7", "tag", "6.39.2", false).name);
     }
 
     @Test

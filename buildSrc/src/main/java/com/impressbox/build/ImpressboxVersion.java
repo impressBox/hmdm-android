@@ -21,6 +21,10 @@ import java.util.Locale;
  *    so a branch build ranks above release R and below the next release R+1; a tag always outranks the
  *    branch builds made before it. Names have no digits, otherwise they would change the ranking.
  *    Local build:  line.R-local.0
+ *  - Lab build (COMMAND_BUILD_KIND=lab, review-1a L5): "-lab" goes into the name, after the label and before the
+ *    run number: line.R-name-lab.run, line.R-local-lab.0. "lab" has no digits, so the ranking is exactly that of the
+ *    same build without it. A tag build can never be a lab build: compute() refuses it (a lab APK must not carry
+ *    a release name, or it could be uploaded to the production application).
  */
 public final class ImpressboxVersion {
     public static final int CI_BASE = 1_000_000;
@@ -55,6 +59,13 @@ public final class ImpressboxVersion {
      * @param refName     GITHUB_REF_NAME, may be null
      */
     public static Result compute(String line, int lastRelease, String runNumber, String refType, String refName) {
+        return compute(line, lastRelease, runNumber, refType, refName, false);
+    }
+
+    /** As above; {@code lab} puts "-lab" in the name (digits unchanged) and is refused for a tag build. */
+    public static Result compute(String line, int lastRelease, String runNumber, String refType, String refName,
+                                 boolean lab) {
+        String mark = lab ? "-lab" : "";
         if (line == null || !line.matches("\\d+\\.\\d+")) {
             throw new IllegalArgumentException("line must be major.minor, got: " + line);
         }
@@ -62,7 +73,7 @@ public final class ImpressboxVersion {
             throw new IllegalArgumentException("lastRelease must be >= 0");
         }
         if (runNumber == null || runNumber.trim().isEmpty()) {
-            return new Result(LOCAL_CODE, line + "." + lastRelease + "-local.0");
+            return new Result(LOCAL_CODE, line + "." + lastRelease + "-local" + mark + ".0");
         }
         long run;
         try {
@@ -75,6 +86,10 @@ public final class ImpressboxVersion {
         }
         int code = (int) (CI_BASE + run);
         if ("tag".equals(refType)) {
+            if (lab) {
+                throw new IllegalArgumentException("a tag build must be a release build, but COMMAND_BUILD_KIND is lab"
+                        + " (remove -PcommandBuildKind=lab; lab APKs are built from branches only)");
+            }
             String t = refName == null ? "" : refName;
             if (t.startsWith("v")) {
                 t = t.substring(1);
@@ -85,7 +100,7 @@ public final class ImpressboxVersion {
             }
             return new Result(code, t);
         }
-        return new Result(code, line + "." + lastRelease + "-" + branchLabel(refName) + "." + run);
+        return new Result(code, line + "." + lastRelease + "-" + branchLabel(refName) + mark + "." + run);
     }
 
     /** Letters only, lower case, at most 20 characters; "build" if nothing is left. */
