@@ -198,13 +198,25 @@ public class RedactorTest {
         return OLD_URL.matcher(s).replaceAll("$1" + Matcher.quoteReplacement("***") + "@");
     }
 
+    /** True if sub is a subsequence of full (the characters of sub appear in full in the same order). */
+    private static boolean isSubsequence(String sub, String full) {
+        int j = 0;
+        for (int i = 0; i < full.length() && j < sub.length(); i++) {
+            if (full.charAt(i) == sub.charAt(j)) {
+                j++;
+            }
+        }
+        return j == sub.length();
+    }
+
     @Test
-    public void scannerGivesTheSameResultAsTheOldRegularExpressions() {
+    public void everythingTheOldRulesMaskedIsStillMaskedAndExtraMaskingHasItsOwnRules() {
         String[] pieces = {"password", "Password", "pin", "Pin", "PIN", "pinCode", "devicePin", "psk", "wifiPsk",
                 "mapping", "spinner", "token", "secret", "authorization", "passwd", "passphrase", "x", "abc", "A1",
                 "_", ".", "-", "=", ":", "=", " ", "  ", "\t", "\n", "\"", "'", ",", ";", "&", "Bearer", "bearer",
-                "Basic", "abcdefgh", "://", "http", "https", "user", "@", "/", "+", "1", "é"};
+                "Basic", "abcdefgh", "://", "http", "https", "user", "@", "/", "+", "1", "\u00e9"};
         Random rnd = new Random(20261214L);
+        int identical = 0;
         for (int i = 0; i < 40_000; i++) {
             StringBuilder sb = new StringBuilder();
             int len = 1 + rnd.nextInt(14);
@@ -212,7 +224,163 @@ public class RedactorTest {
                 sb.append(pieces[rnd.nextInt(pieces.length)]);
             }
             String in = sb.toString();
-            assertEquals("input: [" + in + "]", oldRedact(in), Redactor.redactText(in));
+            String old = oldRedact(in);
+            String now = Redactor.redactText(in);
+            // the characters the new rules leave are among those the old rules left, in the same order
+            assertTrue("input: [" + in + "] old [" + old + "] new [" + now + "]",
+                    isSubsequence(now.replace("***", ""), old.replace("***", "")));
+            // without a quote, an @ or an authorization name the new rules add nothing in this alphabet
+            String low = in.toLowerCase(java.util.Locale.ROOT);
+            if (in.indexOf('"') < 0 && in.indexOf('\'') < 0 && in.indexOf('@') < 0 && !low.contains("authorization")) {
+                assertEquals("input: [" + in + "]", old, now);
+                identical++;
+            }
         }
+        assertTrue("the identical-output branch ran " + identical + " times", identical > 5_000);
+    }
+
+    // ---- review-1b M5: names, schemes, values with spaces, unclosed quotes, URL userinfo, payload strings ----
+
+    @Test
+    public void extraCredentialNamesAreMasked() {
+        for (String name : new String[]{"api_key", "apikey", "api-key", "x-api-key", "X-Api-Key", "apiKey", "key", "Key",
+                "cookie", "set-cookie", "Set-Cookie", "sessionid", "session_id", "sessionId", "sig", "signature",
+                "X-Amz-Signature", "X-Amz-Credential", "credential", "auth", "PrivateKey", "private_key", "PresharedKey",
+                "PreSharedKey", "pre_shared_key", "wep_key0", "wep_key3", "psk"}) {
+            assertEquals(name, name + "=***&next=1", Redactor.redactText(name + "=s3cr3tvalue&next=1"));
+            assertEquals(name, "?" + name + "=***", Redactor.redactText("?" + name + "=abc123"));
+            assertEquals(name, name + ": ***", Redactor.redactText(name + ": abc123"));
+            assertEquals(name, "\"" + name + "\": ***", Redactor.redactText("\"" + name + "\": \"abc 123\""));
+        }
+    }
+
+    @Test
+    public void namesThatOnlyContainTheNewWordsAreKept() {
+        for (String k : new String[]{"keyCode", "keyboard", "keystore", "monkey", "turkey", "design", "signal", "sigterm",
+                "SIGSEGV", "author", "authority", "authentic", "KEYCODE_BACK", "keys", "authors"}) {
+            assertEquals(k, k + "=5", Redactor.redactText(k + "=5"));
+        }
+        assertEquals("accessKey=***", Redactor.redactText("accessKey=abc"));
+    }
+
+    @Test
+    public void credentialAfterAnyAuthorizationScheme() {
+        assertEquals("Authorization: ***", Redactor.redactText("Authorization: Token abc123"));
+        assertEquals("Authorization: ***", Redactor.redactText("Authorization: ApiKey abc123"));
+        assertEquals("Authorization: ***", Redactor.redactText("Authorization: Digest username=bob, realm=x, nonce=1"));
+        assertEquals("Authorization: ***", Redactor.redactText("Authorization: Negotiate YII="));
+        assertEquals("Proxy-Authorization: ***", Redactor.redactText("Proxy-Authorization: Basic abc"));
+        assertEquals("a Authorization: ***\nnext line", Redactor.redactText("a Authorization: Token abc\nnext line"));
+        assertEquals("authorization=*** tail", Redactor.redactText("authorization=Token abc123 tail"));
+        assertEquals("Authorization: ***", Redactor.redactText("Authorization: Bearer abcdefghijkl"));
+    }
+
+    @Test
+    public void headerStyleValuesWithSpacesGoToTheEndOfTheLine() {
+        assertEquals("Cookie: ***", Redactor.redactText("Cookie: a=b; c=d e"));
+        assertEquals("I/Net: Set-Cookie: ***\nI/Net: ok", Redactor.redactText("I/Net: Set-Cookie: sid=1; Path=/\nI/Net: ok"));
+        assertEquals("X-Api-Key: ***", Redactor.redactText("X-Api-Key: abc def"));
+        // other names keep the old rule: the value ends at the first blank
+        assertEquals("password: *** and more", Redactor.redactText("password: abc and more"));
+    }
+
+    @Test
+    public void unclosedQuotesGoToTheEndOfTheLine() {
+        assertEquals("password=***", Redactor.redactText("password=\"abc def"));
+        assertEquals("token=***\nnext", Redactor.redactText("token='abc def\nnext"));
+        assertEquals("pin=\"", Redactor.redactText("pin=\""));
+        assertEquals("password=*** x", Redactor.redactText("password=\"a b\" x"));
+    }
+
+    @Test
+    public void urlUserinfoRunsToTheLastAt() {
+        assertEquals("http://user:***@host/x", Redactor.redactText("http://user:p@ss@host/x"));
+        assertEquals("http://user:***@host/x", Redactor.redactText("http://user:p@s@s@host/x"));
+        assertEquals("a http://user:***@host b", Redactor.redactText("a http://user:p@w@host b"));
+        assertEquals("http://host/p?e=a@b", Redactor.redactText("http://host/p?e=a@b"));
+        assertEquals("http://user@host/x", Redactor.redactText("http://user@host/x"));
+        assertEquals("http://host:8080/x", Redactor.redactText("http://host:8080/x"));
+    }
+
+    @Test
+    public void hexdumpOfKeyMaterialIsMasked() {
+        assertEquals("wpa_supplicant: PSK (from passphrase) - hexdump(len=32): ***",
+                Redactor.redactText("wpa_supplicant: PSK (from passphrase) - hexdump(len=32): 3a b2 c4 d5 e6 f7"));
+        assertEquals("wlan0: PMK - hexdump(len=32): ***\nnext",
+                Redactor.redactText("wlan0: PMK - hexdump(len=32): 00 11 22 33\nnext"));
+        assertEquals("WPA: Group Key - hexdump_ascii(len=16): ***",
+                Redactor.redactText("WPA: Group Key - hexdump_ascii(len=16): 61 62 63"));
+        // not key material
+        String ssid = "wpa_supplicant: SSID - hexdump_ascii(len=4): 4d 79 41 50";
+        assertEquals(ssid, Redactor.redactText(ssid));
+        String bare = "hexdump(len=3): 01 02 03";
+        assertEquals(bare, Redactor.redactText(bare));
+    }
+
+    @Test
+    public void payloadStringsGoThroughTheTextRedactor() {
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("reason", "GET https://u:pw@host/x?api_key=abc failed");
+        m.put("pacUrl", "http://user:p@ss@proxy.example/pac");
+        java.util.Map<String, Object> inner = new java.util.LinkedHashMap<>();
+        inner.put("error", "token=zzz");
+        inner.put("count", 3);
+        m.put("nested", inner);
+        java.util.List<Object> list = new java.util.ArrayList<>();
+        list.add("password=xx");
+        list.add("fine");
+        java.util.Map<String, Object> inList = new java.util.LinkedHashMap<>();
+        inList.put("msg", "Authorization: Token abc");
+        list.add(inList);
+        m.put("items", list);
+        m.put("key", "adb_mode");
+        Redactor.redactTree(m);
+        assertEquals("GET https://u:***@host/x?api_key=*** failed", m.get("reason"));
+        assertEquals("http://user:***@proxy.example/pac", m.get("pacUrl"));
+        assertEquals("token=***", inner.get("error"));
+        assertEquals(3, inner.get("count"));
+        assertEquals("password=***", list.get(0));
+        assertEquals("fine", list.get(1));
+        assertEquals("Authorization: ***", inList.get("msg"));
+        // key names keep their old rule: "key" is not a secret key name of the tree
+        assertEquals("adb_mode", m.get("key"));
+    }
+
+    @Test
+    public void newRulesAreLinear() {
+        int n = 1 << 20;
+        assertLinear("at signs", repeat("@", n));
+        assertLinear("colons", repeat(":", n));
+        assertLinear("quotes", repeat("\"", n));
+        assertLinear("single quotes", repeat("'", n));
+        assertLinear("urls with colon and at", repeat("a://u:@", n / 7));
+        assertLinear("userinfo colons", repeat("a://u:", n / 6));
+        assertLinear("userinfo at signs", "http://u:" + repeat("@", n));
+        assertLinear("userinfo p@ss repeated", "http://u:" + repeat("p@", n / 2));
+        assertLinear("authorization repeated", repeat("Authorization:", n / 14));
+        assertLinear("authorization with scheme", repeat("Authorization: Token abc\n", n / 26));
+        assertLinear("authorization equals", repeat("authorization=Token abc ", n / 24));
+        assertLinear("authorization spaces", "Authorization=a" + repeat(" ", n));
+        assertLinear("cookie lines", repeat("Cookie: a=b c\n", n / 14));
+        assertLinear("api_key quotes", repeat("api_key=\"", n / 9));
+        assertLinear("key words", repeat("key ", n / 4));
+        assertLinear("key equals", repeat("key=", n / 4));
+        assertLinear("sig words", repeat("sig:", n / 4));
+        assertLinear("wep keys", repeat("wep_key0=\"", n / 10));
+        assertLinear("preshared names", repeat("pre_shared_", n / 11) + "key=1");
+        assertLinear("hexdump words", repeat("hexdump ", n / 8));
+        assertLinear("hexdump colons", repeat("hexdump:", n / 8));
+        assertLinear("hexdump then colon", repeat("hexdump ", n / 8) + ":");
+        assertLinear("psk hexdump lines", repeat("PSK hexdump(len=32): 3a b2\n", n / 28));
+        assertLinear("psk hexdump one line", "psk " + repeat("hexdump(len=32): 3a b2 ", n / 23));
+        assertLinear("base64 text", repeat("Zm9v+/YmFy=", n / 11));
+    }
+
+    @Test
+    public void newRulesStillMaskInsideAdversarialRuns() {
+        assertEquals("key=*** x", Redactor.redactText("key=a=a=a x"));
+        assertEquals("Authorization:***", Redactor.redactText("Authorization:Authorization:Authorization:"));
+        assertEquals("api_key=***", Redactor.redactText("api_key=\"::::"));
+        assertEquals("http://u:***@h", Redactor.redactText("http://u:@@@h"));
     }
 }

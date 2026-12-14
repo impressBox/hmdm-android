@@ -26,8 +26,10 @@ import java.util.regex.Pattern;
  *
  * Keys: the value of a key whose name contains password, passphrase, passwd, secret, token or authorization (any
  * case), or has psk, pin or pincode as one of its words (split at - _ . space, digits and camelCase: pin, pinCode,
- * pin_code, devicePin, PIN2; not mapping, spinner, skipping), becomes "***". Text: name=value and name: value pairs with such a name, Bearer and
- * Basic credentials and the password inside a URL.
+ * pin_code, devicePin, PIN2; not mapping, spinner, skipping), becomes "***". Text: name=value and name: value pairs with such a name
+ * (the text rules know more names than the key rule: api keys, cookies, signatures, private and preshared keys),
+ * credentials after any Authorization scheme word, Bearer and Basic credentials, the password inside a URL, and
+ * hexdump lines of key material. String values inside event payloads go through the text rules too.
  */
 public final class Redactor {
 
@@ -64,20 +66,31 @@ public final class Redactor {
         return false;
     }
 
-    /** Redacts, in place, the values of secret keys in every map of the tree. */
+    /**
+     * Redacts, in place, the values of secret keys in every map of the tree, and runs the text rules over every other
+     * string value (nested maps and lists too).
+     */
     @SuppressWarnings("unchecked")
     static void redactTree(Object node) {
         if (node instanceof Map) {
             for (Map.Entry<String, Object> e : ((Map<String, Object>) node).entrySet()) {
                 if (isSecretKey(e.getKey())) {
                     e.setValue(MASK);
+                } else if (e.getValue() instanceof String) {
+                    e.setValue(redactText((String) e.getValue()));
                 } else {
                     redactTree(e.getValue());
                 }
             }
         } else if (node instanceof List) {
-            for (Object o : (List<Object>) node) {
-                redactTree(o);
+            List<Object> list = (List<Object>) node;
+            for (int i = 0; i < list.size(); i++) {
+                Object o = list.get(i);
+                if (o instanceof String) {
+                    list.set(i, redactText((String) o));
+                } else {
+                    redactTree(o);
+                }
             }
         }
     }
@@ -97,6 +110,7 @@ public final class Redactor {
             return text;
         }
         String s = maskPairs(text, steps);
+        s = maskHexdumps(s, steps);
         s = SCHEME.matcher(s).replaceAll("$1$2" + Matcher.quoteReplacement(MASK));
         return maskUrlPasswords(s, steps);
     }
@@ -129,55 +143,129 @@ public final class Redactor {
      * letter (pinCode).
      */
     private static boolean isShortWord(String text, int k, int to, String word) {
-        if (k + 3 > to || !matchesAscii(text, k, word)) {
+        return isShortWord(text, k, to, word, false);
+    }
+
+    /**
+     * As above; strict: the word must not be followed by any letter at all (key, sig, auth: not keyCode, SIGSEGV,
+     * author).
+     */
+    private static boolean isShortWord(String text, int k, int to, String word, boolean strict) {
+        int len = word.length();
+        if (k + len > to || !matchesAscii(text, k, word)) {
             return false;
         }
         boolean left = k == 0 || !isAsciiLetter(text.charAt(k - 1))
-                || (text.charAt(k - 1) >= 'a' && text.charAt(k - 1) <= 'z' && text.charAt(k) == Character.toUpperCase(word.charAt(0))
-                && text.charAt(k + 1) == word.charAt(1) && text.charAt(k + 2) == word.charAt(2));
+                || (text.charAt(k - 1) >= 'a' && text.charAt(k - 1) <= 'z' && isCamelStart(text, k, word));
         if (!left) {
             return false;
         }
-        char next = k + 3 < text.length() ? text.charAt(k + 3) : ' ';
+        char next = k + len < text.length() ? text.charAt(k + len) : ' ';
+        if (strict) {
+            return !isAsciiLetter(next);
+        }
         return !(next >= 'a' && next <= 'z');
     }
 
-    /** True if text[from, to) holds password, passphrase, passwd, secret, token, authorization, or the word pin/psk. */
-    private static boolean hasSecretWord(String text, int from, int to) {
+    /** word starts a camelCase word at k: a capital first letter, the rest in lower case. */
+    private static boolean isCamelStart(String text, int k, String word) {
+        if (text.charAt(k) != Character.toUpperCase(word.charAt(0))) {
+            return false;
+        }
+        for (int i = 1; i < word.length(); i++) {
+            if (text.charAt(k + i) != word.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The parts (lower case) one after the other at k, optionally joined by one of _ - . ; ends at or before to. */
+    private static boolean matchesSeq(String text, int k, int to, String... parts) {
+        int pos = k;
+        for (int i = 0; i < parts.length; i++) {
+            if (i > 0 && pos < to) {
+                char c = text.charAt(pos);
+                if (c == '_' || c == '-' || c == '.') {
+                    pos++;
+                }
+            }
+            if (pos + parts[i].length() > to || !matchesAscii(text, pos, parts[i])) {
+                return false;
+            }
+            pos += parts[i].length();
+        }
+        return true;
+    }
+
+    /**
+     * 0: no secret word in text[from, to). 1: password, passphrase, passwd, secret, token, credential, signature,
+     * sessionid, private/preshared key, the word pin, psk, key or sig. 2: as 1 and header-style: authorization,
+     * cookie, api key, the word auth (the value of "Name: value" runs to the end of the line).
+     */
+    private static int secretKind(String text, int from, int to) {
+        int kind = 0;
         for (int k = from; k < to; k++) {
             switch (lower(text.charAt(k))) {
                 case 'p':
                     if (matchesAscii(text, k, "passw") && k + 5 <= to) {
                         if (matchesAscii(text, k, "password") && k + 8 <= to
                                 || matchesAscii(text, k, "passwd") && k + 6 <= to) {
-                            return true;
+                            kind = 1;
                         }
                     }
                     if (matchesAscii(text, k, "passphrase") && k + 10 <= to
-                            || isShortWord(text, k, to, "pin") || isShortWord(text, k, to, "psk")) {
-                        return true;
+                            || isShortWord(text, k, to, "pin") || isShortWord(text, k, to, "psk")
+                            || matchesSeq(text, k, to, "private", "key") || matchesSeq(text, k, to, "preshared", "key")
+                            || matchesSeq(text, k, to, "pre", "shared", "key")) {
+                        kind = 1;
                     }
                     break;
                 case 's':
-                    if (matchesAscii(text, k, "secret") && k + 6 <= to) {
-                        return true;
+                    if (matchesAscii(text, k, "secret") && k + 6 <= to || matchesAscii(text, k, "signature") && k + 9 <= to
+                            || matchesSeq(text, k, to, "session", "id") || isShortWord(text, k, to, "sig", true)) {
+                        kind = 1;
                     }
                     break;
                 case 't':
                     if (matchesAscii(text, k, "token") && k + 5 <= to) {
-                        return true;
+                        kind = 1;
+                    }
+                    break;
+                case 'k':
+                    if (isShortWord(text, k, to, "key", true)) {
+                        kind = 1;
+                    }
+                    break;
+                case 'c':
+                    if (matchesAscii(text, k, "cookie") && k + 6 <= to) {
+                        return 2;
+                    }
+                    if (matchesAscii(text, k, "credential") && k + 10 <= to) {
+                        kind = 1;
                     }
                     break;
                 case 'a':
-                    if (matchesAscii(text, k, "authorization") && k + 13 <= to) {
-                        return true;
+                    if (matchesAscii(text, k, "authorization") && k + 13 <= to || matchesSeq(text, k, to, "api", "key")
+                            || isShortWord(text, k, to, "auth", true)) {
+                        return 2;
                     }
                     break;
                 default:
                     break;
             }
         }
-        return false;
+        return kind;
+    }
+
+    /** Index of the first line break at or after from, or the length of the text. */
+    private static int lineEnd(String text, int from) {
+        int e = from;
+        int n = text.length();
+        while (e < n && text.charAt(e) != '\n' && text.charAt(e) != '\r') {
+            e++;
+        }
+        return e;
     }
 
     private static boolean isWs(char c) {
@@ -227,7 +315,8 @@ public final class Redactor {
             count(steps, 2 * (j - i)); // the run is read once here and once by the keyword search
             int from = i;
             i = j;
-            if (!hasSecretWord(text, from, j)) {
+            int kind = secretKind(text, from, j);
+            if (kind == 0) {
                 continue;
             }
             int p = j;
@@ -240,6 +329,7 @@ public final class Redactor {
             if (p >= n || (text.charAt(p) != '=' && text.charAt(p) != ':')) {
                 continue;
             }
+            char sep = text.charAt(p);
             p++;
             while (p < n && isWs(text.charAt(p))) {
                 p++;
@@ -254,15 +344,28 @@ public final class Redactor {
                 boolean none = c == '"' ? noDouble : noSingle;
                 int q = none ? -1 : text.indexOf(c, p + 1);
                 if (q < 0) {
-                    // no closing quote anywhere after this point: later attempts need not search again
+                    // no closing quote anywhere after this point: later attempts need not search again; the
+                    // value is taken to the end of the line
                     if (c == '"') {
                         noDouble = true;
                     } else {
                         noSingle = true;
                     }
+                    int e = lineEnd(text, p + 1);
+                    count(steps, e - p);
+                    if (e > p + 1) {
+                        end = e;
+                    }
                 } else {
                     end = q + 1;
                     count(steps, end - p);
+                }
+            } else if (kind == 2 && sep == ':') {
+                // header style (Authorization: Scheme credential, Cookie: a=b; c=d): the rest of the line
+                int e = lineEnd(text, p);
+                count(steps, e - p);
+                if (e > p) {
+                    end = e;
                 }
             } else {
                 int w = -1;
@@ -300,6 +403,21 @@ public final class Redactor {
                         end = e;
                     }
                 }
+                if (kind == 2 && end > 0 && end < n && (text.charAt(end) == ' ' || text.charAt(end) == '\t')) {
+                    // Authorization=Scheme credential: the credential after the scheme word
+                    int v = end;
+                    while (v < n && (text.charAt(v) == ' ' || text.charAt(v) == '\t')) {
+                        v++;
+                    }
+                    int e = v;
+                    while (e < n && !isValueEnd(text.charAt(e))) {
+                        e++;
+                    }
+                    count(steps, e - end);
+                    if (e > v) {
+                        end = e;
+                    }
+                }
             }
             if (end < 0) {
                 continue;
@@ -318,7 +436,103 @@ public final class Redactor {
     }
 
     /**
-     * scheme://user:password@ : the password is masked. Starts from each "://", walks back over the scheme, so the
+     * wpa_supplicant style key dumps: on a line with "hexdump" (hexdump(len=32): 3a b2 ..., hexdump_ascii(...)) whose
+     * text before it names key material (psk, pmk, ptk, gtk, key, pass, secret, token), everything after the colon
+     * is masked. One pass over the text; each line is read a constant number of times.
+     */
+    private static String maskHexdumps(String text, long[] steps) {
+        int n = text.length();
+        StringBuilder sb = null;
+        int copied = 0;
+        int lineStart = 0;
+        int seg = 0; // start of the text not yet checked for key words on this line
+        int stop = -1; // the first : or line end found by an earlier search; reused, so many "hexdump" words stay linear
+        int i = 0;
+        while (i < n) {
+            char c = text.charAt(i);
+            if (c == '\n' || c == '\r') {
+                lineStart = i + 1;
+                seg = lineStart;
+                i++;
+                continue;
+            }
+            if (lower(c) == 'h' && matchesAscii(text, i, "hexdump")) {
+                int colon = i + 7;
+                if (stop >= colon) {
+                    colon = stop;
+                } else {
+                    while (colon < n && text.charAt(colon) != ':' && text.charAt(colon) != '\n'
+                            && text.charAt(colon) != '\r') {
+                        colon++;
+                    }
+                    count(steps, colon - i);
+                    stop = colon;
+                }
+                if (colon < n && text.charAt(colon) == ':' && hasKeyWord(text, seg, i)) {
+                    int end = lineEnd(text, colon + 1);
+                    count(steps, end - colon);
+                    if (end > colon + 1) {
+                        if (sb == null) {
+                            sb = new StringBuilder(n);
+                        }
+                        sb.append(text, copied, colon + 1).append(' ').append(MASK);
+                        copied = end;
+                    }
+                    i = end;
+                    continue;
+                }
+                seg = i + 7;
+                i += 7;
+                continue;
+            }
+            i++;
+            count(steps, 1);
+        }
+        if (sb == null) {
+            return text;
+        }
+        return sb.append(text, copied, n).toString();
+    }
+
+    private static boolean hasKeyWord(String text, int from, int to) {
+        for (int k = from; k < to; k++) {
+            switch (lower(text.charAt(k))) {
+                case 'p':
+                    if (matchesAscii(text, k, "psk") || matchesAscii(text, k, "pmk") || matchesAscii(text, k, "ptk")
+                            || matchesAscii(text, k, "pass")) {
+                        return true;
+                    }
+                    break;
+                case 'g':
+                    if (matchesAscii(text, k, "gtk")) {
+                        return true;
+                    }
+                    break;
+                case 'k':
+                    if (matchesAscii(text, k, "key")) {
+                        return true;
+                    }
+                    break;
+                case 's':
+                    if (matchesAscii(text, k, "secret")) {
+                        return true;
+                    }
+                    break;
+                case 't':
+                    if (matchesAscii(text, k, "token")) {
+                        return true;
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * scheme://user:password@ : the password is masked, up to the last @ before the host (a password may hold @).
+     * Starts from each "://", walks back over the scheme, so the
      * work is proportional to the text.
      */
     private static String maskUrlPasswords(String text, long[] steps) {
@@ -347,6 +561,7 @@ public final class Redactor {
             if (s < 0) {
                 continue;
             }
+            // authority: up to the next / or blank; the userinfo ends at the LAST @ in it
             int u = c + 3;
             while (u < n && !isUserEnd(text.charAt(u))) {
                 u++;
@@ -357,13 +572,18 @@ public final class Redactor {
             }
             int pw = u + 1;
             int e = pw;
-            while (e < n && !isPasswordEnd(text.charAt(e))) {
+            int at = -1;
+            while (e < n && text.charAt(e) != '/' && !isWs(text.charAt(e))) {
+                if (text.charAt(e) == '@') {
+                    at = e;
+                }
                 e++;
             }
             count(steps, e - c);
-            if (e == pw || e >= n || text.charAt(e) != '@') {
+            if (at <= pw) {
                 continue;
             }
+            e = at;
             if (sb == null) {
                 sb = new StringBuilder(n);
             }
@@ -381,7 +601,5 @@ public final class Redactor {
         return c == '/' || c == ':' || c == '@' || isWs(c);
     }
 
-    private static boolean isPasswordEnd(char c) {
-        return c == '@' || c == '/' || isWs(c);
-    }
+
 }

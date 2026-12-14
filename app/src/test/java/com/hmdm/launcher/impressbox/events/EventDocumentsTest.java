@@ -262,6 +262,27 @@ public class EventDocumentsTest {
         assertTrue(msg.contains("https://u:***@host/x"));
     }
 
+    @Test
+    public void payloadStringsAreRedactedAsText() throws IOException {
+        Map<String, Object> inner = new java.util.LinkedHashMap<>();
+        inner.put("error", "refused https://u:pw@host/x?api_key=abc123 Authorization: Token t0k3n");
+        Map<String, Object> p = new java.util.LinkedHashMap<>();
+        p.put("reason", "password=hunter2 failed");
+        p.put("pacUrl", "http://user:p@ss@proxy/pac");
+        p.put("inner", inner);
+        p.put("list", java.util.Arrays.asList("token=zzz", "fine"));
+        p.put("key", "adb_mode");
+        JsonNode d = MAPPER.readTree(plainBuilder(new long[]{1}).event("launcher.cmd.received", "info", "m", p).json);
+        String json = d.get("action").get("payload").asText();
+        for (String secret : new String[]{"hunter2", "pw@", "p@ss", "abc123", "t0k3n", "zzz"}) {
+            assertFalse(secret + " in " + json, json.contains(secret));
+        }
+        JsonNode payload = MAPPER.readTree(json);
+        assertEquals("password=*** failed", payload.get("reason").asText());
+        assertEquals("fine", payload.get("list").get(1).asText());
+        assertEquals("adb_mode", payload.get("key").asText());
+    }
+
     // ---- payload -----------------------------------------------------------------------------------------------
 
     @Test
