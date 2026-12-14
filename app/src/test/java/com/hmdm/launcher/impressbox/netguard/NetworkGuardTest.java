@@ -54,7 +54,7 @@ public class NetworkGuardTest {
     private NetworkGuard guard;
 
     /** The device with a clock that only moves when the guard sleeps or probes. */
-    private static final class Fake implements NetworkGuard.Device {
+    private static class Fake implements NetworkGuard.Device {
         long now = T0;
         long elapsed = 500_000;
         long bootCount = 7;
@@ -134,7 +134,7 @@ public class NetworkGuardTest {
     }
 
     /** A change that records what the guard asked of it. */
-    private static final class Fx implements NetworkGuard.Change {
+    private static class Fx implements NetworkGuard.Change {
         final String kind;
         String captured = "{\"ssid\":\"old\"}";
         String refined;
@@ -199,14 +199,14 @@ public class NetworkGuardTest {
         Outcome o = guard.run("c1", fx, 90);
         assertEquals(Verdict.KEPT, o.verdict);
         assertEquals(CommandCode.OK, o.verdict.code);
-        assertEquals(1, o.probes);
+        assertEquals(2, o.probes); // two answers a few seconds apart
         assertEquals(1, fx.applied);
         assertTrue(dev.restored.isEmpty());
         assertFalse(store.exists());
         assertEquals(java.util.Arrays.asList(NetworkGuard.EVENT_STARTED, NetworkGuard.EVENT_APPLIED,
                 NetworkGuard.EVENT_KEPT), events.types);
         assertEquals("c1", events.payloads.get(2).get("cmdId"));
-        assertEquals(1, events.payloads.get(2).get("probes"));
+        assertEquals(2, events.payloads.get(2).get("probes"));
     }
 
     @Test
@@ -214,7 +214,7 @@ public class NetworkGuardTest {
         dev.okFromProbe = 6;
         Outcome o = guard.run("c1", new Fx("wifiAdd"), 90);
         assertEquals(Verdict.KEPT, o.verdict);
-        assertEquals(6, o.probes);
+        assertEquals(7, o.probes);
         assertTrue(dev.restored.isEmpty());
         assertFalse(store.exists());
     }
@@ -440,7 +440,7 @@ public class NetworkGuardTest {
         assertEquals(Verdict.KEPT, o.verdict);
         assertTrue(o.recovered);
         assertTrue(dev.restored.isEmpty());
-        assertEquals(1, dev.probes - before);
+        assertEquals(2, dev.probes - before);
         assertFalse(store.exists());
     }
 
@@ -569,6 +569,247 @@ public class NetworkGuardTest {
         assertFalse(store.exists());
         assertTrue(events.types.contains(NetworkGuard.EVENT_ABANDONED));
         assertNull(freshProcess().recover());
+    }
+
+    // --- two probes keep a change (review-1b U2) ------------------------------------------------------------
+
+    @Test
+    public void oneAnswerFollowedByASilenceDoesNotKeepTheChange() {
+        // probe 3 answers, probe 4 does not (the answer came from the old route), the rest answer from probe 5 on
+        final int[] n = {0};
+        NetworkGuard g = new NetworkGuard(store, new Fake() {
+            @Override
+            public boolean hmdmReachable() {
+                advance(PROBE_COST_MS);
+                n[0]++;
+                return n[0] == 3 || n[0] >= 6;
+            }
+        }, events);
+        Outcome o = g.run("c1", new Fx("setProxy"), 90);
+        assertEquals(Verdict.KEPT, o.verdict);
+        assertEquals(7, o.probes); // 3 ok, 4 failed, 5 failed, 6 ok, 7 ok
+    }
+
+    @Test
+    public void aSingleLateAnswerWithNoSecondOneRestores() {
+        final int[] n = {0};
+        NetworkGuard g = new NetworkGuard(store, new Fake() {
+            @Override
+            public boolean hmdmReachable() {
+                advance(PROBE_COST_MS);
+                n[0]++;
+                return n[0] == 1;
+            }
+        }, events);
+        Outcome o = g.run("c1", new Fx("setProxy"), 30);
+        assertEquals(Verdict.ROLLED_BACK, o.verdict);
+        assertFalse(store.exists());
+    }
+
+    // --- the pending record holds what apply learned, before the next system call ---------------------------
+
+    @Test
+    public void refinedStateIsOnDiskWhileApplyIsStillRunning() {
+        final AtomicReference<GuardRecord> seen = new AtomicReference<>();
+        NetworkGuard.Change change = new Fx("wifiAdd") {
+            @Override
+            public String apply(NetworkGuard.Progress progress) throws Exception {
+                progress.refine("{\"addedId\":11}");
+                seen.set(store.read());
+                throw new Exception("enableNetwork failed");
+            }
+        };
+        Outcome o = guard.run("c1", change, 90);
+        assertEquals(GuardRecord.PREPARED, seen.get().phase);
+        assertEquals("{\"addedId\":11}", seen.get().previous);
+        // the restore after the failed apply gets the refined state, not the captured one
+        assertEquals(Verdict.APPLY_FAILED, o.verdict);
+        assertEquals(java.util.Arrays.asList("wifiAdd:{\"addedId\":11}"), dev.restored);
+    }
+
+    @Test
+    public void recoveryAfterACrashRightAfterRefineUsesTheRefinedState() {
+        NetworkGuard.Change change = new Fx("wifiAdd") {
+            @Override
+            public String apply(NetworkGuard.Progress progress) throws Exception {
+                progress.refine("{\"addedId\":11}");
+                throw new Error("process killed");
+            }
+        };
+        try {
+            guard.run("c1", change, 90);
+        } catch (Error expected) {
+            // gone
+        }
+        Outcome o = freshProcess().recover();
+        assertEquals(Verdict.ROLLED_BACK, o.verdict);
+        assertEquals(java.util.Arrays.asList("wifiAdd:{\"addedId\":11}"), dev.restored);
+    }
+
+    @Test
+    public void failedRefineWriteFailsTheApply() {
+        NetworkGuard.Change change = new Fx("wifiAdd") {
+            @Override
+            public String apply(NetworkGuard.Progress progress) throws Exception {
+                // replace the record file by a non-empty directory so that the next write fails
+                assertTrue(file.delete());
+                assertTrue(file.mkdirs());
+                assertTrue(new File(file, "x").createNewFile());
+                progress.refine("{\"addedId\":3}");
+                return null;
+            }
+        };
+        Outcome o = guard.run("c1", change, 90);
+        assertEquals(Verdict.APPLY_FAILED, o.verdict);
+    }
+
+    // --- failed restore: retries inside the process (review-1b H2) ------------------------------------------
+
+    private static final class Sched implements NetworkGuard.Scheduler {
+        final List<Long> delays = new ArrayList<>();
+        final List<Runnable> tasks = new ArrayList<>();
+
+        @Override
+        public void schedule(long delayMs, Runnable task) {
+            delays.add(delayMs);
+            tasks.add(task);
+        }
+
+        void runNext() {
+            tasks.remove(0).run();
+        }
+    }
+
+    @Test
+    public void retryDelaysGrow() {
+        assertEquals(60_000L, NetworkGuard.retryDelayMs(0));
+        assertEquals(300_000L, NetworkGuard.retryDelayMs(1));
+        assertEquals(900_000L, NetworkGuard.retryDelayMs(2));
+        assertEquals(3_600_000L, NetworkGuard.retryDelayMs(3));
+        assertEquals(3_600_000L, NetworkGuard.retryDelayMs(50));
+    }
+
+    @Test
+    public void failedRestoreIsRetriedInTheProcessWithBackoffUntilItWorks() {
+        Sched sched = new Sched();
+        NetworkGuard g = new NetworkGuard(store, dev, events, sched);
+        dev.restoreFailsLeft = RESTORE_FAILS_FIRST_RUN;
+        Outcome o = g.run("c1", new Fx("setProxy"), 30);
+        assertEquals(Verdict.ROLLBACK_FAILED, o.verdict);
+        assertEquals(java.util.Arrays.asList(60_000L), sched.delays);
+        int errorsBefore = count(NetworkGuard.EVENT_RESTORE_FAILED);
+
+        // retry 1 fails, retry 2 fails: the next pauses are 5 and 15 minutes, an error event each time
+        dev.restoreFailsLeft = 2;
+        sched.runNext();
+        assertEquals(java.util.Arrays.asList(60_000L, 300_000L), sched.delays);
+        sched.runNext();
+        assertEquals(java.util.Arrays.asList(60_000L, 300_000L, 900_000L), sched.delays);
+        assertEquals(errorsBefore + 2, count(NetworkGuard.EVENT_RESTORE_FAILED));
+        assertTrue(store.exists());
+        // the retries do not use up the restarts
+        assertEquals(1, store.read().restoreAttempts);
+
+        sched.runNext(); // works now
+        assertFalse(store.exists());
+        assertEquals(NetworkGuard.EVENT_ROLLED_BACK, events.types.get(events.types.size() - 1));
+        assertEquals(1, dev.restored.size());
+        assertEquals(3, sched.delays.size()); // nothing new scheduled after the success
+    }
+
+    private static final int RESTORE_FAILS_FIRST_RUN = 99;
+
+    private int count(String type) {
+        int n = 0;
+        for (String t : events.types) {
+            if (t.equals(type)) {
+                n++;
+            }
+        }
+        return n;
+    }
+
+    @Test
+    public void retryBackoffReachesTheHourlyStep() {
+        Sched sched = new Sched();
+        NetworkGuard g = new NetworkGuard(store, dev, events, sched);
+        dev.restoreFailsLeft = 9999;
+        g.run("c1", new Fx("setProxy"), 30);
+        for (int i = 0; i < 5; i++) {
+            sched.runNext();
+        }
+        assertEquals(java.util.Arrays.asList(60_000L, 300_000L, 900_000L, 3_600_000L, 3_600_000L, 3_600_000L), sched.delays);
+    }
+
+    @Test
+    public void retryDoesNothingWhenTheRecordIsGone() {
+        Sched sched = new Sched();
+        NetworkGuard g = new NetworkGuard(store, dev, events, sched);
+        dev.restoreFailsLeft = 99;
+        g.run("c1", new Fx("setProxy"), 30);
+        store.clear();
+        dev.restoreFailsLeft = 0;
+        sched.runNext();
+        assertTrue(dev.restored.isEmpty());
+        assertEquals(1, sched.delays.size());
+    }
+
+    @Test
+    public void startUpRecoveryThatFailsAlsoSchedulesARetry() {
+        dev.restoreFailsLeft = 99;
+        guard.run("c1", new Fx("setPrivateDns"), 30);
+        Sched sched = new Sched();
+        NetworkGuard fresh = new NetworkGuard(new GuardStore(file), dev, events, sched);
+        Outcome o = fresh.recover();
+        assertEquals(Verdict.ROLLBACK_FAILED, o.verdict);
+        assertEquals(java.util.Arrays.asList(60_000L), sched.delays);
+        dev.restoreFailsLeft = 0;
+        sched.runNext();
+        assertFalse(store.exists());
+    }
+
+    @Test
+    public void blockedRestoreDoesNotBurnAStartAndStopsTryingAtOnce() {
+        final int[] calls = {0};
+        Sched sched = new Sched();
+        NetworkGuard g = new NetworkGuard(store, new Fake() {
+            @Override
+            public void restore(String kind, String previous) throws Exception {
+                calls[0]++;
+                throw new NetworkGuard.RestoreBlockedException("needs L1");
+            }
+        }, events, sched);
+        Outcome o = g.run("c1", new Fx("setPrivateDns"), 30);
+        assertEquals(Verdict.ROLLBACK_FAILED, o.verdict);
+        assertEquals(1, calls[0]); // not three tries
+        assertEquals(0, store.read().restoreAttempts);
+        assertEquals(java.util.Arrays.asList(60_000L), sched.delays);
+    }
+
+    @Test
+    public void recoveredRestoreWaitsForTheSystemToBeReady() {
+        final List<String> order = new ArrayList<>();
+        Fake d = new Fake() {
+            @Override
+            public void awaitReady(String kind) {
+                order.add("ready:" + kind);
+            }
+
+            @Override
+            public void restore(String kind, String previous) throws Exception {
+                order.add("restore");
+            }
+        };
+        Fx crash = new Fx("wifiAdd");
+        crash.applyDies = new Error("power cut");
+        try {
+            new NetworkGuard(store, d, events).run("c1", crash, 90);
+        } catch (Error expected) {
+            // gone
+        }
+        d.reboot(true);
+        new NetworkGuard(new GuardStore(file), d, events).recover();
+        assertEquals(java.util.Arrays.asList("ready:wifiAdd", "restore"), order);
     }
 
     @Test
