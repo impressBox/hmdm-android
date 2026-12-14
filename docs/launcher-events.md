@@ -20,7 +20,14 @@ launcher did, also when the player is dead.
 - Any 2xx answer means delivered. Otherwise the batch stays in the queue.
 - Flush every 60 s plus up to 5 s of random delay, at once when 50 documents wait, and before a deliberate reboot.
 - After a failure: wait 30 s, then double up to 300 s.
-- Launcher setting `elk_enabled` switches it per configuration.
+- Launcher setting `elk_enabled` switches it per configuration; `false` or `off` stops queuing and uploading.
+- Implementation: `impressbox/events/ElkUploader` (own thread, never the UI thread), `ElkHttpTransport`, glue
+  `impressbox/ElkLog`. The address is the build value `ELK_URL` (Gradle property `impressboxElkUrl`, CI variable
+  `IMPRESSBOX_ELK_URL`, see `docs/ci-runners.md`).
+- A 4xx answer (not 408, 429) means the server will not take this batch: it is dropped, counted, and the next
+  delivered batch is followed by a `warn` line "Log server refused N documents". 5xx, 408, 429, timeouts and
+  connection errors keep the batch and back off (30 s, doubling up to 300 s, plus up to 10 % random).
+- No network: nothing is sent. A metered network: at most one batch per 15 minutes.
 
 ## Document
 
@@ -196,8 +203,10 @@ sends one that long.
 ## Redaction
 
 - An argument that the remote commands contract marks secret is carried as `***`.
-- In `args` and `data`, the value of every other key whose name contains `password`, `passphrase`, `passwd`, `psk`,
-  `secret`, `token`, `pin` or `authorization` becomes `***` too.
+- In `args` and `data`, the value of every other key whose name contains `password`, `passphrase`, `passwd`,
+  `secret`, `token` or `authorization`, or has `psk`, `pin` or `pincode` as a whole word, becomes `***` too.
+  Words are split at `-`, `_`, `.`, digits and camelCase: `pin`, `pinCode`, `pin_code`, `devicePin` are masked,
+  `mapping` and `spinner` are not.
 - In `message` and in chunk text, the same is done to `name=value` pairs, bearer and basic credentials, and the
   password inside a URL. The command line of `exec` is logged as sent: no secret belongs in it.
 - Private keys, enrolment secrets, Wi-Fi passwords and push payloads are never written, redacted or not.

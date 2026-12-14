@@ -139,11 +139,15 @@ jobs:
           ORG_GRADLE_PROJECT_impressboxRequestSignature: ${{ secrets.IMPRESSBOX_REQUEST_SIGNATURE }}
           ORG_GRADLE_PROJECT_impressboxLibraryApiKey: ${{ secrets.IMPRESSBOX_LIBRARY_API_KEY }}
           ORG_GRADLE_PROJECT_impressboxVpnSecret: ${{ secrets.IMPRESSBOX_VPN_SECRET }}
+          # Log server address (repository VARIABLE, not a secret; empty = the launcher's log uploader is off)
+          ORG_GRADLE_PROJECT_impressboxElkUrl: ${{ vars.IMPRESSBOX_ELK_URL }}
         run: bash ./gradlew --no-daemon --stacktrace assembleImpressboxRelease
 
       - name: Build (unsigned)
         if: steps.signing.outputs.signed != 'true'
         shell: bash
+        env:
+          ORG_GRADLE_PROJECT_impressboxElkUrl: ${{ vars.IMPRESSBOX_ELK_URL }}
         run: bash ./gradlew --no-daemon --stacktrace assembleImpressboxRelease
 
       # Panels only accept an update signed with the key they were provisioned with: the impressbox

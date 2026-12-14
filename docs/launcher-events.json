@@ -123,7 +123,7 @@
   },
   "redaction": {
     "secretArgs": "An argument that the remote commands contract marks secret is carried as *** in args, whatever its value.",
-    "keys": "In args and data objects the value of every other key whose name contains password, passphrase, passwd, psk, secret, token, pin or authorization (any case) is replaced by *** too.",
+    "keys": "In args and data objects the value of every other key whose name contains password, passphrase, passwd, secret, token or authorization (any case), or has psk, pin or pincode as a whole word (names are split at - _ . digits and camelCase: pin, pinCode, pin_code, devicePin; not mapping, spinner), is replaced by *** too.",
     "text": "In message and in chunk data: name=value and name: value pairs with such a name, Bearer and Basic credentials, and the password of a URL are replaced the same way. The command line of exec is logged as sent: no secret belongs in it.",
     "never": "Private keys, enrolment secrets, Wi-Fi passwords and push payloads are never written to a document, redacted or not."
   },

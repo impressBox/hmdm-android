@@ -24,19 +24,35 @@ import java.util.regex.Pattern;
 /**
  * Redaction rules of docs/launcher-events.json ("redaction"). Pure Java.
  *
- * Keys: the value of a key whose name contains password, passphrase, passwd, psk, secret, token, pin or
- * authorization (any case) becomes "***". Text: name=value and name: value pairs with such a name, Bearer and
+ * Keys: the value of a key whose name contains password, passphrase, passwd, secret, token or authorization (any
+ * case), or has psk, pin or pincode as one of its words (split at - _ . space, digits and camelCase: pin, pinCode,
+ * pin_code, devicePin, PIN2; not mapping, spinner, skipping), becomes "***". Text: name=value and name: value pairs with such a name, Bearer and
  * Basic credentials and the password inside a URL.
  */
 final class Redactor {
 
     static final String MASK = "***";
 
-    private static final String[] SECRET_WORDS = {"password", "passphrase", "passwd", "psk", "secret", "token", "pin",
+    // Names matched anywhere inside a key
+    private static final String[] SECRET_PARTS = {"password", "passphrase", "passwd", "secret", "token",
             "authorization"};
+    // Short names matched only as a whole word of a key (a substring would hit "mapping", "spinner", "wipsk")
+    private static final String[] SECRET_TOKENS = {"psk", "pin", "pincode"};
+    private static final Pattern KEY_SPLIT = Pattern.compile(
+            "[^A-Za-z0-9]+|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])|(?<=[0-9])(?=[A-Za-z])");
+
+    // pin or psk as a word of a name: not inside a lower-case run (spinner, mapping), but after a lower-case letter
+    // when it starts a camelCase word (devicePin), and before a capital letter (pinCode)
+    private static final String WORD_PIN = wordPattern("pin");
+    private static final String WORD_PSK = wordPattern("psk");
+
+    private static String wordPattern(String w) {
+        String cap = Character.toUpperCase(w.charAt(0)) + w.substring(1);
+        return "(?:(?<![A-Za-z])" + w + "|(?-i:(?<=[a-z])" + cap + "))(?:(?![A-Za-z])|(?-i:(?=[A-Z])))";
+    }
 
     private static final Pattern PAIR = Pattern.compile(
-            "(?i)([A-Za-z0-9_.\\-]*(?:password|passphrase|passwd|psk|secret|token|authorization|(?<![A-Za-z])pin(?![A-Za-z]))[A-Za-z0-9_.\\-]*"
+            "(?i)([A-Za-z0-9_.\\-]*(?:password|passphrase|passwd|secret|token|authorization|" + WORD_PIN + "|" + WORD_PSK + ")[A-Za-z0-9_.\\-]*"
                     + "\"?\\s*[=:]\\s*)(\"[^\"]*\"|'[^']*'|(?:Bearer|Basic)\\s+[^\\s,;&\"']+|[^\\s,;&\"']+)");
     private static final Pattern SCHEME = Pattern.compile("(?i)\\b(Bearer|Basic)(\\s+)[A-Za-z0-9._~+/=\\-]{6,}");
     private static final Pattern URL_PASSWORD = Pattern.compile("(?i)(\\b[a-z][a-z0-9+.\\-]*://[^/\\s:@]+:)[^@/\\s]+@");
@@ -46,9 +62,17 @@ final class Redactor {
 
     static boolean isSecretKey(String key) {
         String k = key.toLowerCase(Locale.ROOT);
-        for (String w : SECRET_WORDS) {
+        for (String w : SECRET_PARTS) {
             if (k.contains(w)) {
                 return true;
+            }
+        }
+        for (String word : KEY_SPLIT.split(key)) {
+            String w = word.toLowerCase(Locale.ROOT);
+            for (String t : SECRET_TOKENS) {
+                if (w.equals(t)) {
+                    return true;
+                }
             }
         }
         return false;
