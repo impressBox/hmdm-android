@@ -251,7 +251,8 @@ public class EventQueueTest {
             }
         }
         assertTrue(reports > 100);
-        long bound = appended / maxBytes + 1;
+        // a document in a full queue costs its record line plus a trim line and a drop line: about twice its size
+        long bound = 2 * appended / maxBytes + 1;
         assertTrue("rewrites " + q.rewriteCount() + " bound " + bound, q.rewriteCount() <= bound);
         assertTrue(q.bytes() <= maxBytes);
         assertTrue("file " + queueFile().length(), queueFile().length() < 3 * maxBytes);

@@ -295,6 +295,10 @@ public final class EventQueue {
             return; // memory is ahead of the file; the next rewrite brings it back
         }
         byte[] b = text.getBytes(StandardCharsets.UTF_8);
+        File dir = file.getParentFile();
+        if (dir != null && !dir.isDirectory()) {
+            dir.mkdirs();
+        }
         try (FileOutputStream out = new FileOutputStream(file, true)) {
             out.write(b);
             fileBytes += b.length;
