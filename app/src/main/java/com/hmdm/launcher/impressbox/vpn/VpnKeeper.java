@@ -203,6 +203,8 @@ public class VpnKeeper {
                 return;
             }
             String publicKey = keyPair.getPublicKey().toBase64();
+            // The public key (never the private one) for the Writer, which reads it over ADB
+            VpnFiles.syncPublicKeyFile(context, keyPair);
             if (!publicKey.equals(loggedPublicKey)) {
                 RemoteLogger.log(context, Const.LOG_INFO, "VPN: device WireGuard public key " + publicKey);
                 loggedPublicKey = publicKey;

@@ -48,10 +48,7 @@ import javax.crypto.spec.SecretKeySpec;
  */
 public final class VpnEnrollment {
 
-    private static final long RECONFIRM_MS = 12 * 60 * 60 * 1000L;
-    // Do not hammer the registrar: at most one attempt per this interval unless nothing is cached yet
-    private static final long MIN_RETRY_MS = 30 * 60 * 1000L;
-    private static final long FIRST_RETRY_MS = 60 * 1000L;
+    // Timing and the 403/409 back-off: VpnEnrollmentRules
     private static final int TIMEOUT_MS = 15000;
 
     private static long lastAttempt;
@@ -90,18 +87,27 @@ public final class VpnEnrollment {
     public static synchronized Result get(Context context, String deviceId, String publicKey, boolean hubLost) {
         Result result = new Result();
         JSONObject cached = VpnFiles.readRegistration(context);
-        boolean usable = cached != null && publicKey.equals(cached.optString("public_key"))
-                && deviceId != null && deviceId.equals(cached.optString("device_id"))
-                && !TextUtils.isEmpty(cached.optString("address"));
-        long age = usable ? System.currentTimeMillis() - cached.optLong("time", 0) : Long.MAX_VALUE;
-        long sinceAttempt = System.currentTimeMillis() - lastAttempt;
+        VpnEnrollmentRules.Cached cachedRules = null;
+        if (cached != null) {
+            cachedRules = new VpnEnrollmentRules.Cached();
+            cachedRules.deviceId = cached.optString("device_id");
+            cachedRules.publicKey = cached.optString("public_key");
+            cachedRules.address = cached.optString("address");
+            cachedRules.timeMs = cached.optLong("time", 0);
+        }
+        VpnEnrollmentRules.Refusals refusals = readRefusals(context);
+        long now = System.currentTimeMillis();
+        // Rules (VpnEnrollmentRules): a cached tunnel for this key is kept even when only the number changed;
+        // 403/409 back off 30 min, 1 h, 2 h ... 12 h
+        VpnEnrollmentRules.Decision decision = VpnEnrollmentRules.decide(now, deviceId, publicKey, cachedRules,
+                hubLost, lastAttempt, refusals);
+        boolean usable = decision.useCached;
+        boolean renamed = decision.kind == VpnEnrollmentRules.Kind.RENAMED;
 
-        boolean due = !usable || age > RECONFIRM_MS || hubLost;
-        boolean allowed = sinceAttempt > (usable ? MIN_RETRY_MS : FIRST_RETRY_MS);
         if (TextUtils.isEmpty(deviceId)) {
             result.problem = "no device ID yet, cannot enroll";
-        } else if (due && allowed) {
-            lastAttempt = System.currentTimeMillis();
+        } else if (decision.attempt) {
+            lastAttempt = now;
             try {
                 result.attempted = true;
                 JSONObject answer = register(deviceId, publicKey);
@@ -111,8 +117,10 @@ public final class VpnEnrollment {
                 answer.put("device_id", deviceId);
                 answer.put("time", System.currentTimeMillis());
                 VpnFiles.writeRegistration(context, answer);
-                String message = "VPN: enrolled with the hub as " + answer.optString("address");
-                if (!usable || !answer.optString("address").equals(cached.optString("address"))) {
+                VpnFiles.writeRefusals(context, null);
+                String message = "VPN: enrolled with the hub as " + answer.optString("address")
+                        + (renamed ? " under the new number" : "");
+                if (!usable || renamed || !answer.optString("address").equals(cached.optString("address"))) {
                     RemoteLogger.log(context, Const.LOG_INFO, message);
                 }
                 cached = answer;
@@ -124,8 +132,14 @@ public final class VpnEnrollment {
                 if (e instanceof RegistrarException) {
                     result.httpStatus = ((RegistrarException) e).httpStatus;
                 }
+                VpnEnrollmentRules.Refusals after = VpnEnrollmentRules.afterFailure(refusals, deviceId, publicKey,
+                        result.httpStatus, System.currentTimeMillis());
+                if (after != refusals) {
+                    VpnFiles.writeRefusals(context, after);
+                }
+                // The cached registration is never removed by a failure, a refusal included
                 String message = "VPN: enrollment failed: " + e.getMessage()
-                        + (usable ? " (keeping the address from the last enrollment)" : "");
+                        + (usable ? " (keeping the tunnel from the last enrollment)" : "");
                 if (!message.equals(lastLogged)) {
                     RemoteLogger.log(context, Const.LOG_WARN, message);
                     lastLogged = message;
@@ -142,6 +156,20 @@ public final class VpnEnrollment {
             result.allowedIps = cached.optString("allowed_ips", null);
         }
         return result;
+    }
+
+    private static VpnEnrollmentRules.Refusals readRefusals(Context context) {
+        JSONObject o = VpnFiles.readRefusals(context);
+        if (o == null || o.optInt("count", 0) <= 0) {
+            return null;
+        }
+        VpnEnrollmentRules.Refusals r = new VpnEnrollmentRules.Refusals();
+        r.count = o.optInt("count");
+        r.lastMs = o.optLong("time", 0);
+        r.status = o.optInt("status", 0);
+        r.deviceId = o.optString("device_id");
+        r.publicKey = o.optString("public_key");
+        return r;
     }
 
     private static JSONObject register(String deviceId, String publicKey) throws Exception {
