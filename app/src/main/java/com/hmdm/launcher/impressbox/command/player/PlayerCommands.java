@@ -39,6 +39,8 @@ import com.hmdm.launcher.impressbox.command.CommandResult;
 import com.hmdm.launcher.impressbox.command.CommandRuntime;
 import com.hmdm.launcher.impressbox.command.EventSink;
 import com.hmdm.launcher.impressbox.command.HandlerRegistry;
+import com.hmdm.launcher.impressbox.command.BootInfo;
+import com.hmdm.launcher.impressbox.command.BootSnapshot;
 import com.hmdm.launcher.impressbox.command.PendingStore;
 import com.hmdm.launcher.json.ServerConfig;
 import com.hmdm.launcher.pro.KioskController;
@@ -96,8 +98,7 @@ public final class PlayerCommands {
                 try {
                     String pkg = playerPackage();
                     PlayerProbe probe = new PlayerProbe(context, pkg);
-                    Boolean fg = probe.foreground();
-                    playback.sample(SystemClock.elapsedRealtime(), probe.healthy() || Boolean.TRUE.equals(fg));
+                    playback.sample(SystemClock.elapsedRealtime(), playing(probe));
                     Thread.sleep(SAMPLE_EVERY_MS);
                 } catch (InterruptedException e) {
                     return;
@@ -118,7 +119,6 @@ public final class PlayerCommands {
     // ---- reboot
 
     private CommandOutcome reboot(CommandRequest r) {
-        long bootCount = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
         boolean rebootPending = false;
         for (PendingStore.Record rec : pending.all()) {
             if (PendingStore.AWAIT_REBOOT.equals(rec.awaiting)) {
@@ -127,12 +127,14 @@ public final class PlayerCommands {
         }
         // sample now so a player that is up at this moment counts
         PlayerProbe probe = new PlayerProbe(context, playerPackage());
-        playback.sample(SystemClock.elapsedRealtime(), probe.healthy() || Boolean.TRUE.equals(probe.foreground()));
-        RebootGate.Verdict v = RebootGate.check(bootCount, playback.playbackMs(SystemClock.elapsedRealtime()), rebootPending);
+        playback.sample(SystemClock.elapsedRealtime(), playing(probe));
+        RebootGate.Verdict v = RebootGate.check(playback.running(), playback.playbackMs(SystemClock.elapsedRealtime()),
+                rebootPending);
         if (!v.go()) {
             CommandCode code = v.kind == RebootGate.Kind.REFUSED ? CommandCode.REFUSED : CommandCode.FAILED;
             return CommandOutcome.done(CommandResult.of(code, v.message));
         }
+        BootSnapshot marker = BootInfo.now(context);
         String reason = r.args == null ? "" : r.args.path("reason").asText("");
         RemoteLogger.log(context, Const.LOG_INFO, "IBCMD reboot by " + r.actor + " reason=" + reason);
         // the executor writes the pending record after this method returns, so the reboot comes a little later
@@ -150,7 +152,13 @@ public final class PlayerCommands {
                 sink.emit(EventSink.WARN, CommandEvents.result(r.id, r.cmd, r.actor, null, failed));
             }
         }, "impressbox-reboot").start();
-        return CommandOutcome.awaitingReboot(bootCount, CommandRuntime.CLOCK.nowSeconds() + REBOOT_DEADLINE_SECONDS);
+        // the marker is written by the executor before the reboot call (2 s delay), so it also works without BOOT_COUNT
+        return CommandOutcome.awaitingReboot(marker, CommandRuntime.CLOCK.nowSeconds() + REBOOT_DEADLINE_SECONDS);
+    }
+
+    /** Running = health port answers and the player is not known to be behind another app. */
+    private static boolean playing(PlayerProbe probe) {
+        return probe.healthy() && !Boolean.FALSE.equals(probe.foreground());
     }
 
     // ---- startPlayer

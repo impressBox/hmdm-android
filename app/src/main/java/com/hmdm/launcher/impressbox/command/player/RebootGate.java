@@ -17,9 +17,11 @@
 package com.hmdm.launcher.impressbox.command.player;
 
 /**
- * The rules of the {@code reboot} command that the executor does not know: the 2-minute playback rule, a reboot that
- * is already on its way, and a device that cannot tell its boot count (then the result could never be confirmed, so
- * nothing is done). The 3-per-24-hours limit is the executor's.
+ * The rules of the {@code reboot} command that the executor does not know: a reboot that is already on its way, and the
+ * 2-minute rule. The rule protects a player that is running (up, healthy, in front) and was started less than two
+ * minutes ago; a player that is not running never blocks a reboot, because reboot is the way to revive a dead box.
+ * Whether the boot can be confirmed afterwards (BOOT_COUNT or not) is no reason to refuse. The 3-per-24-hours limit is
+ * the executor's.
  */
 public final class RebootGate {
 
@@ -45,17 +47,17 @@ public final class RebootGate {
     private RebootGate() {
     }
 
-    public static Verdict check(long bootCount, long playbackMs, boolean rebootPending) {
+    /**
+     * @param playerRunning the player is running now (health answers and it is in front)
+     * @param playbackMs    how long it has been running without a break, as far as the launcher saw
+     */
+    public static Verdict check(boolean playerRunning, long playbackMs, boolean rebootPending) {
         if (rebootPending) {
             return new Verdict(Kind.REFUSED, "a reboot is already waiting for its result");
         }
-        if (bootCount < 0) {
-            // BOOT_COUNT is missing on this build of Android: no way to see the boot afterwards
-            return new Verdict(Kind.FAILED, "the boot count is not available on this device, reboot not done");
-        }
-        if (playbackMs < MIN_PLAYBACK_MS) {
-            return new Verdict(Kind.REFUSED, "the player has been in front for " + (playbackMs / 1000)
-                    + " s since boot, at least " + (MIN_PLAYBACK_MS / 1000) + " s are needed between reboots");
+        if (playerRunning && playbackMs < MIN_PLAYBACK_MS) {
+            return new Verdict(Kind.REFUSED, "the player has been running for " + (playbackMs / 1000)
+                    + " s, at least " + (MIN_PLAYBACK_MS / 1000) + " s are needed between reboots");
         }
         return new Verdict(Kind.GO, "");
     }
