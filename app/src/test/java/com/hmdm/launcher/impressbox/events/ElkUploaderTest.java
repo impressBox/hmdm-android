@@ -602,12 +602,12 @@ public class ElkUploaderTest {
         for (int i = 1; i < 100; i++) {
             u.log("info", "storm " + i);
         }
-        assertEquals(90, u.handOffDropped());
+        assertEquals(89, u.handOffDropped()); // the first line left the hand-off when the worker took it
         release.countDown();
         assertTrue(waitFor(new java.util.concurrent.Callable<Boolean>() {
             @Override
             public Boolean call() {
-                return queue.size() == 10;
+                return queue.size() == 11;
             }
         }, 5000));
         assertEquals(ElkUploader.Outcome.SENT, u.flushOnce());
