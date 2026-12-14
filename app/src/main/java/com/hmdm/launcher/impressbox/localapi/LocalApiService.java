@@ -33,16 +33,26 @@ import android.util.Log;
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.command.CallerType;
+import com.hmdm.launcher.impressbox.command.CommandCode;
+import com.hmdm.launcher.impressbox.command.CommandOutcome;
+import com.hmdm.launcher.impressbox.command.CommandRequest;
+import com.hmdm.launcher.impressbox.command.CommandResult;
+import com.hmdm.launcher.impressbox.command.CommandRuntime;
+import com.hmdm.launcher.impressbox.command.HandlerRegistry;
 import com.hmdm.launcher.json.ServerConfig;
 import com.hmdm.launcher.util.LegacyUtils;
 import com.hmdm.launcher.util.RemoteLogger;
 import com.hmdm.launcher.util.Utils;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.impressbox.launcher.localapi.ILocalApi;
 
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
+import java.util.UUID;
 import java.util.Locale;
 import java.util.TimeZone;
 
@@ -114,10 +124,17 @@ public class LocalApiService extends Service {
 
     private Bundle runAllowed(String command, Bundle args, String caller) {
         int refusal = LocalApiRules.refusal(command, Build.VERSION.SDK_INT, Utils.isDeviceOwner(this));
-        Bundle result;
         if (refusal != LocalApi.OK) {
-            result = result(refusal, refusalMessage(refusal, command));
-        } else {
+            Bundle result = result(refusal, refusalMessage(refusal, command));
+            log(caller, command, args, result);
+            return result;
+        }
+        // Same executor as the signed push (impressbox/command): per-command limits, started/result events.
+        // The six commands keep their code here; the executor wraps them.
+        final Bundle[] own = new Bundle[1];
+        HandlerRegistry handlers = new HandlerRegistry(CommandRuntime.get(this).pushHandlers);
+        handlers.register(command, ignored -> {
+            Bundle result;
             try {
                 result = execute(command, args);
             } catch (SecurityException e) {
@@ -125,9 +142,66 @@ public class LocalApiService extends Service {
             } catch (Exception e) {
                 result = result(LocalApi.FAILED, e.getClass().getSimpleName() + ": " + e.getMessage());
             }
+            own[0] = result;
+            return CommandOutcome.done(toCommandResult(result));
+        });
+        CommandRequest request = new CommandRequest(UUID.randomUUID().toString(), command, argsToJson(args),
+                "localApi:" + caller, CallerType.LOCAL_API);
+        CommandResult outcome = CommandRuntime.get(this).executor().execute(request, handlers);
+        if (own[0] != null) {
+            return own[0]; // the command ran: its own answer, with its extra values
         }
-        log(caller, command, args, result);
+        Bundle result = result(outcome.code.number, outcome.message);
+        if (outcome.data.has("retryAfterSeconds")) {
+            result.putLong("retryAfterSeconds", outcome.data.get("retryAfterSeconds").asLong());
+        }
         return result;
+    }
+
+    private static CommandResult toCommandResult(Bundle bundle) {
+        int number = bundle.getInt(LocalApi.KEY_CODE);
+        CommandCode code = CommandCode.FAILED;
+        for (CommandCode c : CommandCode.values()) {
+            if (c.number == number) {
+                code = c;
+            }
+        }
+        ObjectNode data = new ObjectMapper().createObjectNode();
+        for (String key : bundle.keySet()) {
+            Object value = bundle.get(key);
+            if (LocalApi.KEY_CODE.equals(key) || LocalApi.KEY_MESSAGE.equals(key) || value == null) {
+                continue;
+            }
+            if (value instanceof Boolean) {
+                data.put(key, (Boolean) value);
+            } else if (value instanceof Integer) {
+                data.put(key, (Integer) value);
+            } else if (value instanceof Long) {
+                data.put(key, (Long) value);
+            } else {
+                data.put(key, String.valueOf(value));
+            }
+        }
+        return new CommandResult(code, bundle.getString(LocalApi.KEY_MESSAGE), data);
+    }
+
+    private static ObjectNode argsToJson(Bundle args) {
+        ObjectNode node = new ObjectMapper().createObjectNode();
+        if (args != null) {
+            for (String key : args.keySet()) {
+                Object value = args.get(key);
+                if (value instanceof Boolean) {
+                    node.put(key, (Boolean) value);
+                } else if (value instanceof Integer) {
+                    node.put(key, (Integer) value);
+                } else if (value instanceof Long) {
+                    node.put(key, (Long) value);
+                } else if (value != null) {
+                    node.put(key, String.valueOf(value));
+                }
+            }
+        }
+        return node;
     }
 
     private Bundle execute(String command, Bundle args) {
