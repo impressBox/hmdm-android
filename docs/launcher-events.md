@@ -58,8 +58,11 @@ is `v` (1). A reader ignores keys it does not know. Unknown values are left out;
 ## Identity
 
 - `hmdmNumber` and `serial` are in every document from the first one.
-- `deviceId` is the player's own id, a hash the launcher cannot compute. The player hands it over through the local
-  API; the launcher keeps it on disk, so it stays known when the player is dead or removed.
+- `deviceId` is the player's own id. The player hands it over through the local API (`setDeviceId`, P5.2); the launcher
+  keeps it on disk, so it stays known when the player is dead or removed, and it always wins. Until then the launcher
+  uses the id it computes itself from MAC, serial or Android ID (P1.11; right on Android 9 and older, often wrong on
+  Android 10+). The heartbeat's `deviceIdSource` says which one: `player`, `computed-mac`, `computed-serial` or
+  `computed-androidid`.
 - The CMS log view finds a device's documents by `deviceId` and accepts documents without `user`. A launcher
   document that carries `deviceId` therefore appears next to the player's with no server change.
 - Before `deviceId` is known, search by number: `source:"hmdm-launcher" AND hmdmNumber:"<number>"`.

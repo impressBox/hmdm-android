@@ -56,11 +56,20 @@ public class LocalApiRulesTest {
     }
 
     @Test
+    public void setDeviceIdNeedsNoDeviceOwnerButAndroid8() {
+        assertEquals(LocalApi.OK, LocalApiRules.refusal(LocalApi.SET_DEVICE_ID, 26, false));
+        assertEquals(LocalApi.OK, LocalApiRules.refusal(LocalApi.SET_DEVICE_ID, 34, true));
+        assertEquals(LocalApi.UNSUPPORTED, LocalApiRules.refusal(LocalApi.SET_DEVICE_ID, 25, false));
+        assertFalse(LocalApiRules.needsDeviceOwner(LocalApi.SET_DEVICE_ID));
+    }
+
+    @Test
     public void capabilitiesFollowAndroidLevelAndDeviceOwner() {
         assertEquals(LocalApiRules.COMMANDS, LocalApiRules.capabilities(33, true));
         assertEquals(Arrays.asList(LocalApi.GET_STATUS, LocalApi.SET_AUTO_TIME, LocalApi.REBOOT,
-                LocalApi.SET_SYSTEM_UPDATE_POLICY), LocalApiRules.capabilities(27, true));
-        assertEquals(Collections.singletonList(LocalApi.GET_STATUS), LocalApiRules.capabilities(34, false));
+                LocalApi.SET_SYSTEM_UPDATE_POLICY, LocalApi.SET_DEVICE_ID), LocalApiRules.capabilities(27, true));
+        // Without device owner only the commands that change nothing on the device remain
+        assertEquals(Arrays.asList(LocalApi.GET_STATUS, LocalApi.SET_DEVICE_ID), LocalApiRules.capabilities(34, false));
     }
 
     @Test

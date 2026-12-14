@@ -38,6 +38,8 @@ public final class PlayerDeviceId {
     public static final String ID_ALPHABET = "1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     public static final String PIN_ALPHABET = "1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
+    public static final int ID_LENGTH = 14;
+
     /** The placeholder Android returns instead of the real MAC. */
     public static final String PLACEHOLDER_MAC = "02:00:00:00:00:00";
 
@@ -90,6 +92,23 @@ public final class PlayerDeviceId {
         return id != null && !id.isEmpty();
     }
 
+    /**
+     * True for an ID the player itself reports through the local API (P5.2): exactly what getDeviceId produces, 14 characters of
+     * ID_ALPHABET (digits and upper-case letters). The player's error fallback "U-..." and anything else is refused, because
+     * manage would not find the device's logs under a made-up key anyway. No trimming: the player must send the exact string.
+     */
+    public static boolean validReported(String id) {
+        if (id == null || id.length() != ID_LENGTH) {
+            return false;
+        }
+        for (int i = 0; i < id.length(); i++) {
+            if (ID_ALPHABET.indexOf(id.charAt(i)) < 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** First valid input in the player's order, or null if none (the player then invents a random ID). */
     public static Seed seed(String mac, String serial, String androidId) {
         if (validMac(mac)) {
@@ -110,8 +129,8 @@ public final class PlayerDeviceId {
             return null;
         }
         byte[] hash = sha256(seed.value);
-        StringBuilder sb = new StringBuilder(14);
-        for (int i = hash.length - 14; i < hash.length; i++) {
+        StringBuilder sb = new StringBuilder(ID_LENGTH);
+        for (int i = hash.length - ID_LENGTH; i < hash.length; i++) {
             sb.append(ID_ALPHABET.charAt((hash[i] & 0xff) % ID_ALPHABET.length()));
         }
         return sb.toString();

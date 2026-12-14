@@ -29,7 +29,11 @@ this local API → `DevicePolicyManager`. The design and decisions are in impres
   | `setTime` | `epochMillis` | 9+ | Refused while automatic time is on. |
   | `reboot` | `reason` (optional) | 8+ | Answers OK, then reboots after 2 s. |
   | `setSystemUpdatePolicy` | `type` = automatic, windowed (`windowStart`, `windowEnd` in minutes), postpone, none | 8+ | |
+  | `setDeviceId` | `deviceId` (14 characters of 0-9 and A-Z) | 8+ | Added with P5.2. The player tells the launcher its own deviceId; the launcher keeps it on disk and uses it in every event instead of the one it computes. No device owner needed. `getStatus` also answers `deviceId` and `deviceIdSource` (`player`, `computed-mac`, `computed-serial`, `computed-androidid`). |
 
+- `setDeviceId` is a new command of `run()`, not a new AIDL method, so the interface and `apiVersion` 1 do not change:
+  an old launcher answers `UNKNOWN_COMMAND`, an old player never calls it, and `getCapabilities()` lists it only where it
+  exists. Details for the player team: `hmdm-parity/docs/player-note-deviceid.md`.
 - Every result has `code` and `message`. The codes are `OK`, `CALLER_NOT_ALLOWED`, `UNKNOWN_COMMAND`, `BAD_ARGUMENT`,
   `NOT_DEVICE_OWNER`, `UNSUPPORTED`, `MANAGED_BY_CONFIG`, `REFUSED` and `FAILED`.
 - **Logs:** every command that changes something, and every refusal, goes to the server log (`RemoteLogger`),

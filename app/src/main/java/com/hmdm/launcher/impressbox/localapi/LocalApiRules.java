@@ -37,7 +37,8 @@ final class LocalApiRules {
             LocalApi.SET_AUTO_TIME,
             LocalApi.SET_TIME,
             LocalApi.REBOOT,
-            LocalApi.SET_SYSTEM_UPDATE_POLICY));
+            LocalApi.SET_SYSTEM_UPDATE_POLICY,
+            LocalApi.SET_DEVICE_ID));
 
     // Android levels: 26 is the launcher's minSdk (Android 8); DevicePolicyManager.setTimeZone/setTime need 28 (Android 9)
     static final int SDK_LAUNCHER_MIN = 26;
@@ -59,7 +60,8 @@ final class LocalApiRules {
     }
 
     static boolean needsDeviceOwner(String command) {
-        return !LocalApi.GET_STATUS.equals(command);
+        // setDeviceId only stores a value of the (signature-checked) player; it changes nothing on the device
+        return !LocalApi.GET_STATUS.equals(command) && !LocalApi.SET_DEVICE_ID.equals(command);
     }
 
     /** OK when the command can run here, else the code that refuses it. */

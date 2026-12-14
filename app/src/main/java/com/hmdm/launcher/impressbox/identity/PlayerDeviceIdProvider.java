@@ -26,8 +26,11 @@ import android.util.Log;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.util.LegacyUtils;
 
+import java.io.File;
+
 /**
- * Computes the impress player's deviceId inside the launcher (P1.11), so every launcher event carries the key
+ * The impress player's deviceId inside the launcher: the value the player reports through the local API (P5.2, stored on disk,
+ * preferred), else one the launcher computes itself (P1.11). So every launcher event carries the key
  * manage uses to find logs. Call {@link #get(Context)} from the event builder / uploader (P1.2/P1.3):
  * {@code eventDocuments.setDeviceId(PlayerDeviceIdProvider.get(context))}. Null means "not computable yet"; events then go out without
  * deviceId, as before.
@@ -46,18 +49,62 @@ public final class PlayerDeviceIdProvider {
 
     private static final String TAG = "PlayerDeviceIdProvider";
     private static volatile PlayerDeviceId.Seed cached;
+    private static volatile String reported; // memory copy of the stored player value
+    private static volatile boolean reportedLoaded;
 
     private PlayerDeviceIdProvider() {}
 
-    /** The player's deviceId as the launcher computes it, or null if no input is valid. */
+    /**
+     * The deviceId for the launcher's events: the one the player reported (P5.2), else the computed one, else null.
+     * See {@link DeviceIdResolver}.
+     */
     public static String get(Context context) {
-        return PlayerDeviceId.deviceId(seed(context));
+        DeviceIdResolver.Choice choice = choice(context);
+        return choice == null ? null : choice.deviceId;
     }
 
-    /** Which input the ID came from; null if none. For the status heartbeat ("deviceIdSource"), to spot the Android ID boxes. */
-    public static PlayerDeviceId.Source source(Context context) {
-        PlayerDeviceId.Seed s = seed(context);
-        return s == null ? null : s.source;
+    /**
+     * Where the ID came from: "player", "computed-mac", "computed-serial" or "computed-androidid"; null if there is none. For
+     * the status heartbeat ("deviceIdSource"), to spot the boxes that still run on the computed Android ID.
+     */
+    public static String source(Context context) {
+        DeviceIdResolver.Choice choice = choice(context);
+        return choice == null ? null : choice.source;
+    }
+
+    /**
+     * Stores the deviceId the player reported through the local API; it wins over the computed one from now on and after a
+     * restart. The caller has checked the value with PlayerDeviceId.validReported. Returns false when it could not be stored.
+     */
+    public static synchronized boolean report(Context context, String deviceId) {
+        if (!store(context).write(deviceId, System.currentTimeMillis())) {
+            return false;
+        }
+        reported = deviceId;
+        reportedLoaded = true;
+        return true;
+    }
+
+    private static DeviceIdResolver.Choice choice(Context context) {
+        String player = reportedValue(context);
+        // The computed seed is only needed while the player has told us nothing
+        return DeviceIdResolver.choose(player, PlayerDeviceId.validReported(player) ? null : seed(context));
+    }
+
+    private static String reportedValue(Context context) {
+        if (!reportedLoaded) {
+            synchronized (PlayerDeviceIdProvider.class) {
+                if (!reportedLoaded) {
+                    reported = store(context).read();
+                    reportedLoaded = true;
+                }
+            }
+        }
+        return reported;
+    }
+
+    private static ReportedDeviceIdStore store(Context context) {
+        return new ReportedDeviceIdStore(new File(context.getFilesDir(), "impressbox/identity/player-device-id"));
     }
 
     private static PlayerDeviceId.Seed seed(Context context) {

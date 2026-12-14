@@ -499,6 +499,22 @@
       "results": {},
       "refuses": "MANAGED_BY_CONFIG as in launcher-local-api.json"
     },
+    "setDeviceId": {
+      "level": "none",
+      "minSdk": 26,
+      "callers": [
+        "localApi"
+      ],
+      "limit": {
+        "max": 30,
+        "perSeconds": 3600
+      },
+      "args": {
+        "deviceId": "String, required: exactly 14 characters of 0-9 and A-Z"
+      },
+      "results": "The results of setDeviceId in docs/launcher-local-api.json",
+      "note": "Local API only (the player tells the launcher its deviceId). Not a push command."
+    },
     "wifiAdd": {
       "level": "L0",
       "minSdk": 26,

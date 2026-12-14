@@ -149,6 +149,7 @@ asks (push, local API, first aid), and survive a reboot. A refused command does 
 | `setTime` | `epochMillis` | L0 | 9+ | 12 / h | `REFUSED` while automatic time is on |
 | `setTimeZone` | `zone` (IANA id or `auto`) | L0 | 9+ | 12 / h | `MANAGED_BY_CONFIG` while the configuration sets a fixed zone |
 | `setSystemUpdatePolicy` | as in the local API | L0 | 8+ | 12 / h | |
+| `setDeviceId` | `deviceId` (14 characters of 0-9 and A-Z) | none | 8+ | 30 / h | Local API only, not a push command: the player tells the launcher its deviceId |
 | `wifiAdd` | `ssid`, `security` = `open`, `wpa2-psk`, `wpa3-sae`; `passphrase` (secret); `hidden`; `connect`; `verifySeconds` | L0 | 8+ (`wpa3-sae`: 10+) | 6 / h | Network guard |
 | `setProxy` | `mode` = `none`, `manual`, `pac`; `host`, `port`, `exclusionList`; `pacUrl`; `verifySeconds` | L0 | 8+ | 6 / h | Network guard. No proxy credentials |
 | `setPrivateDns` | `mode` = `off`, `opportunistic`, `hostname`; `host`; `verifySeconds` | L0 (`off`: L1) | 10+ | 6 / h | Network guard |

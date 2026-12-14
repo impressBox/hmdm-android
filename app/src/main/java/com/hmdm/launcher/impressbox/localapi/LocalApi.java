@@ -47,6 +47,8 @@ public final class LocalApi {
     public static final String SET_TIME = "setTime";
     public static final String REBOOT = "reboot";
     public static final String SET_SYSTEM_UPDATE_POLICY = "setSystemUpdatePolicy";
+    /** Added with P5.2: the player tells the launcher its deviceId. Older launchers answer UNKNOWN_COMMAND. */
+    public static final String SET_DEVICE_ID = "setDeviceId";
 
     // Arguments
     public static final String ARG_ZONE = "zone";
@@ -56,6 +58,7 @@ public final class LocalApi {
     public static final String ARG_TYPE = "type";
     public static final String ARG_WINDOW_START = "windowStart";
     public static final String ARG_WINDOW_END = "windowEnd";
+    public static final String ARG_DEVICE_ID = "deviceId";
 
     // Result values
     public static final String RESULT_ZONE = "zone";
@@ -67,6 +70,9 @@ public final class LocalApi {
     public static final String RESULT_LOCAL_API_ZONE = "localApiZone";
     public static final String RESULT_SYSTEM_UPDATE_POLICY = "systemUpdatePolicy";
     public static final String RESULT_LAUNCHER_VERSION = "launcherVersion";
+    public static final String RESULT_DEVICE_ID = "deviceId";
+    public static final String RESULT_DEVICE_ID_SOURCE = "deviceIdSource";
+    public static final String RESULT_CHANGED = "changed";
 
     /** setTimeZone with this zone gives the zone back to automatic detection. */
     public static final String ZONE_AUTO = "auto";

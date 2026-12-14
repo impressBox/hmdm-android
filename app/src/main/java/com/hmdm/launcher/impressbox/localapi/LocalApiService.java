@@ -40,6 +40,9 @@ import com.hmdm.launcher.impressbox.command.CommandRequest;
 import com.hmdm.launcher.impressbox.command.CommandResult;
 import com.hmdm.launcher.impressbox.command.CommandRuntime;
 import com.hmdm.launcher.impressbox.command.HandlerRegistry;
+import com.hmdm.launcher.impressbox.identity.DeviceIdResolver;
+import com.hmdm.launcher.impressbox.identity.PlayerDeviceId;
+import com.hmdm.launcher.impressbox.identity.PlayerDeviceIdProvider;
 import com.hmdm.launcher.json.ServerConfig;
 import com.hmdm.launcher.util.LegacyUtils;
 import com.hmdm.launcher.util.RemoteLogger;
@@ -225,6 +228,8 @@ public class LocalApiService extends Service {
             case LocalApi.SET_SYSTEM_UPDATE_POLICY:
                 return setSystemUpdatePolicy(args.getString(LocalApi.ARG_TYPE),
                         args.getInt(LocalApi.ARG_WINDOW_START, -1), args.getInt(LocalApi.ARG_WINDOW_END, -1));
+            case LocalApi.SET_DEVICE_ID:
+                return setDeviceId(args.getString(LocalApi.ARG_DEVICE_ID));
             default:
                 return result(LocalApi.UNKNOWN_COMMAND, "unknown command " + command);
         }
@@ -246,6 +251,29 @@ public class LocalApiService extends Service {
         }
         result.putString(LocalApi.RESULT_SYSTEM_UPDATE_POLICY, describe(dpm().getSystemUpdatePolicy()));
         result.putString(LocalApi.RESULT_LAUNCHER_VERSION, BuildConfig.VERSION_NAME);
+        String deviceId = PlayerDeviceIdProvider.get(this);
+        if (deviceId != null) {
+            result.putString(LocalApi.RESULT_DEVICE_ID, deviceId);
+            result.putString(LocalApi.RESULT_DEVICE_ID_SOURCE, PlayerDeviceIdProvider.source(this));
+        }
+        return result;
+    }
+
+    /** P5.2: the player tells the launcher its deviceId; kept on disk, preferred over the computed one in every launcher event. */
+    private Bundle setDeviceId(String deviceId) {
+        if (!PlayerDeviceId.validReported(deviceId)) {
+            return result(LocalApi.BAD_ARGUMENT, LocalApi.ARG_DEVICE_ID + " must be exactly "
+                    + PlayerDeviceId.ID_LENGTH + " characters of 0-9 and A-Z");
+        }
+        boolean changed = !deviceId.equals(PlayerDeviceIdProvider.get(this))
+                || !DeviceIdResolver.SOURCE_PLAYER.equals(PlayerDeviceIdProvider.source(this));
+        if (!PlayerDeviceIdProvider.report(this, deviceId)) {
+            return result(LocalApi.FAILED, "the deviceId could not be stored");
+        }
+        Bundle result = result(LocalApi.OK, changed ? "deviceId stored" : "deviceId already known");
+        result.putString(LocalApi.RESULT_DEVICE_ID, deviceId);
+        result.putString(LocalApi.RESULT_DEVICE_ID_SOURCE, DeviceIdResolver.SOURCE_PLAYER);
+        result.putBoolean(LocalApi.RESULT_CHANGED, changed);
         return result;
     }
 

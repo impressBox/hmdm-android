@@ -41,7 +41,9 @@
         "configTimeZone": "String, absent when the HMDM configuration has none",
         "localApiZone": "String, absent when no zone was set through this API",
         "systemUpdatePolicy": "String: automatic | windowed <start>-<end> | postpone | none",
-        "launcherVersion": "String"
+        "launcherVersion": "String",
+        "deviceId": "String, absent while the launcher has none: the deviceId the launcher puts on its events (the player's own once reported, else computed)",
+        "deviceIdSource": "String, with deviceId: player | computed-mac | computed-serial | computed-androidid"
       }
     },
     "setTimeZone": {
@@ -92,6 +94,20 @@
       },
       "results": {},
       "refuses": "MANAGED_BY_CONFIG while the HMDM configuration sets a system update type other than the default"
+    },
+    "setDeviceId": {
+      "minSdk": 26,
+      "deviceOwner": false,
+      "args": {
+        "deviceId": "String, required: the player's own deviceId, exactly 14 characters of 0-9 and A-Z (the output of the player's getDeviceId). Nothing is trimmed or upper-cased."
+      },
+      "results": {
+        "deviceId": "String: the value now in use",
+        "deviceIdSource": "String: always player",
+        "changed": "boolean: false when the launcher already used this value from the player"
+      },
+      "refuses": "BAD_ARGUMENT for anything but 14 characters of 0-9 and A-Z (the player's error fallback U-... too). FAILED when the value cannot be written to disk.",
+      "note": "Added in P5.2 as a new command of run(), so the AIDL and apiVersion 1 stay as they are: an old launcher answers UNKNOWN_COMMAND, an old player never calls it. getCapabilities() lists it only on launchers that have it. The launcher keeps the value on disk and it beats the deviceId the launcher computes itself. The player calls it on start and whenever its deviceId changes; a repeated call with the same value is cheap (limit 30 / h). Same caller check as every command: the signing certificate allowlist."
     }
   }
 }

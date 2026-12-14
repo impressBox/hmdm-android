@@ -273,7 +273,7 @@ public class CommandVerifierTest {
             }
             assertEquals(e.getKey(), push, CommandSpecs.isPushCommand(e.getKey()));
         }
-        assertEquals(TestSupport.contract().get("commands").size(), 16);
+        assertEquals(TestSupport.contract().get("commands").size(), 17);
         assertNull(CommandSpecs.check("getStatus", new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()));
     }
 

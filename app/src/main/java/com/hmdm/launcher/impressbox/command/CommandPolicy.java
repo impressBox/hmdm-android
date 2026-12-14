@@ -76,6 +76,8 @@ public final class CommandPolicy {
         add("setAutoTime", Level.L0, 26, true, true, 12, HOUR, 0, false);
         add("setTime", Level.L0, 28, true, true, 12, HOUR, 0, false);
         add("setTimeZone", Level.L0, 28, true, true, 12, HOUR, 0, false);
+        // Local API only (P5.2): the player reports its deviceId on start and when it changes; the caller check is the signature
+        add("setDeviceId", Level.NONE, 26, false, true, 30, HOUR, 0, false);
         add("setSystemUpdatePolicy", Level.L0, 26, true, true, 12, HOUR, 0, false);
         add("wifiAdd", Level.L0, 26, true, false, 6, HOUR, 0, false);
         add("setProxy", Level.L0, 26, true, false, 6, HOUR, 0, false);
