@@ -233,11 +233,16 @@ android {
             //  versionCode: CI = 1,000,000 + run number (always grows, far above shipped 16390 and earlier CI 16391);
             //               local build = 16392 (installs over shipped 6.39, below every CI build).
             //  versionName: tag 6.39.N | branch 6.39.R-<name>.<run> (R = last release, name has no digits,
-            //               Headwind ranks by the digits) | local 6.39.R-local.0.
+            //               Headwind ranks by the digits) | local 6.39.R-local.0; lab builds: ...-<name>-lab.<run>.
+            //  A lab build (-PcommandBuildKind=lab) gets -lab in the name (digits unchanged) and is refused on a tag.
+            def kind = project.findProperty('commandBuildKind') ?: 'release'
+            if (kind != 'release' && kind != 'lab') {
+                throw new GradleException("commandBuildKind must be release or lab, got: " + kind)
+            }
             def ver = ImpressboxVersion.compute(impressboxVersionProps.getProperty('line'),
                     impressboxVersionProps.getProperty('lastRelease') as int,
                     System.getenv('GITHUB_RUN_NUMBER'), System.getenv('GITHUB_REF_TYPE'),
-                    System.getenv('GITHUB_REF_NAME'))
+                    System.getenv('GITHUB_REF_NAME'), kind == 'lab')
             versionCode ver.code
             versionName ver.name
             // Device ID = the hardware serial number (as Android returns it); never ask on the device.

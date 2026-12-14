@@ -77,6 +77,7 @@ public class StatusPayloadTest {
         s.bootCount = 212L;
         s.bootEpoch = 1797235158L;
         s.deviceOwner = true;
+        s.buildKind = "release";
         s.deviceIdSource = "player";
         s.level = "owner";
         s.permissions = Arrays.asList("READ_LOGS", "DUMP");

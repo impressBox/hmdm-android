@@ -96,7 +96,7 @@ without the MDM server's log rules. DEBUG goes out only while `elk_debug` is on.
 | `launcher.app.removed` | Application uninstalled | `pkg`, `version` |
 | `launcher.app.failed` | Each failed attempt | `pkg`, `operation`, `stage`, `targetVersion`, `reason`, `attempt` |
 | `launcher.push.received` | Every push message | `messageType`, `payloadBytes`, `handled`; never the payload |
-| `launcher.status` | Every 15 minutes and after boot | `bootEpoch`, `deviceIdSource`, `player`, `vpn`, `adb`, `storage`, `memory`, `level`, `permissions`, `homePackage`, `foregroundPackage`, `mdm`, `firstAid`, `queue` |
+| `launcher.status` | Every 15 minutes and after boot | `bootEpoch`, `buildKind`, `deviceIdSource`, `player`, `vpn`, `adb`, `storage`, `memory`, `level`, `permissions`, `homePackage`, `foregroundPackage`, `mdm`, `firstAid`, `queue` |
 | `launcher.vpn.enrolled` | Each enrolment result | `ok`, `address`, `publicKey`, `reason`, `attempt` |
 | `launcher.vpn.up` | Tunnel down → up | `address`, `alwaysOn`, `trigger`, `downForSec` |
 | `launcher.vpn.down` | Tunnel up → down | `reason`, `upForSec` |
