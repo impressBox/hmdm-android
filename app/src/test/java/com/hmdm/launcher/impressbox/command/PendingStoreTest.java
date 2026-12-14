@@ -126,4 +126,74 @@ public class PendingStoreTest {
         assertEquals(false, s.put(reboot("id-1", 1, 1)));
         assertEquals(0, s.all().size());
     }
+
+    private static PendingStore.Record marked(String id, long bootCount, long markerElapsed, long markerWall) {
+        return new PendingStore.Record(id, "reboot", "user:1", PendingStore.AWAIT_REBOOT, bootCount, 1000, 1300,
+                markerElapsed, markerWall);
+    }
+
+    @Test
+    public void rebootIsConfirmedWithoutBootCountByUptime() {
+        PendingStore s = new PendingStore(file());
+        long wall = 1_700_000_000_000L;
+        s.put(marked("id-1", -1, 600_000, wall)); // up 10 min at the marker
+        // 90 s later the box is up 40 s: it booted about 50 s after the marker
+        List<PendingStore.Due> due = new PendingStore(file()).resolve(
+                new BootSnapshot(-1, 40_000, wall + 90_000, "reboot,shell"), 1090);
+        assertEquals(1, due.size());
+        CommandResult r = due.get(0).result;
+        assertEquals(CommandCode.OK, r.code);
+        assertTrue(r.data.get("bootCount").isNull());
+        assertTrue(r.data.get("previousBootCount").isNull());
+        assertEquals("uptime", r.data.get("confirmedBy").asText());
+        assertEquals("reboot,shell", r.data.get("bootReason").asText());
+        assertEquals(50, r.data.get("downSeconds").asLong());
+    }
+
+    @Test
+    public void rebootIsConfirmedByBootEpochWhenUptimeIsLarger() {
+        PendingStore s = new PendingStore(file());
+        long wall = 1_700_000_000_000L;
+        s.put(marked("id-1", -1, 20_000, wall)); // up 20 s only
+        // later, up 500 s: more than the 20 s at the marker, but the boot epoch moved by 5 minutes
+        BootSnapshot now = new BootSnapshot(-1, 500_000, wall + 800_000, null);
+        List<PendingStore.Due> due = s.resolve(now, 1100);
+        assertEquals(1, due.size());
+        assertEquals("bootEpoch", due.get(0).result.data.get("confirmedBy").asText());
+        assertTrue(due.get(0).result.data.get("bootReason").isNull());
+        assertEquals(300, due.get(0).result.data.get("downSeconds").asLong());
+    }
+
+    @Test
+    public void sameBootIsNotConfirmedWithoutBootCount() {
+        PendingStore s = new PendingStore(file());
+        long wall = 1_700_000_000_000L;
+        s.put(marked("id-1", -1, 600_000, wall));
+        // 20 s later, same boot (epoch equal within a second)
+        assertEquals(0, s.resolve(new BootSnapshot(-1, 620_500, wall + 20_000, null), 1020).size());
+        assertEquals(1, s.all().size());
+    }
+
+    @Test
+    public void bootCountStillWinsAndNoBootIsFailedWithNullCount() {
+        PendingStore s = new PendingStore(file());
+        long wall = 1_700_000_000_000L;
+        s.put(marked("id-1", 41, 600_000, wall));
+        CommandResult r = s.resolve(new BootSnapshot(42, 10_000, wall + 60_000, null), 1060).get(0).result;
+        assertEquals("bootCount", r.data.get("confirmedBy").asText());
+        assertEquals(42, r.data.get("bootCount").asLong());
+
+        s.put(marked("id-2", -1, 600_000, wall));
+        CommandResult f = s.resolve(new BootSnapshot(-1, 700_000, wall + 100_000, null), 1301).get(0).result;
+        assertEquals(CommandCode.FAILED, f.code);
+        assertTrue(f.data.get("bootCount").isNull());
+    }
+
+    @Test
+    public void markerSurvivesARestart() {
+        new PendingStore(file()).put(marked("id-1", -1, 600_000, 1_700_000_000_000L));
+        PendingStore.Record r = new PendingStore(file()).all().get(0);
+        assertEquals(600_000, r.markerElapsedMs);
+        assertEquals(1_700_000_000_000L, r.markerWallMs);
+    }
 }
