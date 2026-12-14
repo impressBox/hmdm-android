@@ -40,6 +40,7 @@ public class CommandExecutorTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private final List<String> events = new ArrayList<>();
     private final List<Integer> levels = new ArrayList<>();
+    private final List<CommandEvent> all = new ArrayList<>();
     private long now = 100_000;
     private int sdk = 34;
     private boolean owner = true;
@@ -81,9 +82,10 @@ public class CommandExecutorTest {
             }
         };
         executor = new CommandExecutor(env, () -> now, new LimitTracker(new File(tmp.getRoot(), "limits.txt")),
-                new PendingStore(new File(tmp.getRoot(), "pending.json")), (level, line) -> {
-            levels.add(level);
-            events.add(line);
+                new PendingStore(new File(tmp.getRoot(), "pending.json")), e -> {
+            levels.add(e.level);
+            events.add(e.line);
+            all.add(e);
         });
     }
 
@@ -259,9 +261,10 @@ public class CommandExecutorTest {
     public void readOnlyCommandThatWorkedStaysInLogcat() {
         ok("getStatus");
         executor.execute(req("getStatus", CallerType.LOCAL_API), handlers);
-        assertEquals(2, events.size());
-        assertEquals(Integer.valueOf(EventSink.DEBUG), levels.get(0));
-        assertEquals(Integer.valueOf(EventSink.DEBUG), levels.get(1));
+        assertEquals("received, started, result", 3, events.size());
+        for (Integer level : levels) {
+            assertEquals(Integer.valueOf(EventSink.DEBUG), level);
+        }
     }
 
     @Test
@@ -312,7 +315,7 @@ public class CommandExecutorTest {
                 return "owner";
             }
         }, () -> now, new LimitTracker(new File(tmp.getRoot(), "l.txt")),
-                new PendingStore(new File(blocker, "pending.json")), (level, line) -> events.add(line));
+                new PendingStore(new File(blocker, "pending.json")), e -> events.add(e.line));
         handlers.register("reboot", r -> CommandOutcome.awaitingReboot(1, now + 300));
         assertEquals(CommandCode.FAILED, executor.execute(push("reboot"), handlers).code);
     }
@@ -338,5 +341,91 @@ public class CommandExecutorTest {
         CommandResult r = new CommandResult(CommandCode.OK, big.toString(), data);
         assertEquals(CommandResult.MAX_MESSAGE, r.message.length());
         assertTrue(r.data.get("truncated").asBoolean());
+    }
+
+    @Test
+    public void documentsCarryCmdIdActorViaAndResultCode() throws Exception {
+        ok("reboot");
+        executor.execute(push("reboot"), handlers);
+        assertEquals(2, all.size());
+        CommandEvent started = all.get(0);
+        assertEquals("launcher.cmd.started", started.type);
+        assertEquals("id-1", started.payload.get("cmdId"));
+        assertEquals("reboot", started.payload.get("cmd"));
+        assertEquals("user:1", started.payload.get("actor"));
+        assertEquals("push", started.payload.get("via"));
+        CommandEvent result = all.get(1);
+        assertEquals("launcher.cmd.result", result.type);
+        assertEquals("info", result.severity);
+        assertEquals("id-1", result.payload.get("cmdId"));
+        assertEquals(0, result.payload.get("code"));
+        assertEquals("OK", result.payload.get("codeName"));
+        assertEquals("done reboot", result.payload.get("message"));
+        assertTrue(((Long) result.payload.get("durationMs")) >= 0);
+        assertTrue(result.logLine);
+        assertFalse("started has no devicelog line", started.logLine);
+    }
+
+    @Test
+    public void aLocalApiCommandAlsoGivesReceivedWithItsCaller() {
+        ok("setTimeZone");
+        executor.execute(new CommandRequest("id-9", "setTimeZone", mapper.createObjectNode().put("zone", "UTC"),
+                "localApi:com.impressplayer", CallerType.LOCAL_API), handlers);
+        assertEquals(3, all.size());
+        CommandEvent received = all.get(0);
+        assertEquals("launcher.cmd.received", received.type);
+        assertEquals("localApi", received.payload.get("via"));
+        assertEquals("com.impressplayer", received.payload.get("caller"));
+        assertFalse(received.payload.containsKey("iat"));
+        assertFalse(received.logLine);
+    }
+
+    @Test
+    public void aRefusalResultIsAWarnDocumentWithItsCode() {
+        owner = false;
+        ok("reboot");
+        executor.execute(push("reboot"), handlers);
+        assertEquals(1, all.size());
+        assertEquals("warn", all.get(0).severity);
+        assertEquals("NOT_DEVICE_OWNER", all.get(0).payload.get("codeName"));
+    }
+
+    @Test
+    public void aFailedResultIsAnErrorDocument() {
+        handlers.register("reboot", r -> CommandOutcome.done(CommandResult.of(CommandCode.FAILED, "x")));
+        executor.execute(push("reboot"), handlers);
+        assertEquals("error", all.get(1).severity);
+    }
+
+    @Test
+    public void aSecretArgumentNeverReachesAnyDocument() throws Exception {
+        ok("wifiAdd");
+        ObjectNode args = mapper.createObjectNode();
+        args.put("ssid", "lab");
+        args.put("passphrase", "hunter2");
+        executor.execute(new CommandRequest("id-x", "wifiAdd", args, "user:1", CallerType.LOCAL_API), handlers);
+        for (CommandEvent e : all) {
+            assertFalse(e.payload.toString(), e.payload.toString().contains("hunter2"));
+            assertFalse(e.line, e.line.contains("hunter2"));
+        }
+        java.util.Map<?, ?> a = (java.util.Map<?, ?>) all.get(0).payload.get("args");
+        assertEquals("***", a.get("passphrase"));
+        assertEquals("lab", a.get("ssid"));
+    }
+
+    @Test
+    public void aPendingResultIsConfirmedByEffectAndKeepsVia() throws Exception {
+        handlers.register("reboot", r -> CommandOutcome.awaitingReboot(41, now + 300));
+        executor.execute(push("reboot"), handlers);
+        build();
+        now += 120;
+        assertEquals(1, executor.resolvePending(42));
+        CommandEvent result = all.get(all.size() - 1);
+        assertEquals("launcher.cmd.result", result.type);
+        assertEquals("id-1", result.payload.get("cmdId"));
+        assertEquals("user:1", result.payload.get("actor"));
+        assertEquals("push", result.payload.get("via"));
+        assertEquals(Boolean.TRUE, result.payload.get("confirmedByEffect"));
+        assertEquals(120_000L, result.payload.get("durationMs"));
     }
 }

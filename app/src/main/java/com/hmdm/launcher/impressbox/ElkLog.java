@@ -21,6 +21,7 @@ import android.net.NetworkCapabilities;
 
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.command.CommandEvents;
 import com.hmdm.launcher.impressbox.events.ElkFilter;
 import com.hmdm.launcher.impressbox.events.ElkHttpTransport;
 import com.hmdm.launcher.impressbox.events.ElkUploader;
@@ -58,9 +59,36 @@ public final class ElkLog {
         return !BuildConfig.ELK_URL.isEmpty();
     }
 
+    /**
+     * Queues one structured event (docs/launcher-events.json). Never throws and never blocks on a file or the
+     * network; a no-op while the build has no address or elk_enabled is off.
+     */
+    public static void event(Context context, String type, String severity, String message,
+                             java.util.Map<String, Object> payload) {
+        if (!isConfigured() || context == null || type == null) {
+            return;
+        }
+        try {
+            SettingsHelper settings = SettingsHelper.getInstance(context);
+            if (!ElkFilter.setting(settings.getAppPreference(context.getPackageName(), SETTING_ENABLED), true)) {
+                return;
+            }
+            ElkUploader u = uploader(context);
+            if (u != null) {
+                u.event(type, severity, message, payload);
+            }
+        } catch (RuntimeException ignored) {
+            // logging must never break the caller
+        }
+    }
+
     /** Called by RemoteLogger.log for every line. Never throws and never blocks on a file or the network. */
     public static void onLog(Context context, int level, String message) {
         if (!isConfigured() || context == null || message == null) {
+            return;
+        }
+        // command results and refusals have a document of their own (launcher.cmd.*); the line is for the devicelog
+        if (CommandEvents.isDocumentedLine(message)) {
             return;
         }
         try {

@@ -173,6 +173,29 @@ public final class ElkUploader {
         }
     }
 
+    /**
+     * Queues one structured event (action.type and payload as in docs/launcher-events.json). Returns at once; the
+     * file write happens on the worker thread. The time is taken now.
+     */
+    public void event(final String type, final String severity, final String message,
+                      final java.util.Map<String, Object> payload) {
+        final long ts = clock.nowMs();
+        try {
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    if (!conditions.enabled()) {
+                        return;
+                    }
+                    queue.append(documents.current().event(type, severity, message, payload, ts, false));
+                    afterAppend();
+                }
+            });
+        } catch (RuntimeException rejected) {
+            // stopped: the event is lost, which is fine at shutdown
+        }
+    }
+
     /** Documents of the queue delivered (2xx) since this object was made. */
     public long sentDocuments() {
         return sentDocuments;

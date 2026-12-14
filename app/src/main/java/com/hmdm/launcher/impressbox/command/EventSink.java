@@ -16,11 +16,11 @@
 
 package com.hmdm.launcher.impressbox.command;
 
-/** Where command events go. The launcher writes them through RemoteLogger until the events queue (P1.1) takes over. */
+/** Where command events go: the events pipeline (docs/launcher-events.json) and one devicelog line, see DocumentSink. */
 public interface EventSink {
     int DEBUG = 0;
     int INFO = 1;
     int WARN = 2;
 
-    void emit(int level, String line);
+    void emit(CommandEvent event);
 }

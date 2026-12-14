@@ -40,15 +40,15 @@ public final class CommandPush {
             if (v.step >= 1 && v.step <= 2) {
                 // nothing of the payload is trusted: key id, length and hash only, at most 10 per hour
                 if (rt.refusalLimiter.allow(CommandRuntime.CLOCK.nowSeconds())) {
-                    rt.sink.emit(EventSink.WARN, CommandEvents.rejected(payload, kid, v.step));
+                    rt.sink.emit(CommandEvents.rejected(payload, kid, v.step, rt.refusalLimiter.takeSuppressed()));
                 }
             } else {
-                rt.sink.emit(EventSink.WARN, CommandEvents.receivedRefused(v, kid));
+                rt.sink.emit(CommandEvents.receivedRefused(v, kid));
             }
             return;
         }
         CommandRequest request = CommandRequest.of(v.command);
-        rt.sink.emit(EventSink.INFO, CommandEvents.received(request, v.command.kid));
+        rt.sink.emit(CommandEvents.received(request, v.command));
         rt.executor.execute(request, rt.pushHandlers);
     }
 }
