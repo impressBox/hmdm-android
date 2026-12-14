@@ -28,6 +28,9 @@ public final class FirstAidLoop {
 
         /** One look at the player. Only called when the mode is not off and a player is expected. */
         FirstAidObservation observe();
+
+        /** The facts around the player at this tick; read after {@link #observe}. */
+        FirstAidSnapshot snapshot();
     }
 
     public interface Sink {
@@ -66,7 +69,7 @@ public final class FirstAidLoop {
             return;
         }
         FirstAidObservation obs = environment.observe();
-        FirstAidDecision d = rules.tick(cfg, obs);
+        FirstAidDecision d = rules.tick(cfg, obs, environment.snapshot());
         if (!d.report()) {
             return;
         }
