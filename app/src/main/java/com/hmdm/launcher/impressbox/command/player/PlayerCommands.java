@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+package com.hmdm.launcher.impressbox.command.player;
 import android.app.ActivityManager;
 import android.app.ActivityOptions;
 import android.app.admin.DevicePolicyManager;

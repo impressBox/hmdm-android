@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+package com.hmdm.launcher.impressbox.command.player;
 /**
  * The L2 way to stop the player ({@code am force-stop} through the local ADB client). P3.7 provides the real one and
  * sets it with {@link PlayerCommands#setForceStopper}; until then no stopper is set and forceStop is NEEDS_PRIVILEGE.

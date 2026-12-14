@@ -14,6 +14,7 @@
  * limitations under the License.
  */
 
+package com.hmdm.launcher.impressbox.command.player;
 import static org.junit.Assert.assertEquals;
 
 import org.junit.Test;
