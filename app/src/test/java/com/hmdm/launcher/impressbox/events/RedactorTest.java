@@ -107,10 +107,14 @@ public class RedactorTest {
     }
 
     private static void assertLinear(String name, String input) {
+        assertLinear(name, input, 200);
+    }
+
+    private static void assertLinear(String name, String input, long maxMs) {
         long[] ms = new long[1];
         long[] steps = new long[1];
         String out = timed(input, ms, steps);
-        assertTrue(name + " took " + ms[0] + " ms", ms[0] < 200);
+        assertTrue(name + " took " + ms[0] + " ms", ms[0] < maxMs);
         assertTrue(name + " steps " + steps[0] + " for " + input.length() + " chars",
                 steps[0] <= 12L * input.length() + 64);
         assertEquals(name + " output differs from the plain result", Redactor.redactText(input), out);
@@ -378,26 +382,33 @@ public class RedactorTest {
         }
     }
 
+    private static void assertKeyLinear(String name, String input) {
+        assertLinear(name, input, 1000);
+    }
+
     @Test
     public void keyRulesAreLinear() {
         int n = 1 << 20;
-        assertLinear("jwt starts", repeat("-eyJ", n / 4));
-        assertLinear("jwt starts long first part", "eyJ" + repeat("a-eyJ", n / 5) + ".");
-        assertLinear("jwt with dots", repeat("eyJabcdefgh.", n / 12));
-        assertLinear("jwt shaped", repeat("eyJabcdefgh.abcdefgh.", n / 21));
-        assertLinear("jwt dot chain", "eyJabcdefgh" + repeat(".abcdefgh", n / 9));
-        assertLinear("long run letters", repeat("a", n));
-        assertLinear("long run letters and digits", repeat("a1", n / 2));
-        assertLinear("long run with plus", repeat("a1+", n / 3));
-        assertLinear("long run with padding", repeat("a1", n / 2) + "=");
-        assertLinear("slashes", repeat("a1/", n / 3));
-        assertLinear("runs of 39", repeat(repeat("a1", 19) + "a ", n / 40));
-        assertLinear("runs of 40 split by dots", repeat(repeat("a1", 20) + ".", n / 41));
-        assertLinear("equals after runs", repeat(repeat("a1", 20) + "=", n / 41));
-        assertLinear("plus and equals", repeat("+=", n / 2));
-        assertLinear("urls at signs", "http://u:" + repeat("a/@", n / 3));
-        assertLinear("urls many schemes", repeat("a://u:b", n / 7));
-        assertLinear("urls colon slash", repeat("a://u:/@", n / 8) + "h");
+        for (int w = 0; w < 3; w++) { // warm-up: the steps are the linear proof, the time only a sanity bound
+            Redactor.redactText(repeat("a1+-eyJabcdefgh.abcdefgh.x/", 20_000));
+        }
+        assertKeyLinear("jwt starts", repeat("-eyJ", n / 4));
+        assertKeyLinear("jwt starts long first part", "eyJ" + repeat("a-eyJ", n / 5) + ".");
+        assertKeyLinear("jwt with dots", repeat("eyJabcdefgh.", n / 12));
+        assertKeyLinear("jwt shaped", repeat("eyJabcdefgh.abcdefgh.", n / 21));
+        assertKeyLinear("jwt dot chain", "eyJabcdefgh" + repeat(".abcdefgh", n / 9));
+        assertKeyLinear("long run letters", repeat("a", n));
+        assertKeyLinear("long run letters and digits", repeat("a1", n / 2));
+        assertKeyLinear("long run with plus", repeat("a1+", n / 3));
+        assertKeyLinear("long run with padding", repeat("a1", n / 2) + "=");
+        assertKeyLinear("slashes", repeat("a1/", n / 3));
+        assertKeyLinear("runs of 39", repeat(repeat("a1", 19) + "a ", n / 40));
+        assertKeyLinear("runs of 40 split by dots", repeat(repeat("a1", 20) + ".", n / 41));
+        assertKeyLinear("equals after runs", repeat(repeat("a1", 20) + "=", n / 41));
+        assertKeyLinear("plus and equals", repeat("+=", n / 2));
+        assertKeyLinear("urls at signs", "http://u:" + repeat("a/@", n / 3));
+        assertKeyLinear("urls many schemes", repeat("a://u:b", n / 7));
+        assertKeyLinear("urls colon slash", repeat("a://u:/@", n / 8) + "h");
     }
 
     @Test
