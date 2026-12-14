@@ -121,7 +121,9 @@ public class CommandExecutorTest {
     @Test
     public void everyCommandOfThePolicyIsUnsupportedWithoutHandler() {
         for (CommandPolicy.Entry e : CommandPolicy.all().values()) {
-            assertEquals(e.name, CommandCode.UNSUPPORTED, executor.execute(push(e.name), handlers).code);
+            // A command that is local-API only (setDeviceId) is asked the way its caller asks
+            CommandRequest request = e.push ? push(e.name) : req(e.name, CallerType.LOCAL_API);
+            assertEquals(e.name, CommandCode.UNSUPPORTED, executor.execute(request, handlers).code);
         }
     }
 
