@@ -47,26 +47,31 @@ public final class CommandExecutor {
      * message "started, result follows"; the final result goes out as an event when the effect is seen.
      */
     public CommandResult execute(CommandRequest r, HandlerRegistry handlers) {
+        final long began = System.nanoTime();
         CommandPolicy.Entry spec = CommandPolicy.get(r.cmd);
+        if (r.caller == CallerType.LOCAL_API) {
+            // the push entry reports "received" itself (it knows the key and the refusals of the verifier)
+            emit(spec, EventSink.INFO, CommandEvents.received(r, null));
+        }
         if (spec == null || !(r.caller == CallerType.PUSH ? spec.push : spec.localApi)) {
-            return finish(r, spec, CommandResult.of(CommandCode.UNKNOWN_COMMAND, "unknown command " + r.cmd));
+            return finish(r, spec, began, CommandResult.of(CommandCode.UNKNOWN_COMMAND, "unknown command " + r.cmd));
         }
         CommandHandler handler = handlers.find(r.cmd);
         if (handler == null) {
-            return finish(r, spec, CommandResult.of(CommandCode.UNSUPPORTED, r.cmd + " is not implemented in this launcher"));
+            return finish(r, spec, began, CommandResult.of(CommandCode.UNSUPPORTED, r.cmd + " is not implemented in this launcher"));
         }
         if (env.sdk() < spec.minSdk) {
-            return finish(r, spec, CommandResult.of(CommandCode.UNSUPPORTED,
+            return finish(r, spec, began, CommandResult.of(CommandCode.UNSUPPORTED,
                     r.cmd + " needs Android API " + spec.minSdk + ", this device has " + env.sdk()));
         }
         if (!env.has(spec.level)) {
             if (spec.level == CommandPolicy.Level.L0) {
-                return finish(r, spec, CommandResult.of(CommandCode.NOT_DEVICE_OWNER, "the launcher is not the device owner"));
+                return finish(r, spec, began, CommandResult.of(CommandCode.NOT_DEVICE_OWNER, "the launcher is not the device owner"));
             }
             ObjectNode d = CommandResult.newData();
             d.put("needs", spec.level.name());
             d.put("has", env.reached());
-            return finish(r, spec, new CommandResult(CommandCode.NEEDS_PRIVILEGE,
+            return finish(r, spec, began, new CommandResult(CommandCode.NEEDS_PRIVILEGE,
                     r.cmd + " needs " + spec.level + ", this device has " + env.reached(), d));
         }
         long now = time.nowSeconds();
@@ -74,11 +79,11 @@ public final class CommandExecutor {
         if (wait > 0) {
             ObjectNode d = CommandResult.newData();
             d.put("retryAfterSeconds", wait);
-            return finish(r, spec, new CommandResult(CommandCode.RATE_LIMITED,
+            return finish(r, spec, began, new CommandResult(CommandCode.RATE_LIMITED,
                     r.cmd + " limit used up, retry in " + wait + " s", d));
         }
 
-        emit(spec, r, EventSink.INFO, CommandEvents.started(r));
+        emit(spec, EventSink.INFO, CommandEvents.started(r));
         CommandOutcome outcome;
         try {
             outcome = handler.run(r);
@@ -94,10 +99,10 @@ public final class CommandExecutor {
         if (outcome.isPending()) {
             PendingStore.Record rec = new PendingStore.Record(r.id, r.cmd, r.actor, outcome.awaiting, outcome.anchor,
                     now, outcome.deadlineSeconds, outcome.marker == null ? -1 : outcome.marker.elapsedMs,
-                    outcome.marker == null ? 0 : outcome.marker.wallMs);
+                    outcome.marker == null ? 0 : outcome.marker.wallMs, r.caller.label);
             if (!pending.put(rec)) {
                 // the result could not be promised after a reboot; say so now
-                return finish(r, spec, CommandResult.of(CommandCode.FAILED, "could not keep the pending result on disk"));
+                return finish(r, spec, began, CommandResult.of(CommandCode.FAILED, "could not keep the pending result on disk"));
             }
             return CommandResult.ok("started, the result follows when the effect is seen");
         }
@@ -105,7 +110,7 @@ public final class CommandExecutor {
         if (res.isRefusal()) {
             limits.refund(r.cmd, now);
         }
-        return finish(r, spec, res);
+        return finish(r, spec, began, res);
     }
 
     /** Sends the results that came due (a boot happened, a deadline passed). Call at every launcher start. */
@@ -117,21 +122,23 @@ public final class CommandExecutor {
         int n = 0;
         for (PendingStore.Due due : pending.resolve(boot, time.nowSeconds())) {
             PendingStore.Record rec = due.record;
-            sink.emit(due.result.code == CommandCode.OK ? EventSink.INFO : EventSink.WARN,
-                    CommandEvents.result(rec.id, rec.cmd, rec.actor, null, due.result));
+            long durationMs = Math.max(0, time.nowSeconds() - rec.startedSeconds) * 1000;
+            sink.emit(CommandEvents.pendingResult(rec, due.result, durationMs));
             n++;
         }
         return n;
     }
 
-    private CommandResult finish(CommandRequest r, CommandPolicy.Entry spec, CommandResult res) {
-        emit(spec, r, res.code == CommandCode.OK ? EventSink.INFO : EventSink.WARN, CommandEvents.result(r, res));
+    private CommandResult finish(CommandRequest r, CommandPolicy.Entry spec, long began, CommandResult res) {
+        long durationMs = (System.nanoTime() - began) / 1_000_000;
+        CommandEvent e = CommandEvents.result(r, res, durationMs);
+        emit(spec, e.level, e);
         return res;
     }
 
     // A read-only command that worked is logcat only, so a polling player does not fill the server log
-    private void emit(CommandPolicy.Entry spec, CommandRequest r, int level, String line) {
+    private void emit(CommandPolicy.Entry spec, int level, CommandEvent e) {
         boolean quiet = spec != null && spec.readOnly && level != EventSink.WARN;
-        sink.emit(quiet ? EventSink.DEBUG : level, line);
+        sink.emit(quiet ? e.withLevel(EventSink.DEBUG) : e);
     }
 }

@@ -21,6 +21,7 @@ import android.net.NetworkCapabilities;
 
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.command.CommandEvents;
 import com.hmdm.launcher.impressbox.events.ElkFilter;
 import com.hmdm.launcher.impressbox.events.ElkHttpTransport;
 import com.hmdm.launcher.impressbox.events.ElkUploader;
@@ -64,6 +65,10 @@ public final class ElkLog {
     /** Called by RemoteLogger.log for every line. Never throws and never blocks on a file or the network. */
     public static void onLog(Context context, int level, String message) {
         if (!isConfigured() || context == null || message == null) {
+            return;
+        }
+        // command results and refusals have a document of their own (launcher.cmd.*); the line is for the devicelog
+        if (CommandEvents.isDocumentedLine(message)) {
             return;
         }
         try {
