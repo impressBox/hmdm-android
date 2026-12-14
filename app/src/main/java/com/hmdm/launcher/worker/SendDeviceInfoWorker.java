@@ -63,6 +63,8 @@ public class SendDeviceInfoWorker extends Worker {
             }
             if ( response.isSuccessful() ) {
                 SettingsHelper.getInstance(context).setExternalIp(response.headers().get(Const.HEADER_IP_ADDRESS));
+                // impressBox: HMDM answered (dead-man rule of the on-demand ADB session)
+                com.hmdm.launcher.impressbox.adb.AdbSessionService.hmdmAnswered(context);
                 return Result.success();
             }
         }

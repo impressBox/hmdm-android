@@ -35,8 +35,8 @@ public final class BootInfo {
         return new BootSnapshot(count, SystemClock.elapsedRealtime(), System.currentTimeMillis(), bootReason());
     }
 
-    /** First non-empty of the boot reason properties; null when none is readable. */
-    static String bootReason() {
+    /** First non-empty of the boot reason properties; null when none is readable. Public: also used by launcher.boot. */
+    public static String bootReason() {
         for (String p : REASON_PROPS) {
             String v = systemProperty(p);
             if (v != null && !v.isEmpty()) {

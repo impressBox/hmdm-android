@@ -1,0 +1,327 @@
+/*
+ * Copyright (C) 2026 impressBox
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.hmdm.launcher.impressbox.adb;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.hmdm.launcher.impressbox.AdbPolicy;
+import com.hmdm.launcher.impressbox.command.BootSnapshot;
+import com.hmdm.launcher.impressbox.command.CommandCode;
+import com.hmdm.launcher.impressbox.command.CommandResult;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * The on-demand ADB session (command {@code adbSession}, PLAN D3): opens ADB for a number of minutes, closes it at expiry,
+ * at boot and on a close command, keeps the session on disk so a launcher restart does not lose it, and runs the dead-man
+ * rule. No Android imports: the device, the clock and the event queue come in through {@link Device} and {@link Events},
+ * so every path has a JVM test. {@code AdbKeeper} applies what this class decides to the device.
+ */
+public final class AdbSessionManager {
+
+    /** What the device looks like after the policy was applied. */
+    public static final class Observation {
+        public final boolean adbEnabled;
+        /** adbd listens on the classic TCP port 5555 (the jump host can "adb connect"). */
+        public final boolean tcpListening;
+        public final boolean wirelessDebugging;
+        /** How tcpListening was found: proc (/proc/net/tcp*) or connect (a local connect), for the log. */
+        public final String portSource;
+
+        public Observation(boolean adbEnabled, boolean tcpListening, boolean wirelessDebugging, String portSource) {
+            this.adbEnabled = adbEnabled;
+            this.tcpListening = tcpListening;
+            this.wirelessDebugging = wirelessDebugging;
+            this.portSource = portSource;
+        }
+    }
+
+    public interface Device {
+        /** Gives the session end (epoch ms, 0 = no session) to the ADB keeper and applies the policy now. Blocking. */
+        void applySession(long expiresAtMs);
+
+        /** Reads ADB state; with {@code waitForPort} gives adbd a few seconds to start listening after it was opened. */
+        Observation observe(boolean waitForPort);
+
+        BootSnapshot boot();
+
+        long nowMs();
+
+        /** Uptime in ms (SystemClock.elapsedRealtime). */
+        long elapsedMs();
+
+        /** Runs the keeper's check once after {@code delayMs}, so the session ends on time. */
+        void scheduleCheck(long delayMs);
+    }
+
+    public interface Events {
+        void emit(String type, String severity, String message, Map<String, Object> payload);
+    }
+
+    public static final String EVENT_OPENED = "launcher.adb.session.opened";
+    public static final String EVENT_CLOSED = "launcher.adb.session.closed";
+    public static final String EVENT_STATE = "launcher.adb.state";
+
+    private final AdbSessionStore store;
+    private final HmdmContactStore contact;
+    private final Device device;
+    private final Events events;
+
+    private AdbSessionRecord current;
+    private boolean restored;
+    private boolean deadManOn;
+
+    public AdbSessionManager(AdbSessionStore store, HmdmContactStore contact, Device device, Events events) {
+        this.store = store;
+        this.contact = contact;
+        this.device = device;
+        this.events = events;
+    }
+
+    /** True once {@link #restore()} ran: the session on disk was judged against the boot. */
+    public synchronized boolean isRestored() {
+        return restored;
+    }
+
+    /** End of the open session (epoch ms), 0 when none. */
+    public synchronized long activeExpiryMs() {
+        return current == null ? 0 : current.expiresAtMs;
+    }
+
+    // ---- start of the launcher process
+
+    /**
+     * Reads the session from disk. A device boot since it was opened closes it (event with reason boot); an end that has
+     * passed closes it (expired); otherwise it stays open until its expiry, whoever restarted the launcher.
+     * Call before the keeper's first check.
+     */
+    public synchronized void restore() {
+        restored = true;
+        AdbSessionRecord rec = store.load();
+        if (rec == null) {
+            current = null;
+            return;
+        }
+        BootSnapshot now = device.boot();
+        String boot = BootSnapshot.confirmedBy(rec.bootCount, rec.markerElapsedMs, rec.markerWallMs, now);
+        long nowMs = device.nowMs();
+        if (boot != null) {
+            finish(rec, "boot", null, null, false);
+        } else if (rec.expired(nowMs, device.elapsedMs(), true)) {
+            finish(rec, "expired", null, null, true);
+        } else {
+            current = rec;
+            device.scheduleCheck(Math.max(1000, remainingMs(rec)));
+        }
+    }
+
+    // ---- periodic check and expiry
+
+    /**
+     * Ends the session that is over: its time has passed, or the configuration no longer allows it (adb_mode is not
+     * on_demand, remote_shell is not on). Returns true when it ended one (the keeper then closes ADB).
+     */
+    public synchronized boolean tick(String adbModeSetting, String remoteShellSetting) {
+        AdbSessionRecord rec = current;
+        if (rec == null) {
+            return false;
+        }
+        if (rec.expired(device.nowMs(), device.elapsedMs(), true)) {
+            finish(rec, "expired", null, null, true);
+            return true;
+        }
+        if (AdbPolicy.parseMode(adbModeSetting) != AdbPolicy.Mode.ON_DEMAND
+                || !OnOffSetting.isOn(remoteShellSetting)) {
+            finish(rec, "modeChanged", null, null, false);
+            return true;
+        }
+        device.scheduleCheck(Math.max(1000, remainingMs(rec)));
+        return false;
+    }
+
+    // ---- the command
+
+    /** Runs one adbSession command. Blocking (the device may need seconds to open the port). */
+    public synchronized CommandResult handle(String cmdId, String actor, int minutes, String remoteShellSetting,
+                                             String adbModeSetting) {
+        AdbPolicy.Mode mode = AdbPolicy.parseMode(adbModeSetting);
+        AdbSessionPlanner.Plan plan = AdbSessionPlanner.plan(OnOffSetting.isOn(remoteShellSetting), mode, minutes,
+                current != null);
+        switch (plan.kind) {
+            case OPEN:
+                return open(cmdId, actor, minutes, mode);
+            case CLOSE:
+                return close(cmdId, actor, mode);
+            case ALREADY_ON:
+            case NOTHING_TO_CLOSE:
+                return new CommandResult(CommandCode.OK, plan.message, data(mode, device.observe(false), null, null));
+            default:
+                return new CommandResult(plan.code, plan.message, data(mode, null, null, null));
+        }
+    }
+
+    private CommandResult open(String cmdId, String actor, int minutes, AdbPolicy.Mode mode) {
+        long nowMs = device.nowMs();
+        long elapsed = device.elapsedMs();
+        long span = minutes * 60_000L;
+        AdbSessionRecord before = current;
+        AdbSessionRecord rec;
+        if (before == null) {
+            BootSnapshot b = device.boot();
+            rec = new AdbSessionRecord(cmdId, actor, nowMs, nowMs + span, elapsed + span, cmdId, b.bootCount,
+                    b.elapsedMs, b.wallMs);
+        } else {
+            rec = before.prolonged(cmdId, nowMs + span, elapsed + span);
+        }
+        if (!store.save(rec)) {
+            // the session would be lost at the next restart: do not open it
+            return new CommandResult(CommandCode.FAILED, "could not keep the ADB session on disk", null);
+        }
+        current = rec;
+        device.applySession(rec.expiresAtMs);
+        Observation obs = device.observe(true);
+        if (!obs.adbEnabled) {
+            // the policy could not turn ADB on (no WRITE_SECURE_SETTINGS?): do not promise a session
+            current = before;
+            if (before == null) {
+                store.clear();
+            } else {
+                store.save(before);
+            }
+            device.applySession(before == null ? 0 : before.expiresAtMs);
+            return new CommandResult(CommandCode.FAILED, "ADB could not be turned on", data(mode, obs, null, null));
+        }
+        device.scheduleCheck(span);
+        boolean extended = before != null;
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("cmdId", cmdId);
+        p.put("actor", actor);
+        p.put("minutes", minutes);
+        p.put("expiresAt", rec.expiresAtMs / 1000);
+        p.put("tcpPort", obs.tcpListening ? ProcNetTcp.ADB_PORT : 0);
+        p.put("wirelessDebugging", obs.wirelessDebugging);
+        p.put("extended", extended);
+        if (extended) {
+            p.put("openedBy", rec.actor);
+        }
+        events.emit(EVENT_OPENED, "info", extended
+                ? "ADB session of " + rec.actor + " prolonged by " + actor + ", " + minutes + " min"
+                : "ADB session opened for " + actor + ", " + minutes + " min", p);
+        ObjectNode d = data(mode, obs, rec.expiresAtMs / 1000, minutes);
+        d.put("extended", extended);
+        return new CommandResult(CommandCode.OK, "ADB open for " + minutes + " minutes"
+                + (obs.tcpListening ? ", adbd listens on port " + ProcNetTcp.ADB_PORT
+                : ", adbd does not listen on port " + ProcNetTcp.ADB_PORT), d);
+    }
+
+    private CommandResult close(String cmdId, String actor, AdbPolicy.Mode mode) {
+        AdbSessionRecord rec = current;
+        finish(rec, "command", actor, cmdId, false);
+        return new CommandResult(CommandCode.OK, "ADB session closed", data(mode, device.observe(false), null, null));
+    }
+
+    /** Ends a session: forget it on disk and in memory, close ADB through the keeper, report. */
+    private void finish(AdbSessionRecord rec, String reason, String closedBy, String closeCmdId, boolean knownEnd) {
+        current = null;
+        store.clear();
+        device.applySession(0);
+        long nowMs = device.nowMs();
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("cmdId", rec.cmdId);
+        p.put("actor", rec.actor);
+        p.put("reason", reason);
+        if (closedBy != null) {
+            p.put("closedBy", closedBy);
+            p.put("closeCmdId", closeCmdId);
+        }
+        p.put("openedAt", rec.openedAtMs / 1000);
+        String text;
+        if (reason.equals("expired") && knownEnd) {
+            long sec = Math.max(0, (rec.expiresAtMs - rec.openedAtMs) / 1000);
+            p.put("durationSec", sec);
+            text = "ADB session of " + rec.actor + " closed: expired after " + sec + " s";
+        } else if (reason.equals("boot")) {
+            text = "ADB session of " + rec.actor + " closed: the device booted";
+        } else {
+            long sec = Math.max(0, (nowMs - rec.openedAtMs) / 1000);
+            p.put("durationSec", sec);
+            text = "ADB session of " + rec.actor + " closed: " + reason + (closedBy != null ? " by " + closedBy : "")
+                    + " after " + sec + " s";
+        }
+        events.emit(EVENT_CLOSED, "info", text, p);
+    }
+
+    // ---- dead-man rule
+
+    /**
+     * Whether ADB must be open for the dead-man rule now. Reports the change (reason deadman / deadmanEnd) once.
+     * Cheap: reads one number; call at every keeper check.
+     */
+    public synchronized boolean deadMan(String adbModeSetting, String deadManSetting) {
+        long nowMs = device.nowMs();
+        long last = contact.last(nowMs);
+        boolean active = DeadManRule.active(OnOffSetting.isOn(deadManSetting), AdbPolicy.parseMode(adbModeSetting), last,
+                nowMs);
+        if (active != deadManOn) {
+            deadManOn = active;
+            long silent = Math.max(0, (nowMs - last) / 1000);
+            Map<String, Object> p = new LinkedHashMap<>();
+            p.put("reason", active ? "deadman" : "deadmanEnd");
+            p.put("adbMode", AdbPolicy.parseMode(adbModeSetting).value);
+            p.put("silentSec", silent);
+            events.emit(EVENT_STATE, active ? "warn" : "info", active
+                    ? "HMDM silent for " + silent + " s: dead-man rule opens ADB"
+                    : "HMDM answers again: dead-man rule ends, ADB follows adb_mode", p);
+        }
+        return active;
+    }
+
+    /** HMDM answered: a successful configuration update or device info upload. Any thread. */
+    public void hmdmAnswered() {
+        contact.touch(device.nowMs());
+    }
+
+    // ---- helpers
+
+    private long remainingMs(AdbSessionRecord rec) {
+        long byWall = rec.expiresAtMs - device.nowMs();
+        long byUptime = rec.expiresElapsedMs > 0 ? rec.expiresElapsedMs - device.elapsedMs() : Long.MAX_VALUE;
+        return Math.min(byWall, byUptime);
+    }
+
+    private static ObjectNode data(AdbPolicy.Mode mode, Observation obs, Long expiresAtSec, Integer minutes) {
+        ObjectNode d = CommandResult.newData();
+        d.put("adbMode", mode.value);
+        if (obs != null) {
+            d.put("adbEnabled", obs.adbEnabled);
+            d.put("tcpPort", obs.tcpListening ? ProcNetTcp.ADB_PORT : 0);
+            d.put("tcpListening", obs.tcpListening);
+            d.put("wirelessDebugging", obs.wirelessDebugging);
+            d.put("portSource", obs.portSource);
+        }
+        if (expiresAtSec != null) {
+            d.put("expiresAt", expiresAtSec);
+        }
+        if (minutes != null) {
+            d.put("minutes", minutes);
+        }
+        if (mode == AdbPolicy.Mode.KEEP) {
+            d.put("alwaysOn", true);
+        }
+        return d;
+    }
+}

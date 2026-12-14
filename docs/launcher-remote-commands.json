@@ -151,7 +151,7 @@
     "reported": "getCapabilities and every status event carry the level reached as owner, shell or root, plus the list of L1 permissions held."
   },
   "limits": {
-    "rule": "Limits count per device and per command, whoever asks: push, local API and first aid share one counter. The counters are kept on disk, so a reboot does not reset them. A refused command does not use a limit.",
+    "rule": "Limits count per device and per command, whoever asks: push, local API and first aid share one counter. The counters are kept on disk, so a reboot does not reset them. A refused command does not use a limit. A close of an ADB session (adbSession with minutes 0) never uses a limit and is not blocked by one (limit.exemptWhen).",
     "networkGuard": "wifiAdd, setProxy and setPrivateDns run inside the network guard: remember the state, apply, wait up to verifySeconds for one successful HTTPS request to the HMDM server, otherwise restore the remembered state and answer ROLLED_BACK. One guarded command at a time; a second one is REFUSED. A device class on which the previous state cannot be restored does not offer the command (UNSUPPORTED, and absent from getCapabilities).",
     "secrets": "The payload is signed, not encrypted: the HMDM server can read it. Arguments marked secret are never logged; events carry them as ***."
   },
@@ -282,20 +282,26 @@
       ],
       "limit": {
         "max": 6,
-        "perSeconds": 3600
+        "perSeconds": 3600,
+        "exemptWhen": "args.minutes is 0: a close does not use a run and is not blocked when the 6 runs of the hour are used up"
       },
       "args": {
         "minutes": "int, required, 0-120: how long ADB stays open from now. 0 closes the session now."
       },
       "results": {
         "adbEnabled": "boolean",
-        "tcpPort": "int: the port adbd listens on, 0 when it does not listen on TCP",
+        "tcpPort": "int: 5555 when adbd listens on the classic port after the command, 0 when it does not listen on TCP",
+        "tcpListening": "boolean: adbd listens on 5555 (read from /proc/net/tcp and tcp6, else a local connect). The jump host runs adb connect only when this is true",
+        "portSource": "String: proc | connect, how tcpListening was found",
         "wirelessDebugging": "boolean: Android 11+ wireless debugging is the open way in",
-        "expiresAt": "long: UTC seconds since 1970, absent when adb_mode is keep",
+        "expiresAt": "long: UTC seconds since 1970, absent when adb_mode is keep and on a close",
+        "minutes": "int: the granted length, absent on a close",
+        "extended": "boolean: a session was already open and only its expiry moved",
+        "alwaysOn": "boolean: true with adb_mode keep (ADB is permanently on, nothing was opened)",
         "adbMode": "String: keep | on_demand | off"
       },
-      "refuses": "MANAGED_BY_CONFIG when adb_mode is off or the configuration has not switched remote_shell on. With adb_mode keep ADB is open anyway: the answer is OK and no expiry is set.",
-      "note": "One session per device: a new command replaces the expiry of the running one. The launcher closes ADB at expiry and at every boot and reports open and close with the actor. Whether the classic TCP port opens depends on the device class (L2 or vendor); tcpPort says what happened."
+      "refuses": "MANAGED_BY_CONFIG when the configuration has not switched remote_shell on (also for a close with no session open; closing an open session always works). REFUSED when adb_mode is off. With adb_mode keep ADB is open anyway: the answer is OK, data says alwaysOn, and no expiry is set. FAILED when ADB could not be turned on (the session is not kept) or the session could not be written to disk.",
+      "note": "One session per device: a new command replaces the expiry of the running one. The session is kept on disk: a launcher restart keeps it until expiry, a device boot closes it. The launcher closes ADB at expiry, at every boot, when adb_mode stops being on_demand and when remote_shell is switched off, and reports open and close with the actor and cmdId (launcher.adb.session.opened and .closed). The answer waits up to 6 s for adbd to listen after ADB was opened. Whether the classic TCP port opens depends on the device class (L2 or vendor); tcpPort and tcpListening say what happened. Dead-man rule (PLAN D3, setting adb_deadman, default off): with adb_mode on_demand, ADB opens when HMDM has not answered for 6 hours and closes again when it answers (launcher.adb.state reasons deadman and deadmanEnd)."
     },
     "collectDiag": {
       "level": "none",

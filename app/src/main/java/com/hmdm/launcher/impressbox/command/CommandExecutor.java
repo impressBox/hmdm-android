@@ -75,7 +75,8 @@ public final class CommandExecutor {
                     r.cmd + " needs " + spec.level + ", this device has " + env.reached(), d));
         }
         long now = time.nowSeconds();
-        long wait = limits.tryAcquire(r.cmd, now);
+        boolean exempt = CommandPolicy.limitExempt(r.cmd, r.args);
+        long wait = exempt ? 0 : limits.tryAcquire(r.cmd, now);
         if (wait > 0) {
             ObjectNode d = CommandResult.newData();
             d.put("retryAfterSeconds", wait);
@@ -107,7 +108,7 @@ public final class CommandExecutor {
             return CommandResult.ok("started, the result follows when the effect is seen");
         }
         CommandResult res = outcome.result;
-        if (res.isRefusal()) {
+        if (res.isRefusal() && !exempt) {
             limits.refund(r.cmd, now);
         }
         return finish(r, spec, began, res);
