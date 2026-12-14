@@ -542,7 +542,7 @@ public final class NetGuardCommands {
 
     private final class AndroidDevice implements NetworkGuard.Device {
         @Override
-        public void restore(String kind, String previous) {
+        public void restore(String kind, String previous) throws Exception {
             switch (kind) {
                 case NetState.WIFI:
                     restoreWifi(previous);
