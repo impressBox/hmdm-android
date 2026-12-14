@@ -42,7 +42,7 @@ public class HideRestartTest {
     }
 
     /** Records every call; refuses the first {@code refuseUnhides} unhide calls; can die at the hide. */
-    private static final class FakeHider implements HideRestart.Hider {
+    private static class FakeHider implements HideRestart.Hider {
         final List<String> calls = new ArrayList<>();
         int refuseUnhides;
         boolean throwRefusals;
