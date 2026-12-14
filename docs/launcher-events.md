@@ -111,6 +111,7 @@ without the MDM server's log rules. DEBUG goes out only while `elk_debug` is on.
 | `launcher.cmd.result` | Exactly one per started command | `cmdId`, `cmd`, `actor`, `via`, `code`, `codeName`, `message`, `data`, `durationMs` |
 | `launcher.firstaid.decision` | A first-aid reflex fired or was capped | `reflex`, `mode`, `decision`, `action`, `actor` = `launcher-first-aid`, `decisionId`, `evidence`, `restartsLastHour` |
 | `launcher.firstaid.result` | After a first-aid restart | `decisionId`, `method`, `recovered`, `afterSec` |
+| `launcher.settings.refused` | A settings write refused by the allow-list (a command, or the wake-on-LAN keeper once per key) | `source`, `namespace`, `key`, `verdict`, `reason`, `cmdId`, `actor` (the last two for commands); never the value |
 | `launcher.diag.chunk` | One piece of the long output of `collectDiag` or `exec` | `diagId`, `cmd`, `section`, `index`, `count`, `data` |
 | `launcher.events.dropped` | The queue was full | `dropped`, `fromTs`, `toTs` |
 

@@ -842,6 +842,36 @@
         "ts": 1797235231000
       }
     },
+    "launcher.settings.refused": {
+      "when": "A settings write was refused by the allow-list, from a command (setSetting) or from the wake-on-LAN keeper. Only refusals are sent. The wol source reports each verdict and key once per launcher process, because the keeper runs every 30 minutes.",
+      "severity": "warn",
+      "payload": {
+        "source": "String: command | wol",
+        "namespace": "String: global | secure | system (the settings table asked for)",
+        "key": "String: the setting name; the value is never sent",
+        "verdict": "String: NOT_LISTED | NEVER | BAD_VALUE | UNSUPPORTED | NEEDS_PRIVILEGE",
+        "reason": "String: the allow-list's text for the verdict; may name the key, never the value",
+        "cmdId": "String: present only for source command; the command's id",
+        "actor": "String: present only for source command; the command's actor"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 126,
+        "severity": "warn",
+        "message": "Setting refused: global:adb_enabled (adb_enabled is never written here (own command, fixed, or a launcher gate set by the configuration only))",
+        "action": {
+          "type": "launcher.settings.refused",
+          "payload": "{\"v\":1,\"source\":\"command\",\"namespace\":\"global\",\"key\":\"adb_enabled\",\"verdict\":\"NEVER\",\"reason\":\"adb_enabled is never written here (own command, fixed, or a launcher gate set by the configuration only)\",\"cmdId\":\"cmd-example-0001\",\"actor\":\"hmdm-console\"}"
+        },
+        "timestamp": "12-14 10:01:40.000",
+        "ts": 1797235300000
+      }
+    },
     "launcher.diag.chunk": {
       "when": "One piece of the long output of a command: a section of collectDiag, or the full output of exec. See chunking.",
       "severity": "info",

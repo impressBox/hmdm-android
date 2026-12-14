@@ -132,7 +132,7 @@ public class EventDocumentsTest {
     @Test
     public void everyTypeExampleIsReproduced() throws IOException {
         JsonNode types = contract.get("types");
-        assertEquals(25, types.size());
+        assertEquals(26, types.size());
         int checked = 0;
         for (Iterator<String> it = types.fieldNames(); it.hasNext(); ) {
             String type = it.next();
@@ -144,7 +144,7 @@ public class EventDocumentsTest {
             assertSameDocument(type, ex, built);
             checked++;
         }
-        assertEquals(25, checked);
+        assertEquals(26, checked);
     }
 
     @Test
