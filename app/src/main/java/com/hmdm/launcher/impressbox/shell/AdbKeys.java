@@ -202,7 +202,7 @@ public final class AdbKeys {
                 throw new IOException("cannot create the key directory");
             }
             String text = Base64.getEncoder().encodeToString(kp.getPrivate().getEncoded()) + "\n"
-                    + publicKeyLine((RSAPublicKey) kp.getPublic(), name) + "\n";
+                    + AdbKeys.publicKeyLine((RSAPublicKey) kp.getPublic(), name) + "\n";
             File tmp = new File(file.getPath() + ".tmp");
             // owner only, before any byte of the key is written
             if (tmp.exists() && !tmp.delete()) {
