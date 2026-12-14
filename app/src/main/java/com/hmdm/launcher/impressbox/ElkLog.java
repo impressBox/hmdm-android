@@ -26,6 +26,7 @@ import com.hmdm.launcher.impressbox.events.ElkHttpTransport;
 import com.hmdm.launcher.impressbox.events.ElkUploader;
 import com.hmdm.launcher.impressbox.events.EventDocuments;
 import com.hmdm.launcher.impressbox.events.EventQueue;
+import com.hmdm.launcher.impressbox.events.EventSpec;
 import com.hmdm.launcher.impressbox.events.FileSequence;
 
 import java.io.File;
@@ -80,6 +81,28 @@ public final class ElkLog {
             }
         } catch (RuntimeException ignored) {
             // logging must never break the caller
+        }
+    }
+
+    /**
+     * Queues one structured event (docs/launcher-events.json). Same switches as {@link #onLog}: nothing without a
+     * log address, nothing while elk_enabled is off. Never throws; returns at once.
+     */
+    public static void event(Context context, EventSpec spec) {
+        if (!isConfigured() || context == null || spec == null) {
+            return;
+        }
+        try {
+            SettingsHelper settings = SettingsHelper.getInstance(context);
+            if (!ElkFilter.setting(settings.getAppPreference(context.getPackageName(), SETTING_ENABLED), true)) {
+                return;
+            }
+            ElkUploader u = uploader(context);
+            if (u != null) {
+                u.event(spec);
+            }
+        } catch (RuntimeException ignored) {
+            // events must never break the caller
         }
     }
 
