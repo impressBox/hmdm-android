@@ -567,7 +567,8 @@
         "previous": "Object: adbEnabled boolean; tcpPort int; absent on the boot event",
         "reason": "String: boot | config | keeper | sessionOpen | sessionClose | deadman | deadmanEnd | external",
         "cmdId": "String: present when a command caused the change",
-        "actor": "String: present when a command caused the change"
+        "actor": "String: present when a command caused the change",
+        "silentSec": "long: seconds HMDM had been silent; present with reason deadman and deadmanEnd"
       },
       "example": {
         "source": "hmdm-launcher",

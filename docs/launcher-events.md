@@ -102,7 +102,7 @@ without the MDM server's log rules. DEBUG goes out only while `elk_debug` is on.
 | `launcher.vpn.down` | Tunnel up → down | `reason`, `upForSec` |
 | `launcher.vpn.handshake` | Handshake state changed | `state` (`fresh`, `stale`, `never`), `handshakeAgeSec` |
 | `launcher.vpn.alwaysOn` | Always-on VPN set or cleared | `enabled`, `ok` |
-| `launcher.adb.state` | ADB changed, whoever did it; once after boot | `adbEnabled`, `tcpPort`, `wirelessDebugging`, `adbMode`, `previous`, `reason`, `actor` |
+| `launcher.adb.state` | ADB changed, whoever did it; once after boot | `adbEnabled`, `tcpPort`, `wirelessDebugging`, `adbMode`, `previous`, `reason`, `actor`, `silentSec` |
 | `launcher.adb.session.opened` | `adbSession` opened ADB or moved the expiry | `cmdId`, `actor`, `minutes`, `expiresAt`, `extended` |
 | `launcher.adb.session.closed` | The session ended | `cmdId`, `actor`, `reason`, `closedBy`, `durationSec` |
 | `launcher.cmd.rejected` | A command envelope with an unknown key or a bad signature | `codeName`, `keyId`, `envelopeBytes`, `envelopeSha256`; nothing of the payload |

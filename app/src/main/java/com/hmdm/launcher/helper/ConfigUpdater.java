@@ -163,6 +163,8 @@ public class ConfigUpdater {
                 switch ( result ) {
                     case Const.TASK_SUCCESS:
                         RemoteLogger.log(context, Const.LOG_INFO, "Configuration updated");
+                        // impressBox: HMDM answered (dead-man rule of the on-demand ADB session)
+                        com.hmdm.launcher.impressbox.adb.AdbSessionService.hmdmAnswered(context);
                         updateRemoteLogConfig();
                         break;
                     case Const.TASK_ERROR:
