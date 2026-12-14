@@ -83,6 +83,8 @@ public class PluginApiService extends Service {
         return mBinder;
     }
 
+    private static final LocalPushRule.RefusalLog REFUSAL_LOG = new LocalPushRule.RefusalLog();
+
     private final IMdmApi.Stub mBinder = new IMdmApi.Stub() {
 
         @Override
@@ -239,9 +241,13 @@ public class PluginApiService extends Service {
             if (!apiKey.equals(BuildConfig.LIBRARY_API_KEY)) {
                 return false;
             }
-            // impressBox: commands, file deletion and reboot are for the server channel, not for local callers
+            // impressBox: local callers may send only the push types plugins need (LocalPushRule allow-list);
+            // everything else is for the MDM server channel. The refusal is logged at most once a minute per type.
             if (!LocalPushRule.isAllowedFromLocalCaller(type)) {
-                Log.w(Const.LOG_TAG, "sendPush refused for a local caller: " + type);
+                if (REFUSAL_LOG.shouldLog(type, android.os.SystemClock.elapsedRealtime())) {
+                    Log.w(Const.LOG_TAG, "sendPush refused for a local caller: type "
+                            + (type == null ? "null" : type.replaceAll("[^A-Za-z0-9._-]", "?")));
+                }
                 return false;
             }
             PushMessage message = new PushMessage();

@@ -47,6 +47,7 @@ import com.hmdm.launcher.util.InstallUtils;
 import com.hmdm.launcher.util.LegacyUtils;
 import com.hmdm.launcher.util.RemoteLogger;
 import com.hmdm.launcher.util.SystemUtils;
+import com.hmdm.launcher.impressbox.guard.PushIntentRule;
 import com.hmdm.launcher.util.Utils;
 
 import org.json.JSONArray;
@@ -167,6 +168,10 @@ public class PushNotificationProcessor {
         }
         try {
             String pkg = payload.getString("pkg");
+            if (PushIntentRule.targetsOwnPackage(pkg, context.getPackageName())) {
+                RemoteLogger.log(context, Const.LOG_WARN, "runApp refused: the target is the launcher");
+                return;
+            }
             String action = payload.optString("action", null);
             JSONObject extras = payload.optJSONObject("extra");
             String data = payload.optString("data", null);
@@ -187,6 +192,9 @@ public class PushNotificationProcessor {
                     String key;
                     while (keys.hasNext()) {
                         key = keys.next();
+                        if (PushIntentRule.isProtectedExtra(key)) {
+                            continue; // impressBox: launcher extras are never passed on
+                        }
                         Object value = extras.get(key);
                         if (value instanceof String) {
                             launchIntent.putExtra(key, (String) value);
@@ -218,6 +226,10 @@ public class PushNotificationProcessor {
         try {
             String pkg = payload.optString("pkg", null);
             String action = payload.optString("action", null);
+            if (PushIntentRule.targetsOwnPackage(pkg, context.getPackageName())) {
+                RemoteLogger.log(context, Const.LOG_WARN, "broadcast refused: the target is the launcher");
+                return;
+            }
             JSONObject extras = payload.optJSONObject("extra");
             String data = payload.optString("data", null);
             Intent intent = new Intent();
@@ -239,6 +251,9 @@ public class PushNotificationProcessor {
                 String key;
                 while (keys.hasNext()) {
                     key = keys.next();
+                    if (PushIntentRule.isProtectedExtra(key)) {
+                        continue; // impressBox: launcher extras are never passed on
+                    }
                     Object value = extras.get(key);
                     if (value instanceof String) {
                         intent.putExtra(key, (String) value);
@@ -433,6 +448,27 @@ public class PushNotificationProcessor {
         DownloadTable.deleteAll(db);
     }
 
+    /** True when the intent would be handled by an activity of the launcher itself (explicit or by resolution). */
+    private static boolean resolvesToOwnPackage(Context context, Intent intent) {
+        String own = context.getPackageName();
+        if (intent.getComponent() != null && own.equals(intent.getComponent().getPackageName())) {
+            return true;
+        }
+        if (own.equals(intent.getPackage())) {
+            return true;
+        }
+        java.util.List<android.content.pm.ResolveInfo> found = context.getPackageManager()
+                .queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+        if (found != null) {
+            for (android.content.pm.ResolveInfo ri : found) {
+                if (ri.activityInfo != null && own.equals(ri.activityInfo.packageName)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static void callIntent(Context context, JSONObject payload) {
         if (payload == null) {
             RemoteLogger.log(context, Const.LOG_WARN, "Calling intent failed: no parameters specified");
@@ -457,6 +493,9 @@ public class PushNotificationProcessor {
                 String key;
                 while (keys.hasNext()) {
                     key = keys.next();
+                    if (PushIntentRule.isProtectedExtra(key)) {
+                        continue; // impressBox: launcher extras are never passed on
+                    }
                     Object value = extras.get(key);
                     if (value instanceof String) {
                         i.putExtra(key, (String) value);
@@ -468,6 +507,11 @@ public class PushNotificationProcessor {
                         i.putExtra(key, ((Boolean) value).booleanValue());
                     }
                 }
+            }
+            // impressBox: an intent that the launcher starts must not reach the launcher itself
+            if (resolvesToOwnPackage(context, i)) {
+                RemoteLogger.log(context, Const.LOG_WARN, "Calling intent refused: it resolves to the launcher");
+                return;
             }
             i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

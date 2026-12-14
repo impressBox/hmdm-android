@@ -25,44 +25,49 @@ import org.junit.Test;
 
 public class EnrollmentIntentPolicyTest {
 
-    private static final int OWN = 10123;
+    private static final int OWN = 10123; // the launcher's own uid
     private static final int OTHER_APP = 10456;
 
     @Test
     public void noExtrasIsNothingToDecide() {
-        assertEquals(Decision.NO_EXTRAS, decide(false, true, OTHER_APP, OWN));
-        assertTrue(decide(false, true, OTHER_APP, OWN).apply);
+        assertEquals(Decision.NO_EXTRAS, decide(false, true, OTHER_APP));
+        assertTrue(decide(false, true, OTHER_APP).apply);
     }
 
     @Test
     public void notEnrolledTakesExtrasFromAnyone() {
-        assertEquals(Decision.ACCEPT_NOT_ENROLLED, decide(true, false, OTHER_APP, OWN));
-        assertEquals(Decision.ACCEPT_NOT_ENROLLED, decide(true, false, EnrollmentIntentPolicy.UID_UNKNOWN, OWN));
-        assertEquals(Decision.ACCEPT_NOT_ENROLLED, decide(true, false, EnrollmentIntentPolicy.UID_SHELL, OWN));
+        assertEquals(Decision.ACCEPT_NOT_ENROLLED, decide(true, false, OTHER_APP));
+        assertEquals(Decision.ACCEPT_NOT_ENROLLED, decide(true, false, EnrollmentIntentPolicy.UID_UNKNOWN));
+        assertEquals(Decision.ACCEPT_NOT_ENROLLED, decide(true, false, EnrollmentIntentPolicy.UID_SHELL));
     }
 
     @Test
     public void enrolledIgnoresOtherApps() {
-        Decision d = decide(true, true, OTHER_APP, OWN);
+        Decision d = decide(true, true, OTHER_APP);
         assertEquals(Decision.REFUSE_ENROLLED, d);
         assertFalse(d.apply);
     }
 
     @Test
     public void enrolledIgnoresUnknownCaller() {
-        assertFalse(decide(true, true, EnrollmentIntentPolicy.UID_UNKNOWN, OWN).apply);
+        assertFalse(decide(true, true, EnrollmentIntentPolicy.UID_UNKNOWN).apply);
     }
 
     @Test
     public void enrolledStillTakesTheWritersAdbStart() {
-        assertEquals(Decision.ACCEPT_TRUSTED_CALLER, decide(true, true, EnrollmentIntentPolicy.UID_SHELL, OWN));
-        assertEquals(Decision.ACCEPT_TRUSTED_CALLER, decide(true, true, EnrollmentIntentPolicy.UID_ROOT, OWN));
-        assertEquals(Decision.ACCEPT_TRUSTED_CALLER, decide(true, true, OWN, OWN));
+        assertEquals(Decision.ACCEPT_TRUSTED_CALLER, decide(true, true, EnrollmentIntentPolicy.UID_SHELL));
+        assertEquals(Decision.ACCEPT_TRUSTED_CALLER, decide(true, true, EnrollmentIntentPolicy.UID_ROOT));
+    }
+
+    @Test
+    public void theLaunchersOwnUidIsNotTrusted() {
+        assertEquals(Decision.REFUSE_ENROLLED, decide(true, true, OWN));
+        assertFalse(decide(true, true, OWN).apply);
     }
 
     @Test
     public void systemUidIsNotTrusted() {
-        assertFalse(decide(true, true, 1000, OWN).apply);
+        assertFalse(decide(true, true, 1000).apply);
     }
 
     @Test
@@ -83,11 +88,11 @@ public class EnrollmentIntentPolicyTest {
     }
 
     @Test
-    public void onlyShellRootAndTheLauncherAreTrustedCallers() {
-        assertTrue(EnrollmentIntentPolicy.isTrustedCaller(EnrollmentIntentPolicy.UID_SHELL, OWN));
-        assertTrue(EnrollmentIntentPolicy.isTrustedCaller(EnrollmentIntentPolicy.UID_ROOT, OWN));
-        assertTrue(EnrollmentIntentPolicy.isTrustedCaller(OWN, OWN));
-        assertFalse(EnrollmentIntentPolicy.isTrustedCaller(10124, OWN));
-        assertFalse(EnrollmentIntentPolicy.isTrustedCaller(EnrollmentIntentPolicy.UID_UNKNOWN, OWN));
+    public void onlyShellAndRootAreTrustedCallers() {
+        assertTrue(EnrollmentIntentPolicy.isTrustedCaller(EnrollmentIntentPolicy.UID_SHELL));
+        assertTrue(EnrollmentIntentPolicy.isTrustedCaller(EnrollmentIntentPolicy.UID_ROOT));
+        assertFalse(EnrollmentIntentPolicy.isTrustedCaller(OWN));
+        assertFalse(EnrollmentIntentPolicy.isTrustedCaller(10124));
+        assertFalse(EnrollmentIntentPolicy.isTrustedCaller(EnrollmentIntentPolicy.UID_UNKNOWN));
     }
 }
