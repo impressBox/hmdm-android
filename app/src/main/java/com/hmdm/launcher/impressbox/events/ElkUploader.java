@@ -197,27 +197,41 @@ public final class ElkUploader {
     }
 
     /**
-     * Queues the long output of one command as {@code launcher.diag.chunk} documents ({@link EventDocuments#diagChunks}:
-     * redacted, cut at 100 KB, one section). Returns at once; the chunks are queued on the worker thread, in order.
+     * Queues the long output of one command as launcher.diag.chunk documents (contract "Chunking"): one call, all
+     * sections, in the order of {@code texts}. {@code truncated} names the sections that were cut to fit the command's
+     * total. Runs the build and the file writes on the uploader's thread and waits for them (at most 60 s), so the
+     * caller must not be that thread; the chunks are in the queue when this returns, before the command's result.
+     *
+     * @return section name to {chunks, data bytes} of what was queued; empty when the uploader is stopped or took too long
      */
-    public void diag(final String diagId, final String cmd, final String actor, final String section,
-                     final String text, final boolean sectionTruncated) {
+    public java.util.Map<String, int[]> diag(final String diagId, final String cmd, final String actor,
+                                             final java.util.Map<String, String> texts,
+                                             final java.util.Set<String> truncated) {
+        java.util.concurrent.Future<java.util.Map<String, int[]>> f;
         try {
-            executor.execute(new Runnable() {
+            f = executor.submit(new java.util.concurrent.Callable<java.util.Map<String, int[]>>() {
                 @Override
-                public void run() {
+                public java.util.Map<String, int[]> call() {
+                    java.util.Map<String, int[]> counts = new java.util.LinkedHashMap<>();
                     if (!conditions.enabled()) {
-                        return;
+                        return counts;
                     }
-                    for (BuiltDocument d : documents.current().diagChunks(diagId, cmd, actor, section, text,
-                            sectionTruncated)) {
-                        queue.append(d);
+                    for (java.util.Map.Entry<String, String> e : texts.entrySet()) {
+                        List<BuiltDocument> chunks = documents.current().diagChunks(diagId, cmd, actor, e.getKey(),
+                                e.getValue(), truncated.contains(e.getKey()));
+                        for (BuiltDocument d : chunks) {
+                            queue.append(d);
+                        }
+                        counts.put(e.getKey(), new int[]{chunks.size(),
+                                EventDocuments.utf8Length(Redactor.redactText(e.getValue()))});
                     }
                     afterAppend();
+                    return counts;
                 }
             });
-        } catch (RuntimeException rejected) {
-            // stopped: the chunks are lost, which is fine at shutdown
+            return f.get(60, java.util.concurrent.TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return new java.util.LinkedHashMap<>();
         }
     }
 

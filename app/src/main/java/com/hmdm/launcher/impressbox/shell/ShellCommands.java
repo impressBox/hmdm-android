@@ -127,7 +127,10 @@ public final class ShellCommands {
         String text = res.text();
         if (res.output.length > 0) {
             // before the result: the chunks are queued first (docs/launcher-events.md "Chunking" 9)
-            ElkLog.diag(context, r.id, "exec", r.actor, "output", text, res.truncated);
+            java.util.Map<String, String> texts = new java.util.LinkedHashMap<>();
+            texts.put("output", text);
+            ElkLog.diag(context, r.id, "exec", r.actor, texts,
+                    res.truncated ? java.util.Collections.singleton("output") : java.util.Collections.<String>emptySet());
         }
         ObjectNode data = CommandResult.newData();
         if (res.exitCode != null) {
