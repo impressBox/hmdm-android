@@ -1,0 +1,185 @@
+# Launcher remote commands (impressbox flavor, contract v1)
+
+When the player is dead, nothing can call the launcher's [local API](launcher-local-api.md). The launcher's
+HTTPS long-poll to the Headwind server still works. A **signed command inside a Headwind push** therefore becomes
+the second caller of the same command executor. The Headwind server is not changed.
+
+- Contract: [`docs/launcher-remote-commands.json`](launcher-remote-commands.json). The verifier, the executor and
+  every signer are checked against it. Change the file first, then the code.
+- Status: contract only. No code implements it yet. The verifier, the push entry and the commands follow in later
+  changes; each must pass the test vectors of the contract.
+
+## How a command travels
+
+1. The sender builds the payload, signs it and sends one Headwind push to one device:
+   `messageType = impressbox.cmd`, `payload = ibc1.<kid>.<payloadB64>.<sigB64>`.
+2. The launcher verifies the envelope (steps below) and reports the stage `received`.
+3. The executor, shared with the local API, checks Android version, privilege level, configuration ownership and
+   limits, reports `started`, runs the command and reports `result {code, message, data}`.
+4. The three stages go to the log pipeline with the command `id` and the `actor`. The event documents are defined in
+   `docs/launcher-events.json`.
+
+## Envelope and signature
+
+| Part | Content |
+|---|---|
+| `ibc1` | Fixed prefix: format version 1 |
+| `kid` | Key id, `[a-z0-9-]`, 1-32 characters. Selects one public key compiled into the launcher |
+| `payloadB64` | base64url without padding of the payload: the UTF-8 bytes of one JSON object |
+| `sigB64` | base64url without padding of the signature |
+
+- **Signature:** ECDSA P-256 with SHA-256 (`SHA256withECDSA`), DER encoded, over the ASCII bytes of
+  `ibc1.<kid>.<payloadB64>`. The prefix and the key id are signed too.
+- **Canonical form:** the launcher never rebuilds the JSON. It verifies the characters it received and then parses
+  exactly those bytes, so two JSON libraries cannot disagree about what was signed.
+  - A signer still writes the payload one way: UTF-8, keys sorted, no whitespace, integers only, no duplicate keys.
+    In Python: `json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False)`.
+  - The launcher accepts another key order or spacing when the signature is valid. It refuses duplicate keys.
+- **Why not JWS:** JWS ES256 uses the 64-byte raw signature, which Android's `Signature` does not accept without a
+  conversion. DER is what Java, OpenSSL and Python produce and accept directly.
+
+### Payload
+
+| Field | Type | Rule |
+|---|---|---|
+| `v` | int | `1` |
+| `id` | String | UUID from the sender, lower case. The same id is in every log line, at the sender and on the device |
+| `device` | String | HMDM device number of the one device that may run it |
+| `cmd` | String | A name from the command list |
+| `args` | Object | Arguments of the command, `{}` when none |
+| `iat` | long | Signed at, UTC seconds |
+| `exp` | long | Not started after this, UTC seconds. Default life 600 s, maximum 3600 s |
+| `actor` | String | Person or rule that asked, for the audit. A label, not an authorisation |
+
+All eight fields are required. An unknown field or an unknown argument is `BAD_ARGUMENT`. The payload is at most
+4096 bytes, the whole envelope at most 6000 characters.
+
+### Keys
+
+- The launcher holds a compiled list of key id → public key. Nothing can add a key at run time.
+- `prod-…` keys are accepted by release builds, `lab-…` keys only by lab builds, `test-…` keys by no APK.
+- **The key in the contract (`test-2026-12`) is a test key.** It exists for the test vectors and for unit tests.
+  Its private key is in no repository. A unit test must check that the key list of the main source set holds no
+  `test-` key.
+- The payload is signed, **not encrypted**. The Headwind server can read it. Arguments marked secret
+  (`wifiAdd.passphrase`) are never logged and appear as `***` in events.
+
+## Verification steps
+
+The order is part of the contract: each test vector has exactly one right answer.
+
+| Step | Check | Refusal |
+|---|---|---|
+| 1 | Envelope format, prefix, known key id, both base64url parts decode | `BAD_SIGNATURE` |
+| 2 | Signature verifies with the key of that key id | `BAD_SIGNATURE` |
+| 3 | Payload: size, one JSON object, no duplicate keys, all fields with the right type, no unknown field, `v` is 1, `id` is a UUID, `0 < exp - iat <= 3600` | `BAD_ARGUMENT` |
+| 4 | `device` equals this device's HMDM number | `WRONG_DEVICE` |
+| 5 | `iat - 120 <= now <= exp + 120` | `EXPIRED` |
+| 6 | `id` not among the last 500 ids that reached this step; the id is stored now, on disk | `DUPLICATE` |
+| 7 | `cmd` is in the list and open to pushes | `UNKNOWN_COMMAND` |
+| 8 | `args` match the command | `BAD_ARGUMENT` |
+| 9 | Executor: Android version, privilege level, configuration, limits, action | the other codes |
+
+- **Clock:** `now` is HMDM server time when the launcher has it (the `Date` header of the latest HMDM answer of this
+  boot, carried forward with the monotonic clock), otherwise the device clock. A device with a wrong clock can
+  therefore still be given `setTime`.
+- **Refusals are reported.** After a failure in step 1 or 2 nothing of the payload is trusted: the report has only
+  the key id, the length and the SHA-256 of the envelope, at most 10 such reports per hour.
+
+## Result codes
+
+The numbers 0-8 are those of the local API. New for remote commands:
+
+| Code | Number | Meaning |
+|---|---|---|
+| `EXPIRED` | 9 | Outside `iat`…`exp` (with 120 s of tolerance) |
+| `DUPLICATE` | 10 | The id was already seen |
+| `BAD_SIGNATURE` | 11 | Envelope malformed, key id unknown or signature wrong |
+| `NEEDS_PRIVILEGE` | 12 | The device lacks the level the command needs; `data.needs`, `data.has` |
+| `RATE_LIMITED` | 13 | A limit is used up; `data.retryAfterSeconds` |
+| `ROLLED_BACK` | 14 | Network change applied, HMDM not reachable, previous state restored |
+| `WRONG_DEVICE` | 15 | Validly signed, for another device |
+
+`UNSUPPORTED` means the device can never do it (Android version, hardware, device class). `NEEDS_PRIVILEGE` means
+it could with a higher level. `REFUSED` means a rule of the launcher forbids it now.
+
+## Privilege levels
+
+| Level | What gives it |
+|---|---|
+| none | Nothing needed |
+| L0 | Device owner: every enrolled device |
+| L1 | `pm grant` once: `READ_LOGS`, `DUMP`, `PACKAGE_USAGE_STATS`, `WRITE_SECURE_SETTINGS` |
+| L2 | Shell UID through the launcher's local ADB client; only where adbd accepts the launcher |
+| L3 | Root (`adb root` on a userdebug ROM, or `su`); never assumed |
+| vendor | An adapter of the device class |
+
+`getCapabilities` and every status event report the level reached (`owner`, `shell` or `root`) and the L1
+permissions held. A command answers `NEEDS_PRIVILEGE` instead of trying.
+
+## Commands
+
+"Android" is the lowest version that can run the command at all. Limits count per device and per command, whoever
+asks (push, local API, first aid), and survive a reboot. A refused command does not use a limit.
+
+| Command | Arguments | Level | Android | Limit | Notes |
+|---|---|---|---|---|---|
+| `getCapabilities` | – | none | 8+ | 30 / h | What this device can really do: level, permissions, each command available or the reason why not |
+| `getStatus` | – | none | 8+ | 60 / h | As in the local API |
+| `reboot` | `reason` (optional, ≤ 200) | L0 | 8+ | 3 / 24 h | Result after boot with the new boot count and boot reason; no boot in 300 s is `FAILED` |
+| `startPlayer` | `waitSeconds` (5-120, default 60) | L0 | 8+ | 12 / h | Starts the configuration's player, never a package from the arguments. Never installs |
+| `restartPlayer` | `method` = `auto`, `hide`, `killBackground`, `forceStop`; `waitSeconds` | L0 (`forceStop`: L2) | 8+ | 6 / h, 120 s apart | `OK` only when a new player process is healthy or in front within `waitSeconds` |
+| `adbSession` | `minutes` (0-120; 0 closes) | L0 | 8+ | 6 / h | Opens ADB, closes at expiry and at every boot. Needs `remote_shell` on in the configuration |
+| `collectDiag` | `sections`, `logcatLines` (100-5000), `sinceMinutes` | none; `logcatAll`, `exitReasons`: L1 | 8+ (`exitReasons`: 11+) | 6 / h | Chunked events, ≤ 100 KB per chunk, ≤ 2 MB per command |
+| `exec` | `command` (≤ 2000), `timeoutSeconds` (1-120, default 30), `maxOutputBytes` (≤ 256 KB), `asRoot` | L2 (`asRoot`: L3) | 8+ | 30 / h | One at a time, not interactive. Push only. Needs `remote_shell` on in the configuration |
+| `setSetting` | `namespace` = `launcher`, `global`, `secure`, `system`; `key`; `value` | L0 or L1, per key | 8+ (`system`: 9+) | 30 / h | Only keys of the allow-list in the contract; others are `REFUSED` |
+| `setAutoTime` | `enabled` | L0 | 8+ | 12 / h | As in the local API |
+| `setTime` | `epochMillis` | L0 | 9+ | 12 / h | `REFUSED` while automatic time is on |
+| `setTimeZone` | `zone` (IANA id or `auto`) | L0 | 9+ | 12 / h | `MANAGED_BY_CONFIG` while the configuration sets a fixed zone |
+| `setSystemUpdatePolicy` | as in the local API | L0 | 8+ | 12 / h | |
+| `wifiAdd` | `ssid`, `security` = `open`, `wpa2-psk`, `wpa3-sae`; `passphrase` (secret); `hidden`; `connect`; `verifySeconds` | L0 | 8+ (`wpa3-sae`: 10+) | 6 / h | Network guard |
+| `setProxy` | `mode` = `none`, `manual`, `pac`; `host`, `port`, `exclusionList`; `pacUrl`; `verifySeconds` | L0 | 8+ | 6 / h | Network guard. No proxy credentials |
+| `setPrivateDns` | `mode` = `off`, `opportunistic`, `hostname`; `host`; `verifySeconds` | L0 (`off`: L1) | 10+ | 6 / h | Network guard |
+
+Argument types, result fields and every refusal are in the JSON.
+
+- **Network guard** (`wifiAdd`, `setProxy`, `setPrivateDns`): remember the state, apply, wait up to `verifySeconds`
+  (30-300, default 90) for one successful HTTPS request to the HMDM server, otherwise restore the state and answer
+  `ROLLED_BACK`. One guarded command at a time. A device class that cannot restore the previous state does not
+  offer the command.
+- **Confirmed by effect:** `reboot` and `restartPlayer` send their result only when the effect is seen. A result
+  that waits for a reboot is kept on disk.
+- **`remote_shell`:** a launcher setting from the HMDM configuration, `off` (compiled default) or `on`. While it is
+  off, `exec` and `adbSession` answer `MANAGED_BY_CONFIG`. `setSetting` cannot change it.
+- **Push only:** `startPlayer`, `restartPlayer`, `adbSession`, `collectDiag`, `exec`, `setSetting` and the network
+  commands are not offered through the local API in this version. The player keeps its six commands.
+- **Not this contract:** the upstream Headwind pushes (`reboot`, `runCommand`, …) are unsigned and unchanged here.
+
+## Test vectors
+
+`testVectors.vectors` in the JSON holds 23 signed envelopes: 6 that pass and 17 refusals, at least one for every
+refusal code of steps 1-8. Each vector gives the envelope, the device number, the time and the ids already seen,
+and expects `ACCEPT` or a code name.
+
+- A verifier must give the expected answer for every vector.
+- A signer cannot reproduce the bytes (ECDSA signatures are random). It is tested the other way: its envelopes must
+  pass a verifier that passes the vectors.
+- Vectors are signed with the test key. Never add the test key to a build to make something work.
+
+Quick check of one vector with OpenSSL (`testKey.pem` saved as `pub.pem`):
+
+```sh
+env='<envelope>'
+printf %s "${env%.*}" > in.bin
+printf %s "${env##*.}" | tr '_-' '/+' | awk '{ while (length($0) % 4) $0 = $0 "="; print }' | base64 -d > sig.bin
+openssl dgst -sha256 -verify pub.pem -signature sig.bin in.bin   # Verified OK
+```
+
+## Open points
+
+- Who holds the `prod-` key and when the server side can sign. Until then only `lab-` keys exist.
+- The largest push payload the Headwind server carries is not measured yet. The 6000-character limit is this
+  contract's own limit and may have to shrink.
+- Which device classes open a classic ADB TCP port for `adbSession`, and which reach L2, is known only after the
+  lab tests. `getCapabilities` reports the truth per device.
+- The `setSetting` allow-list starts small on purpose. A new key is a change of the JSON, reviewed like code.
