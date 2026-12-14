@@ -93,7 +93,8 @@ public final class CommandExecutor {
         }
         if (outcome.isPending()) {
             PendingStore.Record rec = new PendingStore.Record(r.id, r.cmd, r.actor, outcome.awaiting, outcome.anchor,
-                    now, outcome.deadlineSeconds);
+                    now, outcome.deadlineSeconds, outcome.marker == null ? -1 : outcome.marker.elapsedMs,
+                    outcome.marker == null ? 0 : outcome.marker.wallMs);
             if (!pending.put(rec)) {
                 // the result could not be promised after a reboot; say so now
                 return finish(r, spec, CommandResult.of(CommandCode.FAILED, "could not keep the pending result on disk"));
@@ -109,8 +110,12 @@ public final class CommandExecutor {
 
     /** Sends the results that came due (a boot happened, a deadline passed). Call at every launcher start. */
     public int resolvePending(long bootCountNow) {
+        return resolvePending(BootSnapshot.countOnly(bootCountNow));
+    }
+
+    public int resolvePending(BootSnapshot boot) {
         int n = 0;
-        for (PendingStore.Due due : pending.resolve(bootCountNow, time.nowSeconds())) {
+        for (PendingStore.Due due : pending.resolve(boot, time.nowSeconds())) {
             PendingStore.Record rec = due.record;
             sink.emit(due.result.code == CommandCode.OK ? EventSink.INFO : EventSink.WARN,
                     CommandEvents.result(rec.id, rec.cmd, rec.actor, null, due.result));

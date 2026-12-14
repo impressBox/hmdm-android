@@ -96,6 +96,22 @@ public final class VpnTunnel {
         });
     }
 
+    /** Only rewrites status.json (state, handshake, counters); does not touch the tunnel. */
+    public static void refreshStatus(final Context context, final Runnable done) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    writeStatus(context.getApplicationContext());
+                } finally {
+                    if (done != null) {
+                        done.run();
+                    }
+                }
+            }
+        });
+    }
+
     private static synchronized GoBackend getBackend(Context context) {
         if (backend == null) {
             backend = new GoBackend(context);
