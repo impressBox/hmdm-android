@@ -207,9 +207,7 @@ public final class SettingsAllowList {
     }
 
     static {
-        // Launcher keys: the launcher's own switches, no Android privilege
-        add(LAUNCHER, "adb_mode", ValueRule.oneOf("keep", "on_demand", "off"), 26, 0);
-        add(LAUNCHER, "elk_enabled", ValueRule.oneOf("true", "false"), 26, 0);
+        // Launcher keys: no Android privilege. The launcher's gates (remote_shell, adb_*, elk_*) are NOT here, see LAUNCHER_GATES
         add(LAUNCHER, "first_aid_mode", ValueRule.oneOf("off", "observe", "act"), 26, 0);
         // Global: the owner may set these (DevicePolicyManager.setGlobalSetting)
         add(GLOBAL, "stay_on_while_plugged_in", ValueRule.intRange(0, 7), 26, 23);
@@ -236,6 +234,13 @@ public final class SettingsAllowList {
             "default_input_method", "enabled_input_methods", "accessibility_enabled",
             "enabled_accessibility_services", "enabled_notification_listeners", "mock_location",
             "airplane_mode_on", "usb_mass_storage_enabled"));
+
+    /**
+     * The launcher's own gates: they come only from the launcher settings of the HMDM configuration, never from a
+     * command or from wol_settings. Anything starting with adb_ is a gate too.
+     */
+    private static final Set<String> LAUNCHER_GATES = new HashSet<>(Arrays.asList(
+            "remote_shell", "adb_mode", "adb_deadman", "elk_enabled", "elk_debug", "wol_enabled", "wol_settings"));
 
     private static final String[] NEVER_PREFIXES = {"adb_", "private_dns_", "global_http_proxy", "always_on_vpn",
             "install_non_market"};
@@ -279,9 +284,8 @@ public final class SettingsAllowList {
         if (!KEY_SHAPE.matcher(k).matches()) {
             return new Decision(Verdict.NOT_LISTED, ns, k, v, none, "not a settings key");
         }
-        // adb_mode is the launcher's own key, whatever the prefix rule says about Settings keys
-        if (!LAUNCHER.equals(ns) && isNever(k)) {
-            return new Decision(Verdict.NEVER, ns, k, v, none, k + " is never written here (own command or fixed)");
+        if (isNever(k) || LAUNCHER_GATES.contains(k.toLowerCase(Locale.ROOT))) {
+            return new Decision(Verdict.NEVER, ns, k, v, none, k + " is never written here (own command, fixed, or a launcher gate set by the configuration only)");
         }
         if (source == Source.WOL) {
             return decideWol(ns, k, v, caps);

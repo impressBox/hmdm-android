@@ -47,20 +47,37 @@ public class SettingsAllowListTest {
 
     @Test
     public void launcherKeysNeedNoPrivilege() {
-        Decision d = cmd("launcher", "adb_mode", "off", NOBODY_30);
+        Decision d = cmd("launcher", "first_aid_mode", "observe", NOBODY_30);
         assertEquals(Verdict.ALLOW, d.verdict);
         assertEquals(Arrays.asList(Route.LAUNCHER_PREFERENCE), d.routes);
-        assertEquals(Verdict.ALLOW, cmd("launcher", "elk_enabled", "false", NOBODY_30).verdict);
-        assertEquals(Verdict.ALLOW, cmd("launcher", "first_aid_mode", "observe", NOBODY_30).verdict);
-        assertEquals(Verdict.BAD_VALUE, cmd("launcher", "adb_mode", "always", NOBODY_30).verdict);
-        assertEquals(Verdict.BAD_VALUE, cmd("launcher", "elk_enabled", "yes", NOBODY_30).verdict);
+        assertEquals(Verdict.BAD_VALUE, cmd("launcher", "first_aid_mode", "always", NOBODY_30).verdict);
+    }
+
+    /** The launcher's gates come only from the HMDM configuration: no namespace, no source, no privilege opens them. */
+    @Test
+    public void launcherGatesCanNeverBeChanged() {
+        String[] gates = {"remote_shell", "adb_deadman", "adb_mode", "elk_enabled", "elk_debug", "wol_enabled",
+                "wol_settings", "ADB_MODE", "adb_enabled", "adb_tcp_port", "adb_anything"};
+        Caps[] all = {OWNER_30, OWNER_WSS_30, OWNER_26, NOBODY_30, new Caps(34, true, true, true)};
+        for (String g : gates) {
+            for (String ns : new String[] {"launcher", "global", "secure", "system"}) {
+                for (Caps c : all) {
+                    for (String v : new String[] {"on", "off", "true", "false", "1", "0", "keep", "on_demand"}) {
+                        assertEquals(g + " " + ns, Verdict.NEVER, cmd(ns, g, v, c).verdict);
+                        assertFalse(g + " " + ns, SettingsAllowList.decide(Source.WOL, ns, g, v, c).allowed());
+                    }
+                }
+            }
+        }
+        for (SettingsAllowList.Entry e : SettingsAllowList.entries()) {
+            assertFalse(e.key, e.key.startsWith("adb_") || e.key.equals("remote_shell") || e.key.equals("elk_enabled"));
+        }
     }
 
     @Test
-    public void remoteShellAndOtherLauncherKeysAreRefused() {
-        assertEquals(Verdict.NOT_LISTED, cmd("launcher", "remote_shell", "on", OWNER_30).verdict);
-        assertEquals(Verdict.NOT_LISTED, cmd("launcher", "wol_settings", "global:x=1", OWNER_30).verdict);
+    public void otherLauncherKeysAreRefused() {
         assertEquals(Verdict.NOT_LISTED, cmd("launcher", "kiosk_exit_code", "1", OWNER_30).verdict);
+        assertEquals(Verdict.NOT_LISTED, cmd("launcher", "vpn_config", "x", OWNER_30).verdict);
     }
 
     @Test
