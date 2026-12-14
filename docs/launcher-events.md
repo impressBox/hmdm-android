@@ -6,7 +6,8 @@ launcher did, also when the player is dead.
 
 - Contract: [`docs/launcher-events.json`](launcher-events.json), `contractVersion` 1. It holds every field, every
   limit and one example document per type. The document builder and its unit tests follow that file.
-- Commands that cause many of these events: `docs/launcher-remote-commands.json` (result codes, privilege levels).
+- Commands that cause many of these events: [`docs/launcher-remote-commands.json`](launcher-remote-commands.json)
+  (stages, result codes, privilege levels). Names shared with it mean the same here.
 - This page explains the contract. Where the two differ, the JSON is right.
 
 ## Transport
@@ -70,7 +71,7 @@ Every `RemoteLogger` line of impressbox code at INFO or above, and every upstrea
 without the MDM server's log rules. DEBUG goes out only while `elk_debug` is on. A plain line has no `action`:
 
 ```json
-{"source":"hmdm-launcher","label":"launcher","hmdmNumber":"LAB_EXAMPLE0001","serial":"EXAMPLE0001","deviceId":"3f9c1e0b7a6d4c52","launcherVersion":"6.39.2","seq":125,"severity":"info","message":"VPN: tunnel is up, address 192.0.2.12","timestamp":"12-14 10:00:11.050","ts":1797235211050}
+{"source":"hmdm-launcher","label":"launcher","hmdmNumber":"LAB_EXAMPLE0001","serial":"EXAMPLE0001","deviceId":"3f9c1e0b7a6d4c52","launcherVersion":"6.39.2","seq":126,"severity":"info","message":"VPN: tunnel is up, address 192.0.2.12","timestamp":"12-14 10:00:11.050","ts":1797235211050}
 ```
 
 ## Event types
@@ -85,35 +86,44 @@ without the MDM server's log rules. DEBUG goes out only while `elk_debug` is on.
 | `launcher.app.removed` | Application uninstalled | `pkg`, `version` |
 | `launcher.app.failed` | Each failed attempt | `pkg`, `operation`, `stage`, `targetVersion`, `reason`, `attempt` |
 | `launcher.push.received` | Every push message | `messageType`, `payloadBytes`, `handled`; never the payload |
-| `launcher.status` | Every 15 minutes and after boot | `player`, `vpn`, `adb`, `storage`, `memory`, `privilege`, `homePackage`, `foregroundPackage`, `mdm`, `firstAid`, `queue` |
+| `launcher.status` | Every 15 minutes and after boot | `player`, `vpn`, `adb`, `storage`, `memory`, `level`, `permissions`, `homePackage`, `foregroundPackage`, `mdm`, `firstAid`, `queue` |
 | `launcher.vpn.enrolled` | Each enrolment result | `ok`, `address`, `publicKey`, `reason`, `attempt` |
 | `launcher.vpn.up` | Tunnel down → up | `address`, `alwaysOn`, `trigger`, `downForSec` |
 | `launcher.vpn.down` | Tunnel up → down | `reason`, `upForSec` |
 | `launcher.vpn.handshake` | Handshake state changed | `state` (`fresh`, `stale`, `never`), `handshakeAgeSec` |
 | `launcher.vpn.alwaysOn` | Always-on VPN set or cleared | `enabled`, `ok` |
-| `launcher.adb.state` | ADB changed, whoever did it; once after boot | `enabled`, `tcpPort`, `mode`, `previous`, `reason`, `actor` |
-| `launcher.adb.session.opened` | `adbSession` opened ADB | `sessionId`, `cmdId`, `actor`, `minutes`, `expiresAt` |
-| `launcher.adb.session.closed` | A session ended | `sessionId`, `actor`, `reason`, `durationSec` |
-| `launcher.cmd.received` | A command reached the executor | `cmdId`, `cmd`, `actor`, `via`, `args` (redacted) |
-| `launcher.cmd.started` | It passed every check | `cmdId`, `cmd`, `actor`, `via`, `privilege` |
-| `launcher.cmd.result` | Exactly one per received command | `cmdId`, `cmd`, `actor`, `via`, `code`, `resultMessage`, `data`, `durationMs` |
+| `launcher.adb.state` | ADB changed, whoever did it; once after boot | `adbEnabled`, `tcpPort`, `wirelessDebugging`, `adbMode`, `previous`, `reason`, `actor` |
+| `launcher.adb.session.opened` | `adbSession` opened ADB or moved the expiry | `cmdId`, `actor`, `minutes`, `expiresAt`, `extended` |
+| `launcher.adb.session.closed` | The session ended | `cmdId`, `actor`, `reason`, `closedBy`, `durationSec` |
+| `launcher.cmd.rejected` | A command envelope with an unknown key or a bad signature | `codeName`, `keyId`, `envelopeBytes`, `envelopeSha256`; nothing of the payload |
+| `launcher.cmd.received` | A verified command arrived | `cmdId`, `cmd`, `actor`, `via`, `args` (redacted); `code`, `codeName` when refused here |
+| `launcher.cmd.started` | The executor took it | `cmdId`, `cmd`, `actor`, `via` |
+| `launcher.cmd.result` | Exactly one per started command | `cmdId`, `cmd`, `actor`, `via`, `code`, `codeName`, `message`, `data`, `durationMs` |
 | `launcher.firstaid.decision` | A first-aid reflex fired or was capped | `reflex`, `mode`, `decision`, `actor` = `launcher-first-aid`, `evidence`, `restartsLastHour` |
 | `launcher.firstaid.result` | After a first-aid restart | `decisionId`, `method`, `recovered`, `afterSec` |
-| `launcher.diag.chunk` | One piece of a diagnostics collection | `diagId`, `cmdId`, `part`, `index`, `count`, `data` |
+| `launcher.diag.chunk` | One piece of the long output of `collectDiag` or `exec` | `diagId`, `cmd`, `section`, `index`, `count`, `data` |
 | `launcher.events.dropped` | The queue was full | `dropped`, `fromTs`, `toTs` |
 
 Rules that tie them together:
 
-- **Commands.** Every command gives `received` and exactly one `result`. A refused command (bad signature, expired,
-  duplicate, rate limit, missing privilege) has no `started`. `cmdId` and `actor` are copied exactly as sent into
-  all three, and into every event the command causes (`launcher.adb.*`, `launcher.app.*`, `launcher.diag.chunk`).
+- **Commands.** The stages are those of the remote commands contract.
+  - An envelope that fails the key or signature check gives one `launcher.cmd.rejected` and nothing else. At most
+    10 of them leave the device per hour.
+  - A verified command gives `received`. If a check before the executor refuses it (form, wrong device, expired,
+    duplicate, unknown command, arguments), that `received` carries the `code` and is the last event.
+  - Otherwise `started` follows, and then exactly one `result`, also when the executor refuses
+    (`NEEDS_PRIVILEGE`, `RATE_LIMITED`, `MANAGED_BY_CONFIG` and the like).
+  - `cmdId` and `actor` are copied exactly as sent into every stage and into every event the command causes
+    (`launcher.adb.*`, `launcher.app.*`, `launcher.diag.chunk`).
 - **Confirmed by effect.** For `reboot` and `restartPlayer` the `result` is written when the effect was seen: the
   next boot, or the player healthy again. `launcher.boot` then carries `lastCmdId`.
 - **ADB.** `launcher.adb.state` reports the real state, also a change made by someone else (`reason: external`).
-  A session always gets a `closed` event, at the latest at the next boot.
+  There is one session per device; it always gets a `closed` event, at the latest at the next boot.
 - **First aid.** In `observe` mode there is only a `decision` with `wouldRestart`. In `act` mode a `decision` with
   `restart` is followed by one `result` with the same `decisionId`.
 - **VPN.** `handshake` is sent on a change of state only. The handshake age is in every `launcher.status`.
+- **Times.** `ts` is in milliseconds. Every other moment in a payload (`iat`, `exp`, `expiresAt`, `openedAt`) is in
+  UTC seconds, as in the remote commands contract.
 
 Example of an event (payload shown as it is sent, a string):
 
@@ -125,12 +135,12 @@ Example of an event (payload shown as it is sent, a string):
   "serial": "EXAMPLE0001",
   "deviceId": "3f9c1e0b7a6d4c52",
   "launcherVersion": "6.39.2",
-  "seq": 120,
+  "seq": 121,
   "severity": "info",
-  "message": "Command adbSession: OK, session a41c for 30 min",
+  "message": "Command adbSession: OK, ADB open for 30 minutes",
   "action": {
     "type": "launcher.cmd.result",
-    "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"cmd\":\"adbSession\",\"actor\":\"jonas@example.com\",\"via\":\"push\",\"code\":\"OK\",\"resultMessage\":\"ADB session a41c open for 30 minutes\",\"data\":{\"sessionId\":\"a41c\",\"expiresAt\":1797237020400,\"tcpPort\":5555},\"durationMs\":640}"
+    "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"cmd\":\"adbSession\",\"actor\":\"user:42\",\"via\":\"push\",\"code\":0,\"codeName\":\"OK\",\"message\":\"ADB open for 30 minutes\",\"data\":{\"adbEnabled\":true,\"tcpPort\":5555,\"wirelessDebugging\":false,\"expiresAt\":1797237020,\"adbMode\":\"on_demand\"},\"durationMs\":640}"
   },
   "timestamp": "12-14 10:00:20.640",
   "ts": 1797235220640
@@ -147,43 +157,46 @@ sends one that long.
 | Limit | Value |
 |---|---|
 | `message` | 4096 characters |
-| Payload of an ordinary event | 8192 bytes |
+| Payload of an ordinary event | 32 768 bytes |
 | Payload of `launcher.diag.chunk` | 180 000 bytes |
-| `data` of one chunk | 150 000 bytes |
-| One diagnostics collection | 2 000 000 bytes of data |
+| `data` of one chunk | 102 400 bytes |
+| Long output of one command | 2 097 152 bytes of data |
 | One document (one NDJSON line) | 200 000 bytes |
 | One batch | 50 documents or 524 288 bytes before gzip |
 | Queue on the device | 2000 documents or 4 MB; the oldest go first |
 
 - Bytes are UTF-8 bytes. A payload is measured as the string that is in the document.
 - An ordinary event that would be too long is trimmed: string values are cut longest first, arrays from the end, and
-  the payload carries `truncated: true`. It is never split.
+  the payload carries `truncated: true`. It is never split. The limit leaves room for the 16 384 bytes of result
+  data that the remote commands contract allows.
 - When the queue is full the oldest documents are deleted and one `launcher.events.dropped` reports how many.
 
-## Chunking (diagnostics only)
+## Chunking (long command output only)
 
-1. A collection has one `diagId` and is made of parts: `logcat`, `exitReasons`, `packages`, `storage`, `network`,
-   `permissions`, `dumpsys.<service>`.
-2. Each part's text is redacted, then split into chunks of at most 150 000 bytes of `data`.
+1. The long output of one command has one `diagId`, equal to the command id. It is made of sections.
+   `collectDiag` has the sections its arguments name (`status`, `packages`, `storage`, `network`, `permissions`,
+   `logcatOwn`, `logcatAll`, `exitReasons`); `exec` has the one section `output`.
+2. Each section's text is redacted, then split into chunks of at most 102 400 bytes of `data`.
 3. The payload string is measured after building. If it passes 180 000 bytes (text with many escaped characters),
    the chunk is halved and measured again.
 4. A chunk ends at a line end whenever a line fits. A longer line is split between characters, never inside a UTF-8
    sequence or a surrogate pair.
-5. `index` runs from 0 to `count`-1 inside the part. Every chunk of a part carries the same `count`.
-6. To read a part: take all chunks with one `diagId` and `part`, sort by `index`, join `data` with nothing in between.
-   Fewer than `count` chunks means the part is incomplete.
-7. An empty part is one chunk with `count` 1 and empty `data`.
-8. When a collection would pass 2 000 000 bytes, `logcat` is cut first, oldest lines first, and its chunks carry
-   `partTruncated: true`.
-9. The command's `launcher.cmd.result` is queued last. Its `data` holds `diagId` and `parts` (`{<part>: <count>}`),
-   so a reader knows what to expect.
+5. `index` runs from 0 to `count`-1 inside the section. Every chunk of a section carries the same `count`.
+6. To read a section: take all chunks with one `diagId` and `section`, sort by `index`, join `data` with nothing in
+   between. Fewer than `count` chunks means the section is incomplete.
+7. An empty section is one chunk with `count` 1 and empty `data`.
+8. When one command would send more than 2 097 152 bytes, the log sections are cut first, oldest lines first, and
+   their chunks carry `sectionTruncated: true`.
+9. The command's `launcher.cmd.result` is queued last. For `collectDiag` its `data.sections` gives the chunks and
+   bytes of every section, so a reader knows what to expect.
 
 ## Redaction
 
-- In `args` and `data`, the value of every key whose name contains `password`, `passwd`, `psk`, `secret`, `token`,
-  `key`, `pin` or `authorization` becomes `[REDACTED]`. `publicKey` is the one exception.
-- In `message` and in diagnostics text, the same is done to `name=value` pairs, bearer and basic credentials, and the
-  password inside a URL.
+- An argument that the remote commands contract marks secret is carried as `***`.
+- In `args` and `data`, the value of every other key whose name contains `password`, `passphrase`, `passwd`, `psk`,
+  `secret`, `token`, `pin` or `authorization` becomes `***` too.
+- In `message` and in chunk text, the same is done to `name=value` pairs, bearer and basic credentials, and the
+  password inside a URL. The command line of `exec` is logged as sent: no secret belongs in it.
 - Private keys, enrolment secrets, Wi-Fi passwords and push payloads are never written, redacted or not.
 
 ## Clock
