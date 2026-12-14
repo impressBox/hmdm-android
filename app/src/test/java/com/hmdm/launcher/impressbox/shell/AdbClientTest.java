@@ -84,7 +84,7 @@ public class AdbClientTest {
             assertEquals(Integer.valueOf(0), r.exitCode);
             // CR LF of the pty and the exit marker are gone
             assertEquals("hi\n", r.text());
-            assertEquals(3, r.totalBytes);
+            assertEquals(4, r.totalBytes); // raw pty bytes: "hi" CR LF
         }
         assertTrue(adbd.services.get(0).startsWith("shell:echo hi; echo \"[[IBX-EXIT:$?]]\""));
     }
