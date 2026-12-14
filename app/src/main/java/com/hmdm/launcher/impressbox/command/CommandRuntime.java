@@ -137,38 +137,45 @@ public final class CommandRuntime {
         return executor;
     }
 
-    /** Sends the results that came due while the launcher was away (a reboot, a restart). Blocking: a worker thread. */
-    public static void resolvePending(Context context) {
-        // a restartPlayer HIDE cut off between the hide and the unhide: unhide the player first, whatever else fails
-        PlayerCommands.recoverHiddenPlayer(context, HideRestart.UNHIDE_ATTEMPTS);
-        // the guard and its recovery need only the context, the pending store and an event sink, not the whole runtime
-        try {
-            com.hmdm.launcher.impressbox.netguard.NetGuardCommands.ensure(context, sharedPending(context),
-                    CommandEventSink.create(context.getApplicationContext()));
-        } catch (Throwable e) {
-            RemoteLogger.log(context, Const.LOG_WARN, "IBCMD network guard failed to build: " + e);
-        }
-        CommandRuntime rt = null;
-        try {
-            rt = get(context);
-        } catch (Throwable e) {
-            RemoteLogger.log(context, Const.LOG_WARN, "IBCMD runtime failed to start: " + e);
-        }
-        // P4.2b: a network change cut off by a crash or reboot is restored first and its result sent, so the
-        // generic resolver below does not report that command as lost. It runs even when the runtime above failed:
-        // the restore matters more than the command path.
-        try {
-            com.hmdm.launcher.impressbox.netguard.NetGuardCommands.recoverAtStart();
-        } catch (Throwable e) {
-            RemoteLogger.log(context, Const.LOG_WARN, "IBCMD network guard recovery failed: " + e);
-        }
-        if (rt == null) {
-            return;
-        }
-        try {
-            rt.executor.resolvePending(BootInfo.now(context));
-        } catch (Throwable e) {
-            RemoteLogger.log(context, Const.LOG_WARN, "IBCMD pending resolve failed: " + e);
-        }
+    /**
+     * Sends the results that came due while the launcher was away (a reboot, a restart). Called on a worker thread;
+     * it does not wait for the network guard recovery (which may wait for Wi-Fi or the ADB keeper), because
+     * {@link PendingStore#setHold} keeps the generic resolver away from the commands the guard still owns.
+     */
+    public static void resolvePending(final Context context) {
+        final CommandRuntime[] rt = new CommandRuntime[1];
+        StartupSequence.run(new StartupSequence.Steps() {
+            @Override
+            public void unhideHiddenPlayer() {
+                // a restartPlayer HIDE cut off between the hide and the unhide: unhide the player first, whatever else fails
+                PlayerCommands.recoverHiddenPlayer(context, HideRestart.UNHIDE_ATTEMPTS);
+            }
+
+            @Override
+            public void buildNetworkGuard() {
+                // the guard and its recovery need only the context, the pending store and an event sink, not the whole runtime
+                com.hmdm.launcher.impressbox.netguard.NetGuardCommands.ensure(context, sharedPending(context),
+                        CommandEventSink.create(context.getApplicationContext()));
+            }
+
+            @Override
+            public void buildRuntime() {
+                rt[0] = get(context);
+            }
+
+            @Override
+            public void startNetworkGuardRecovery() {
+                // P4.2b: a network change cut off by a crash or reboot is restored and its result sent in the background; it
+                // runs even when the runtime failed to start: the restore matters more than the command path.
+                com.hmdm.launcher.impressbox.netguard.NetGuardCommands.recoverAtStart();
+            }
+
+            @Override
+            public void resolveGeneric() {
+                if (rt[0] != null) {
+                    rt[0].executor.resolvePending(BootInfo.now(context));
+                }
+            }
+        }, line -> RemoteLogger.log(context, Const.LOG_WARN, line));
     }
 }

@@ -78,7 +78,6 @@ public final class NetGuardCommands {
 
     static final String AWAIT_GUARD = "netguard";
     private static final long RECORD_WAIT_MS = 10_000;
-    private static final long RECOVER_JOIN_MS = 15_000;
     private static final long PROBE_READ_TIMEOUT_MS = 8_000;
 
     private static NetGuardCommands instance;
@@ -89,6 +88,8 @@ public final class NetGuardCommands {
     private final EventSink sink;
     private final NetworkGuard guard;
     private final EthernetRoutes ethernetRoutes = new EthernetRoutes();
+    /** The start-up recovery; while it runs it owns the commands of a cut-off change (see the hold rule). */
+    private final com.hmdm.launcher.impressbox.command.SingleFlight recovery = new com.hmdm.launcher.impressbox.command.SingleFlight();
 
     private NetGuardCommands(Context context, PendingStore pending, EventSink sink) {
         this.context = context;
@@ -104,7 +105,7 @@ public final class NetGuardCommands {
         guard = new NetworkGuard(new GuardStore(file), new AndroidDevice(), new AndroidEvents(),
                 (delayMs, task) -> retries.schedule(task, delayMs, TimeUnit.MILLISECONDS));
         // while a guard record exists the guard owns the result of its command: the generic resolver must not report it
-        pending.setHold(rec -> AWAIT_GUARD.equals(rec.awaiting) && guard.busy());
+        pending.setHold(rec -> AWAIT_GUARD.equals(rec.awaiting) && (guard.busy() || recovery.running()));
         ethernetRoutes.add(new EthernetShellRoute(NetGuardCommands::runShell, context.getPackageCodePath()));
         VendorEthernetRoutes.addTo(context, ethernetRoutes);
     }
@@ -176,8 +177,9 @@ public final class NetGuardCommands {
 
     /**
      * At launcher start: finishes a change a former process left (restore, or resume the wait) and sends the result of
-     * the original command id. Waits a short while for a restore so the generic pending resolver does not report
-     * that command as lost first. No-op when {@link #register} did not run.
+     * the original command id, on a thread of its own: this call returns at once. The generic pending resolver does not
+     * report that command as lost because the hold rule keeps it away while the guard record exists or this recovery runs.
+     * No-op when {@link #register} did not run.
      */
     public static void recoverAtStart() {
         final NetGuardCommands self;
@@ -187,13 +189,9 @@ public final class NetGuardCommands {
         if (self == null) {
             return;
         }
-        Thread t = new Thread(self::recover, "impressbox-netguard-recover");
-        t.start();
-        try {
-            t.join(RECOVER_JOIN_MS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        // Never waits: recovery may wait for Wi-Fi (45 s) and the ADB keeper. The generic resolver is kept away from the
+        // guard's commands by the hold rule set in the constructor (guard record on disk, or this recovery still running).
+        self.recovery.start(self::recover, "impressbox-netguard-recover");
     }
 
     private void recover() {

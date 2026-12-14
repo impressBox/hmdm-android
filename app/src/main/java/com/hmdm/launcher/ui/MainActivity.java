@@ -1953,8 +1953,8 @@ public class MainActivity
     // Added an option to delay restarting the kiosk app
     // Because some apps need time to finish their work
     private boolean startKiosk(String kioskApp) {
-        // impressBox hook: a player left hidden by an interrupted restartPlayer is unhidden before the kiosk starts
-        com.hmdm.launcher.impressbox.command.player.PlayerCommands.recoverHiddenPlayer(this, 1);
+        // impressBox hook: a player left hidden by an interrupted restartPlayer is unhidden (on a worker thread, not awaited)
+        com.hmdm.launcher.impressbox.command.player.PlayerCommands.recoverHiddenPlayerAsync(this);
         String kioskDelayStr = settingsHelper.getAppPreference(getPackageName(), "kiosk_restart_delay_ms");
         int kioskDelay = 0;
         try {
