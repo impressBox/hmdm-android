@@ -16,64 +16,96 @@
 
 package com.hmdm.launcher.impressbox.adb;
 
+import com.hmdm.launcher.impressbox.command.BootSnapshot;
 import com.hmdm.launcher.impressbox.command.StateFiles;
 
 import java.io.File;
 
 /**
- * When HMDM last answered (a configuration update or a device info upload that succeeded), kept on disk so the dead-man
- * rule survives a restart. Written at most once a minute. The first read of an unknown time starts the clock now (a
- * fresh install is not "silent for 6 hours"). A time in the future (the clock went back) counts as now.
+ * When HMDM last answered (a configuration update or a device info upload that succeeded), as a point in this boot's
+ * uptime, kept on disk so a launcher restart inside the same boot does not forget it. The dead-man rule counts silence
+ * by uptime only: a power-off or a clock that moved is no silence. After a new boot the silence counts from the start
+ * of that boot. A first read with nothing recorded starts the clock now. Written at most once a minute. Pure Java.
  */
 public final class HmdmContactStore {
 
     private static final long WRITE_EVERY_MS = 60_000;
 
     private final File file;
-    private long cached = -1;
-    private long lastWriteMs = -1;
+    private boolean loaded;
+    private boolean has;
+    private long bootCount = -1;
+    private long elapsedMs;
+    private long wallMs;
+    private long lastWriteElapsed = -1;
 
     public HmdmContactStore(File file) {
         this.file = file;
     }
 
-    /** HMDM answered at {@code nowMs}. A clock that is not set yet is ignored. */
-    public synchronized void touch(long nowMs) {
-        if (nowMs < DeadManRule.PLAUSIBLE_CLOCK_MS) {
+    /** HMDM answered at {@code now}. A snapshot without uptime is ignored. */
+    public synchronized void touch(BootSnapshot now) {
+        if (now.elapsedMs < 0) {
             return;
         }
-        if (lastWriteMs >= 0 && nowMs >= lastWriteMs && nowMs - lastWriteMs < WRITE_EVERY_MS) {
-            cached = nowMs;
+        load();
+        remember(now);
+        if (lastWriteElapsed >= 0 && now.elapsedMs >= lastWriteElapsed && now.elapsedMs - lastWriteElapsed < WRITE_EVERY_MS) {
             return;
         }
-        if (StateFiles.writeAtomic(file, Long.toString(nowMs))) {
-            lastWriteMs = nowMs;
-        }
-        cached = nowMs;
+        save(now);
     }
 
-    /** The last contact in epoch ms (never after {@code nowMs}). */
-    public synchronized long last(long nowMs) {
-        if (cached < 0) {
-            String text = StateFiles.read(file);
-            long v = -1;
-            if (text != null) {
-                try {
-                    v = Long.parseLong(text.trim());
-                } catch (NumberFormatException e) {
-                    v = -1;
-                }
-            }
-            if (v < DeadManRule.PLAUSIBLE_CLOCK_MS) {
-                if (nowMs < DeadManRule.PLAUSIBLE_CLOCK_MS) {
-                    return nowMs; // clock not set: nothing to start from yet
-                }
-                v = nowMs;
-                StateFiles.writeAtomic(file, Long.toString(v));
-                lastWriteMs = v;
-            }
-            cached = v;
+    /** Milliseconds of this boot since HMDM last answered, or since the boot began when it did not answer in this boot. */
+    public synchronized long silenceMs(BootSnapshot now) {
+        if (now.elapsedMs < 0) {
+            return 0;
         }
-        return Math.min(cached, nowMs);
+        load();
+        if (!has) {
+            remember(now);
+            save(now);
+            return 0;
+        }
+        if (BootSnapshot.confirmedBy(bootCount, elapsedMs, wallMs, now) != null || elapsedMs > now.elapsedMs) {
+            return now.elapsedMs;
+        }
+        return now.elapsedMs - elapsedMs;
+    }
+
+    private void remember(BootSnapshot now) {
+        has = true;
+        bootCount = now.bootCount;
+        elapsedMs = now.elapsedMs;
+        wallMs = now.wallMs;
+    }
+
+    private void save(BootSnapshot now) {
+        if (StateFiles.writeAtomic(file, "v2 " + bootCount + " " + elapsedMs + " " + wallMs)) {
+            lastWriteElapsed = now.elapsedMs;
+        }
+    }
+
+    private void load() {
+        if (loaded) {
+            return;
+        }
+        loaded = true;
+        String text = StateFiles.read(file);
+        if (text == null) {
+            return;
+        }
+        String[] p = text.trim().split(" ");
+        if (p.length != 4 || !"v2".equals(p[0])) {
+            return; // an older format or a damaged file: start again
+        }
+        try {
+            bootCount = Long.parseLong(p[1]);
+            elapsedMs = Long.parseLong(p[2]);
+            wallMs = Long.parseLong(p[3]);
+            has = elapsedMs >= 0;
+        } catch (NumberFormatException e) {
+            has = false;
+        }
     }
 }

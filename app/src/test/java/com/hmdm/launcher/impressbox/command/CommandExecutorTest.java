@@ -534,4 +534,91 @@ public class CommandExecutorTest {
         assertFalse(CommandPolicy.firstAidAllowed("reboot"));
         assertFalse(CommandPolicy.firstAidAllowed(null));
     }
+
+    @Test
+    public void theActionOfAPendingCommandStartsOnlyAfterTheRecordIsOnDisk() {
+        final boolean[] recordWasThere = new boolean[1];
+        final File pendingFile = new File(tmp.getRoot(), "pending.json");
+        handlers.register("reboot", r -> CommandOutcome.awaitingReboot(41, now + 300).thenAfterRecord(
+                () -> recordWasThere[0] = new PendingStore(pendingFile).all().size() == 1));
+        assertEquals(CommandCode.OK, executor.execute(push("reboot"), handlers).code);
+        assertTrue("the record was written before the action", recordWasThere[0]);
+    }
+
+    @Test
+    public void aRecordThatCannotBeKeptNeverStartsTheAction() throws Exception {
+        File blocker = tmp.newFile("blocker2");
+        executor = new CommandExecutor(new DeviceEnv() {
+            public int sdk() {
+                return 34;
+            }
+
+            public boolean has(CommandPolicy.Level l) {
+                return true;
+            }
+
+            public String reached() {
+                return "owner";
+            }
+        }, () -> now, new LimitTracker(new File(tmp.getRoot(), "l2.txt")),
+                new PendingStore(new File(blocker, "pending.json")), e -> events.add(e.line));
+        final boolean[] started = new boolean[1];
+        handlers.register("reboot", r -> CommandOutcome.awaitingReboot(1, now + 300).thenAfterRecord(() -> started[0] = true));
+        assertEquals(CommandCode.FAILED, executor.execute(push("reboot"), handlers).code);
+        assertFalse("no record, no reboot", started[0]);
+    }
+
+    @Test
+    public void anActionThatFailsToStartEndsTheCommandAndDropsTheRecord() {
+        handlers.register("reboot", r -> CommandOutcome.awaitingReboot(41, now + 300).thenAfterRecord(() -> {
+            throw new IllegalStateException("no thread");
+        }));
+        assertEquals(CommandCode.FAILED, executor.execute(push("reboot"), handlers).code);
+        assertEquals("the record is gone, a later reboot is not blocked", 0, executor.resolvePending(41));
+    }
+
+    @Test
+    public void aRebootThatNeverComesIsResolvedFailedAtItsDeadlineWithoutARestart() {
+        final List<Long> delays = new ArrayList<>();
+        final List<Runnable> tasks = new ArrayList<>();
+        executor.setDeadlineTimer((d, t) -> {
+            delays.add(d);
+            tasks.add(t);
+        }, () -> BootSnapshot.countOnly(41));
+        handlers.register("reboot", r -> CommandOutcome.awaitingReboot(41, now + 300));
+        assertEquals(CommandCode.OK, executor.execute(push("reboot"), handlers).code);
+        assertEquals(1, delays.size());
+        assertEquals(301L, (long) delays.get(0));
+        int before = events.size();
+        now += 301; // the deadline passed; nothing rebooted
+        tasks.get(0).run();
+        assertEquals(before + 1, events.size());
+        assertTrue(events.get(events.size() - 1).contains("no new boot before the deadline"));
+        tasks.get(0).run();
+        assertEquals("sent once", before + 1, events.size());
+    }
+
+    @Test
+    public void anErrorInAHandlerEndsOnlyThatCommand() {
+        handlers.register("reboot", r -> {
+            throw new NoClassDefFoundError("android/x/Y");
+        });
+        ok("getStatus");
+        assertEquals(CommandCode.FAILED, executor.execute(push("reboot"), handlers).code);
+        assertEquals(CommandCode.OK, executor.execute(push("getStatus"), handlers).code);
+    }
+
+    @Test
+    public void getStatusFromTheLocalApiNeverHitsTheHourlyLimitButThePushPathDoes() {
+        ok("getStatus");
+        for (int i = 0; i < 100; i++) {
+            assertEquals(CommandCode.OK, executor.execute(req("getStatus", CallerType.LOCAL_API), handlers).code);
+        }
+        for (int i = 0; i < 60; i++) {
+            assertEquals(CommandCode.OK, executor.execute(push("getStatus"), handlers).code);
+        }
+        assertEquals(CommandCode.RATE_LIMITED, executor.execute(push("getStatus"), handlers).code);
+        assertEquals("the local API stays free", CommandCode.OK,
+                executor.execute(req("getStatus", CallerType.LOCAL_API), handlers).code);
+    }
 }

@@ -168,13 +168,14 @@ public class ConfigUpdater {
                     case Const.TASK_SUCCESS:
                         RemoteLogger.log(context, Const.LOG_INFO, "Configuration updated");
                         // impressBox: HMDM answered (dead-man rule of the on-demand ADB session)
-                        com.hmdm.launcher.impressbox.adb.AdbSessionService.hmdmAnswered(context);
+                        com.hmdm.launcher.impressbox.adb.AdbSessionService.configUpdated(context);
                         // impressBox: launcher.config.updated event, names of changed settings only (P1.3)
                         com.hmdm.launcher.impressbox.LauncherEvents.configSucceeded(context, userInteraction, syncStartedAt, settingsHelper.getConfig());
                         updateRemoteLogConfig();
                         break;
                     case Const.TASK_ERROR:
                         RemoteLogger.log(context, Const.LOG_WARN, "Failed to update config: server error");
+                        com.hmdm.launcher.impressbox.adb.AdbSessionService.hmdmFailed(context); // impressBox: dead-man rule
                         // impressBox: launcher.config.failed event (P1.3)
                         com.hmdm.launcher.impressbox.LauncherEvents.configFailed(context, userInteraction, "http", getErrorText());
                         if (uiNotifier != null) {
@@ -183,6 +184,7 @@ public class ConfigUpdater {
                         break;
                     case Const.TASK_NETWORK_ERROR:
                         RemoteLogger.log(context, Const.LOG_WARN, "Failed to update config: network error");
+                        com.hmdm.launcher.impressbox.adb.AdbSessionService.hmdmFailed(context); // impressBox: dead-man rule
                         // impressBox: launcher.config.failed event (P1.3)
                         com.hmdm.launcher.impressbox.LauncherEvents.configFailed(context, userInteraction, "connect", getErrorText());
                         if (retryCount > 0) {

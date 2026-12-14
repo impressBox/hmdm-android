@@ -67,19 +67,40 @@ public final class CommandRuntime {
         PendingStore pending = new PendingStore(new File(dir, "pending.json"));
         executor = new CommandExecutor(new AndroidDeviceEnv(context), CLOCK,
                 new LimitTracker(new File(dir, "limits.txt")), pending, sink);
+        // a pending result that nobody finishes is resolved FAILED at its deadline
+        final java.util.concurrent.ScheduledThreadPoolExecutor timer = new java.util.concurrent.ScheduledThreadPoolExecutor(1, r -> {
+            Thread t = new Thread(r, "impressbox-pending-deadline");
+            t.setDaemon(true);
+            return t;
+        });
+        final Context appContext = context;
+        executor.setDeadlineTimer((delay, task) -> timer.schedule(task, delay, java.util.concurrent.TimeUnit.SECONDS),
+                () -> BootInfo.now(appContext));
+        // each family registers on its own: one that fails to register leaves the others (and the network guard's
+        // recovery at start) working; the missing commands answer UNSUPPORTED
+        final PendingStore pendingStore = pending;
+        final EventSink eventSink = sink;
         // P3.3: reboot, startPlayer, restartPlayer
-        PlayerCommands.register(context, pushHandlers, pending, sink);
+        registerSafely(context, "player", () -> PlayerCommands.register(context, pushHandlers, pendingStore, eventSink));
         // P4.1: setSetting (settings allow-list)
-        com.hmdm.launcher.impressbox.settings.SettingsCommands.register(context, pushHandlers);
+        registerSafely(context, "settings", () -> com.hmdm.launcher.impressbox.settings.SettingsCommands.register(context, pushHandlers));
         // P3.7: exec, getCapabilities, and the L2 force-stop of restartPlayer
-        ShellCommands.register(context, pushHandlers);
+        registerSafely(context, "shell", () -> ShellCommands.register(context, pushHandlers));
         // P3.6: collectDiag
-        com.hmdm.launcher.impressbox.command.diag.DiagCommands.register(context, pushHandlers);
+        registerSafely(context, "diag", () -> com.hmdm.launcher.impressbox.command.diag.DiagCommands.register(context, pushHandlers));
         // P4.2b: wifiAdd, setProxy, setPrivateDns inside the network guard (each only where this Android level offers it)
-        com.hmdm.launcher.impressbox.netguard.NetGuardCommands.register(context, pushHandlers, pending, sink);
+        registerSafely(context, "netguard", () -> com.hmdm.launcher.impressbox.netguard.NetGuardCommands.register(context, pushHandlers, pendingStore, eventSink));
         // P3.4: adbSession (only where the ADB keeper runs, otherwise it stays UNSUPPORTED)
         if (BuildConfig.KEEP_ADB_ENABLED) {
-            AdbSessionService.register(context, pushHandlers);
+            registerSafely(context, "adbSession", () -> AdbSessionService.register(context, pushHandlers));
+        }
+    }
+
+    private static void registerSafely(Context context, String family, Runnable registration) {
+        try {
+            registration.run();
+        } catch (Throwable e) {
+            RemoteLogger.log(context, Const.LOG_WARN, "IBCMD registering " + family + " commands failed: " + e);
         }
     }
 
@@ -106,13 +127,26 @@ public final class CommandRuntime {
 
     /** Sends the results that came due while the launcher was away (a reboot, a restart). Blocking: a worker thread. */
     public static void resolvePending(Context context) {
+        CommandRuntime rt = null;
         try {
-            CommandRuntime rt = get(context);
-            // P4.2b: a network change cut off by a crash or reboot is restored first and its result sent, so the
-            // generic resolver below does not report that command as lost
+            rt = get(context);
+        } catch (Throwable e) {
+            RemoteLogger.log(context, Const.LOG_WARN, "IBCMD runtime failed to start: " + e);
+        }
+        // P4.2b: a network change cut off by a crash or reboot is restored first and its result sent, so the
+        // generic resolver below does not report that command as lost. It runs even when the runtime above failed:
+        // the restore matters more than the command path.
+        try {
             com.hmdm.launcher.impressbox.netguard.NetGuardCommands.recoverAtStart();
+        } catch (Throwable e) {
+            RemoteLogger.log(context, Const.LOG_WARN, "IBCMD network guard recovery failed: " + e);
+        }
+        if (rt == null) {
+            return;
+        }
+        try {
             rt.executor.resolvePending(BootInfo.now(context));
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             RemoteLogger.log(context, Const.LOG_WARN, "IBCMD pending resolve failed: " + e);
         }
     }

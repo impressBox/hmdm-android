@@ -32,6 +32,15 @@ public final class CommandPush {
     }
 
     public static void handle(Context context, String payload) {
+        try {
+            handleOne(context, payload);
+        } catch (Throwable e) {
+            // one command, even a failing one (an Error too), must not end the push worker
+            android.util.Log.e(com.hmdm.launcher.Const.LOG_TAG, "IBCMD push handling failed: " + e);
+        }
+    }
+
+    private static void handleOne(Context context, String payload) {
         CommandRuntime rt = CommandRuntime.get(context);
         String deviceNumber = SettingsHelper.getInstance(context).getDeviceId();
         VerifyResult v = rt.verifier.verify(payload, deviceNumber);

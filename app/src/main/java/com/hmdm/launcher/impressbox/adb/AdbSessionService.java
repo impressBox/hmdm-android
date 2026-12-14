@@ -37,6 +37,10 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import com.hmdm.launcher.impressbox.shell.AdbPortProof;
+import com.hmdm.launcher.impressbox.shell.AdbShell;
+import com.hmdm.launcher.impressbox.shell.ShellPrivilege;
+
 import java.util.Map;
 
 /**
@@ -90,12 +94,36 @@ public final class AdbSessionService {
         registry.register("adbSession", h);
     }
 
-    /** HMDM answered (config update or device info upload succeeded): resets the dead-man clock. Never throws. */
+    /**
+     * HMDM answered (config update or device info upload succeeded): resets the dead-man clock and the failure count.
+     * When the dead-man rule was holding ADB open, the keeper looks again at once. Never throws.
+     */
     public static void hmdmAnswered(Context context) {
         try {
-            get(context).manager.hmdmAnswered();
+            if (get(context).manager.hmdmAnswered()) {
+                AdbKeeper.scheduleEnsure(context, 0);
+            }
         } catch (RuntimeException e) {
             Log.w(Const.LOG_TAG, "ADB: cannot record the HMDM contact: " + e.getMessage());
+        }
+    }
+
+    /** A configuration update succeeded: as {@link #hmdmAnswered}, and the keeper always applies the (maybe new) settings now. Never throws. */
+    public static void configUpdated(Context context) {
+        try {
+            get(context).manager.hmdmAnswered();
+            AdbKeeper.scheduleEnsure(context, 0);
+        } catch (RuntimeException e) {
+            Log.w(Const.LOG_TAG, "ADB: cannot apply the configuration: " + e.getMessage());
+        }
+    }
+
+    /** An attempt to reach HMDM failed (server or network error). Counts for the dead-man rule. Never throws. */
+    public static void hmdmFailed(Context context) {
+        try {
+            get(context).manager.hmdmFailed();
+        } catch (RuntimeException e) {
+            Log.w(Const.LOG_TAG, "ADB: cannot record the HMDM failure: " + e.getMessage());
         }
     }
 
@@ -158,20 +186,34 @@ public final class AdbSessionService {
 
     /**
      * Is adbd listening on 5555? /proc/net/tcp and tcp6 first (a normal app may not read them on Android 10+), else a
-     * local connect, as the keeper does. source[0] says which one answered.
+     * local connect. Either way only the shell package's peer proof makes it "listening": an app that merely accepts
+     * connections there is not adbd. source[0] says which table answered; "+unproven" marks a port that answers
+     * without the proof.
      */
-    private static boolean listening(String[] source) {
+    private boolean listening(String[] source) {
         String t4 = readProc("/proc/net/tcp");
         String t6 = readProc("/proc/net/tcp6");
+        boolean accepts;
         if (t4 != null || t6 != null) {
             source[0] = "proc";
-            if (ProcNetTcp.listening(ProcNetTcp.ADB_PORT, t4, t6)) {
-                return true;
+            accepts = ProcNetTcp.listening(ProcNetTcp.ADB_PORT, t4, t6);
+            if (!accepts) {
+                // a table that is readable but empty of ours is an answer too, but a cheap connect confirms it
+                accepts = connects();
             }
-            // a table that is readable but empty of ours is an answer too, but a cheap connect confirms it
         } else {
             source[0] = "connect";
+            accepts = connects();
         }
+        AdbShell shell = ShellPrivilege.get(context).shell();
+        AdbPortProof.State state = AdbPortProof.judge(accepts, shell::probe, shell::probeNow);
+        if (state == AdbPortProof.State.UNPROVEN) {
+            source[0] += "+unproven";
+        }
+        return state == AdbPortProof.State.PROVEN;
+    }
+
+    private static boolean connects() {
         Socket socket = new Socket();
         try {
             socket.connect(new InetSocketAddress("127.0.0.1", ProcNetTcp.ADB_PORT), 500);

@@ -35,6 +35,9 @@ import com.hmdm.launcher.helper.SettingsHelper;
 import com.hmdm.launcher.impressbox.adb.AdbSessionManager;
 import com.hmdm.launcher.impressbox.adb.AdbSessionService;
 import com.hmdm.launcher.impressbox.adb.OnOffSetting;
+import com.hmdm.launcher.impressbox.shell.AdbPortProof;
+import com.hmdm.launcher.impressbox.shell.AdbShell;
+import com.hmdm.launcher.impressbox.shell.ShellPrivilege;
 import com.hmdm.launcher.util.LegacyUtils;
 import com.hmdm.launcher.util.RemoteLogger;
 import com.hmdm.launcher.util.Utils;
@@ -75,6 +78,9 @@ public class AdbKeeper {
     private static String lastState;
     private static String lastPolicyState;
     private static boolean firstCheck = true;
+    private static volatile Context appContext;
+    /** Serialises {@link #ensure}: the timer, a session change and a configuration update must not interleave. */
+    private static final Object ENSURE_LOCK = new Object();
     private AdbKeeper() {}
 
     /** Checks now and then every CHECK_INTERVAL_MS, on a background thread. Safe to call more than once. */
@@ -83,6 +89,7 @@ public class AdbKeeper {
             return;
         }
         final Context appContext = context.getApplicationContext();
+        AdbKeeper.appContext = appContext;
         HandlerThread thread = new HandlerThread("impressbox-adb");
         thread.start();
         handler = new Handler(thread.getLooper());
@@ -105,7 +112,8 @@ public class AdbKeeper {
 
     /** The port adbd listens on over TCP (5555), 0 when it does not. Blocking (local connect): not on the main thread. For the status heartbeat. */
     public static int listeningTcpPort() {
-        return isPortListening(ADB_TCP_PORT) ? ADB_TCP_PORT : 0;
+        Context c = appContext;
+        return c != null && portState(c) == AdbPortProof.State.PROVEN ? ADB_TCP_PORT : 0;
     }
 
     /** End of the open on-demand ADB session (epoch ms), 0 = none. For the status heartbeat. */
@@ -138,6 +146,12 @@ public class AdbKeeper {
 
     /** Applies the policy of the adb_mode setting: keep turns ADB back on where it was switched off, the others may close it. Blocking (checks a local socket): not on the main thread. */
     public static void ensure(Context context) {
+        synchronized (ENSURE_LOCK) {
+            ensureLocked(context);
+        }
+    }
+
+    private static void ensureLocked(Context context) {
         if (!Utils.isDeviceOwner(context)) {
             return;
         }
@@ -211,16 +225,19 @@ public class AdbKeeper {
 
             // Remote ADB
             String remote;
-            if (isPortListening(ADB_TCP_PORT)) {
+            AdbPortProof.State port = portState(context);
+            if (port == AdbPortProof.State.PROVEN) {
                 remote = "network ADB on port " + ADB_TCP_PORT;
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && secureSettings) {
                 if (getGlobalInt(resolver, ADB_WIFI_ENABLED) != 1 && putGlobalInt(resolver, ADB_WIFI_ENABLED, 1)) {
                     changed.append(" wireless debugging on;");
                 }
-                remote = "no network ADB on port " + ADB_TCP_PORT
+                remote = (port == AdbPortProof.State.UNPROVEN ? "port " + ADB_TCP_PORT + " answers but is not proved to be adbd"
+                        : "no network ADB on port " + ADB_TCP_PORT)
                         + (getGlobalInt(resolver, ADB_WIFI_ENABLED) == 1 ? ", wireless debugging on (needs pairing, Wi-Fi only)" : "");
             } else {
-                remote = "no network ADB on port " + ADB_TCP_PORT + " (an app cannot enable it; use adb tcpip "
+                remote = (port == AdbPortProof.State.UNPROVEN ? "port " + ADB_TCP_PORT + " answers but is not proved to be adbd"
+                        : "no network ADB on port " + ADB_TCP_PORT) + " (an app cannot enable it; use adb tcpip "
                         + ADB_TCP_PORT + " or the vendor setting)";
             }
 
@@ -297,8 +314,13 @@ public class AdbKeeper {
         }
     }
 
-    // adbd listens on all interfaces when network ADB is on, so a local connect tells us
-    private static boolean isPortListening(int port) {
+    /** A bare connect to the port is not enough (an app may listen there): adbd counts only after the peer proof of the shell package. */
+    private static AdbPortProof.State portState(Context context) {
+        AdbShell shell = ShellPrivilege.get(context).shell();
+        return AdbPortProof.judge(isPortAccepting(ADB_TCP_PORT), shell::probe, shell::probeNow);
+    }
+
+    private static boolean isPortAccepting(int port) {
         Socket socket = new Socket();
         try {
             socket.connect(new InetSocketAddress("127.0.0.1", port), CONNECT_TIMEOUT_MS);

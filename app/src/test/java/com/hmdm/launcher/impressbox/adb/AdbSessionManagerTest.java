@@ -423,8 +423,9 @@ public class AdbSessionManagerTest {
     // ---- dead-man
 
     @Test
-    public void deadManOpensAfterSixHoursOfSilenceAndEndsWhenHmdmAnswers() {
+    public void deadManOpensAfterSixHoursOfSilenceWithAFailedAttemptAndEndsWhenHmdmAnswers() {
         assertFalse("clock starts now", mgr.deadMan("on_demand", "on"));
+        mgr.hmdmFailed();
         dev.advance(5 * H + 59 * MIN);
         assertFalse(mgr.deadMan("on_demand", "on"));
         assertTrue(events.isEmpty());
@@ -439,16 +440,45 @@ public class AdbSessionManagerTest {
         assertEquals("on_demand", on.payload.get("adbMode"));
         assertTrue((Long) on.payload.get("silentSec") >= 6 * 3600);
 
-        mgr.hmdmAnswered();
+        assertTrue("the keeper must look again: the rule was holding ADB open", mgr.hmdmAnswered());
         assertFalse(mgr.deadMan("on_demand", "on"));
         assertEquals(2, events.size());
         assertEquals("deadmanEnd", events.get(1).payload.get("reason"));
         assertEquals("info", events.get(1).severity);
+        assertFalse("nothing to undo after a plain answer", mgr.hmdmAnswered());
+    }
+
+    @Test
+    public void silenceWithoutAFailedAttemptNeverOpensAdb() {
+        mgr.deadMan("on_demand", "on");
+        dev.advance(30 * H);
+        assertFalse(mgr.deadMan("on_demand", "on"));
+        mgr.hmdmFailed();
+        assertTrue(mgr.deadMan("on_demand", "on"));
+        mgr.hmdmAnswered();
+        dev.advance(30 * H);
+        assertFalse("the answer cleared the failures and restarted the clock", mgr.deadMan("on_demand", "on"));
+    }
+
+    @Test
+    public void aLongPowerOffIsNoSilence() {
+        mgr.hmdmAnswered();
+        mgr.hmdmFailed();
+        dev.advance(7 * H);
+        dev.reboot(14 * H); // shop closed, power cut for 14 hours, the clock went on
+        mgr = newManager();
+        mgr.hmdmFailed(); // first attempt after the boot fails
+        dev.advance(5 * MIN);
+        assertFalse("5 minutes of uptime", mgr.deadMan("on_demand", "on"));
+        assertTrue(events.isEmpty());
+        dev.advance(6 * H);
+        assertTrue("6 hours of this boot without an answer", mgr.deadMan("on_demand", "on"));
     }
 
     @Test
     public void deadManIsOffByDefaultAndOnlyForOnDemand() {
         mgr.deadMan("on_demand", "on"); // start the clock
+        mgr.hmdmFailed();
         dev.advance(30 * H);
         assertFalse("setting absent", mgr.deadMan("on_demand", null));
         assertFalse("setting off", mgr.deadMan("on_demand", "off"));
@@ -459,11 +489,12 @@ public class AdbSessionManagerTest {
     }
 
     @Test
-    public void deadManSurvivesARestartBecauseTheLastContactIsOnDisk() {
+    public void deadManSurvivesALauncherRestartInsideTheSameBoot() {
         mgr.hmdmAnswered();
         dev.advance(7 * H);
-        dev.reboot(0);
-        assertTrue("silent since before the reboot", newManager().deadMan("on_demand", "on"));
+        AdbSessionManager again = newManager(); // same files, fresh memory, same boot
+        again.hmdmFailed();
+        assertTrue("silent for 7 hours of this boot", again.deadMan("on_demand", "on"));
     }
 
     @Test
@@ -471,6 +502,7 @@ public class AdbSessionManagerTest {
         mgr.hmdmAnswered();
         for (int i = 0; i < 20; i++) {
             dev.advance(3 * H);
+            mgr.hmdmFailed();
             mgr.hmdmAnswered();
             assertFalse(mgr.deadMan("on_demand", "on"));
         }

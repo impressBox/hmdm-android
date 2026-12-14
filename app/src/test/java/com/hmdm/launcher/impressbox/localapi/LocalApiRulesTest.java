@@ -129,4 +129,16 @@ public class LocalApiRulesTest {
         assertEquals(PLAYER, LocalApiRules.toHex(bytes));
         assertArrayEquals(new byte[]{0, 127, -128, -1}, LocalApiRules.fromHex("007F80FF"));
     }
+
+    @Test
+    public void executorCodesOutsideTheLocalContractAreMapped() {
+        for (int code = 0; code <= 8; code++) {
+            assertEquals(code, LocalApiRules.contractCode(code));
+        }
+        assertEquals("rate limited is a refusal now", 7, LocalApiRules.contractCode(13));
+        assertEquals("missing privilege is a refusal", 7, LocalApiRules.contractCode(12));
+        for (int code : new int[] {9, 10, 11, 14, 15, 99, -1}) {
+            assertEquals(8, LocalApiRules.contractCode(code));
+        }
+    }
 }

@@ -22,6 +22,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.hmdm.launcher.impressbox.AdbPolicy;
+import com.hmdm.launcher.impressbox.command.BootSnapshot;
 import com.hmdm.launcher.impressbox.command.CommandCode;
 
 import org.junit.Rule;
@@ -88,20 +89,14 @@ public class SmallPureTest {
     private static final long H = 3600_000L;
 
     @Test
-    public void deadManNeedsTheSettingOnDemandAndSixHoursOfSilence() {
-        assertTrue(DeadManRule.active(true, AdbPolicy.Mode.ON_DEMAND, NOW - 6 * H, NOW));
-        assertTrue(DeadManRule.active(true, AdbPolicy.Mode.ON_DEMAND, NOW - 30 * H, NOW));
-        assertFalse("5 h 59 min", DeadManRule.active(true, AdbPolicy.Mode.ON_DEMAND, NOW - 6 * H + 60_000, NOW));
-        assertFalse("setting off", DeadManRule.active(false, AdbPolicy.Mode.ON_DEMAND, NOW - 30 * H, NOW));
-        assertFalse("keep is open anyway", DeadManRule.active(true, AdbPolicy.Mode.KEEP, NOW - 30 * H, NOW));
-        assertFalse("off means off", DeadManRule.active(true, AdbPolicy.Mode.OFF, NOW - 30 * H, NOW));
-    }
-
-    @Test
-    public void deadManIgnoresAClockThatIsNotSet() {
-        assertFalse("now before 2024", DeadManRule.active(true, AdbPolicy.Mode.ON_DEMAND, NOW - 30 * H, 5 * H));
-        assertFalse("contact before 2024", DeadManRule.active(true, AdbPolicy.Mode.ON_DEMAND, 1000, NOW));
-        assertFalse("contact in the future", DeadManRule.active(true, AdbPolicy.Mode.ON_DEMAND, NOW + H, NOW));
+    public void deadManNeedsTheSettingOnDemandSixHoursOfUptimeSilenceAndAFailedAttempt() {
+        assertTrue(DeadManRule.active(true, AdbPolicy.Mode.ON_DEMAND, 6 * H, 1));
+        assertTrue(DeadManRule.active(true, AdbPolicy.Mode.ON_DEMAND, 30 * H, 7));
+        assertFalse("5 h 59 min", DeadManRule.active(true, AdbPolicy.Mode.ON_DEMAND, 6 * H - 60_000, 1));
+        assertFalse("no failed attempt: nothing known about HMDM", DeadManRule.active(true, AdbPolicy.Mode.ON_DEMAND, 30 * H, 0));
+        assertFalse("setting off", DeadManRule.active(false, AdbPolicy.Mode.ON_DEMAND, 30 * H, 1));
+        assertFalse("keep is open anyway", DeadManRule.active(true, AdbPolicy.Mode.KEEP, 30 * H, 1));
+        assertFalse("off means off", DeadManRule.active(true, AdbPolicy.Mode.OFF, 30 * H, 1));
     }
 
     // ---- AdbSessionPlanner
@@ -151,40 +146,54 @@ public class SmallPureTest {
         assertEquals(CommandCode.OK, plan(true, AdbPolicy.Mode.ON_DEMAND, 0, false).code);
     }
 
-    // ---- HmdmContactStore
+    // ---- HmdmContactStore (silence by uptime, per boot)
+
+    private static BootSnapshot boot(long count, long elapsedMs) {
+        return new BootSnapshot(count, elapsedMs, NOW + elapsedMs, null);
+    }
 
     @Test
     public void contactStoreStartsTheClockOnFirstReadAndKeepsItOnDisk() {
         File f = new File(tmp.getRoot(), "c.txt");
-        assertEquals(NOW, new HmdmContactStore(f).last(NOW));
-        // another process a day later: the start of the clock was kept, so 24 h of silence show
-        assertEquals(NOW, new HmdmContactStore(f).last(NOW + 24 * H));
+        assertEquals(0, new HmdmContactStore(f).silenceMs(boot(5, 40 * H)));
+        // another process 7 hours later in the same boot: the start of the clock was kept
+        assertEquals(7 * H, new HmdmContactStore(f).silenceMs(boot(5, 47 * H)));
     }
 
     @Test
-    public void contactStoreRecordsAnswersAndThrottlesWrites() throws Exception {
+    public void contactStoreCountsAnAnswerAndThrottlesWrites() throws Exception {
         File f = new File(tmp.getRoot(), "c.txt");
         HmdmContactStore s = new HmdmContactStore(f);
-        s.touch(NOW);
-        s.touch(NOW + 10_000); // inside the minute: memory only
-        assertEquals(NOW + 10_000, s.last(NOW + 20_000));
-        assertEquals(Long.toString(NOW), new String(Files.readAllBytes(f.toPath())).trim());
-        s.touch(NOW + 70_000);
-        assertEquals(Long.toString(NOW + 70_000), new String(Files.readAllBytes(f.toPath())).trim());
-        assertEquals(NOW + 70_000, new HmdmContactStore(f).last(NOW + H));
+        s.touch(boot(5, 10 * H));
+        s.touch(boot(5, 10 * H + 10_000)); // inside the minute: memory only
+        assertEquals(20_000, s.silenceMs(boot(5, 10 * H + 30_000)));
+        assertTrue(new String(Files.readAllBytes(f.toPath())).trim().startsWith("v2 5 " + (10 * H) + " "));
+        s.touch(boot(5, 10 * H + 70_000));
+        assertEquals(H, new HmdmContactStore(f).silenceMs(boot(5, 11 * H + 70_000)));
     }
 
     @Test
-    public void contactStoreHandlesAClockThatWentBackOrIsNotSet() throws Exception {
+    public void aNewBootCountsSilenceFromItsOwnStartNotFromTheOldContact() {
         File f = new File(tmp.getRoot(), "c.txt");
-        HmdmContactStore s = new HmdmContactStore(f);
-        s.touch(NOW);
-        assertEquals("time in the future counts as now", NOW - H, new HmdmContactStore(f).last(NOW - H));
+        new HmdmContactStore(f).touch(boot(5, 100 * H));
+        // power was off for a day: the new boot has 2 minutes of uptime, so 2 minutes of silence, not 24 hours
+        assertEquals(120_000, new HmdmContactStore(f).silenceMs(boot(6, 120_000)));
+        // no boot count on the ROM: uptime that went back shows the new boot
         File g = new File(tmp.getRoot(), "g.txt");
-        new HmdmContactStore(g).touch(5000); // clock not set: not written
+        new HmdmContactStore(g).touch(boot(-1, 100 * H));
+        assertEquals(120_000, new HmdmContactStore(g).silenceMs(boot(-1, 120_000)));
+    }
+
+    @Test
+    public void contactStoreIgnoresAnUnknownUptimeAndADamagedFile() throws Exception {
+        File g = new File(tmp.getRoot(), "g.txt");
+        new HmdmContactStore(g).touch(new BootSnapshot(5, -1, NOW, null)); // no uptime: not written
         assertFalse(g.exists());
+        File f = new File(tmp.getRoot(), "c.txt");
         Files.write(f.toPath(), "junk".getBytes());
-        assertEquals("damaged file starts again", NOW, new HmdmContactStore(f).last(NOW));
+        assertEquals("damaged or older file starts again", 0, new HmdmContactStore(f).silenceMs(boot(5, 9 * H)));
+        Files.write(f.toPath(), Long.toString(NOW).getBytes()); // the old wall-clock format
+        assertEquals(0, new HmdmContactStore(f).silenceMs(boot(5, 9 * H)));
     }
 
     // ---- AdbSessionStore

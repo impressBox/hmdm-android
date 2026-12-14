@@ -154,7 +154,7 @@ public class LocalApiService extends Service {
         if (own[0] != null) {
             return own[0]; // the command ran: its own answer, with its extra values
         }
-        Bundle result = result(outcome.code.number, outcome.message);
+        Bundle result = result(LocalApiRules.contractCode(outcome.code.number), outcome.message);
         if (outcome.data.has("retryAfterSeconds")) {
             result.putLong("retryAfterSeconds", outcome.data.get("retryAfterSeconds").asLong());
         }
