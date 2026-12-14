@@ -36,13 +36,10 @@ import com.hmdm.launcher.json.PushMessage;
 import com.hmdm.launcher.json.ServerConfig;
 import com.hmdm.launcher.util.Utils;
 
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -62,7 +59,6 @@ public final class LauncherEvents {
     private static final String DIR = "impressbox/events";
     private static final String BOOT_MARKER = "boot.marker";
     private static final String CONFIG_HASHES = "config.hashes";
-    private static final String[] REASON_PROPS = {"sys.boot.reason", "ro.boot.bootreason", "persist.sys.boot.reason"};
     private static final long REMOVAL_WAIT_MS = 60_000;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -98,7 +94,7 @@ public final class LauncherEvents {
                         Build.TIME, number != null && !number.isEmpty());
                 writeFile(file, r.marker.serialize());
                 if (r.emit) {
-                    ElkLog.event(app, StructuredEvents.boot(count >= 0 ? count : null, bootReason(),
+                    ElkLog.event(app, StructuredEvents.boot(count >= 0 ? count : null, com.hmdm.launcher.impressbox.command.BootInfo.bootReason(),
                             facts.elapsedMs, BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME, r.previousVersion,
                             Build.VERSION.RELEASE, Build.VERSION.SDK_INT, Build.MANUFACTURER, Build.MODEL,
                             Utils.isDeviceOwner(app), r.bootEpochMs, r.lastSeenTs));
@@ -106,38 +102,6 @@ public final class LauncherEvents {
             }
         } catch (RuntimeException ignored) {
             // never break the caller
-        }
-    }
-
-    /** First non-empty boot reason property; null when none is readable without root. */
-    private static String bootReason() {
-        for (String p : REASON_PROPS) {
-            String v = systemProperty(p);
-            if (v != null && !v.isEmpty()) {
-                return v;
-            }
-        }
-        return null;
-    }
-
-    private static String systemProperty(String name) {
-        try {
-            Class<?> c = Class.forName("android.os.SystemProperties");
-            Method m = c.getMethod("get", String.class, String.class);
-            return (String) m.invoke(null, name, "");
-        } catch (Throwable e) {
-            // hidden API blocked: ask getprop
-        }
-        try {
-            Process p = new ProcessBuilder("getprop", name).redirectErrorStream(true).start();
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"))) {
-                String line = r.readLine();
-                return line == null ? null : line.trim();
-            } finally {
-                p.destroy();
-            }
-        } catch (Throwable e) {
-            return null;
         }
     }
 
