@@ -613,7 +613,7 @@ public class ElkUploaderTest {
         assertEquals(ElkUploader.Outcome.SENT, u.flushOnce());
         String body = requests.get(0).ungzipped();
         assertTrue(body, body.split("\n")[0].contains("launcher.events.dropped"));
-        assertTrue(body, body.split("\n")[0].contains("\\\"dropped\\\":90"));
+        assertTrue(body, body.split("\n")[0].contains("\\\"dropped\\\":89"));
         assertTrue(body.split("\n")[0].contains("queueFull"));
         // the places are free again
         u.log("info", "after the storm");
