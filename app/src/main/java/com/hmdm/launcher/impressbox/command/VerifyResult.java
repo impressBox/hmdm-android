@@ -25,12 +25,29 @@ public final class VerifyResult {
     public final int step;
     /** Set only when code is OK. */
     public final VerifiedCommand command;
+    /** Id, command and actor of a command refused in steps 4-8 (signed and well formed, so trusted); null before. */
+    public final String id;
+    public final String cmd;
+    public final String actor;
 
     private VerifyResult(CommandCode code, String message, int step, VerifiedCommand command) {
+        this(code, message, step, command, null, null, null);
+    }
+
+    private VerifyResult(CommandCode code, String message, int step, VerifiedCommand command, String id, String cmd,
+                         String actor) {
         this.code = code;
         this.message = message;
         this.step = step;
         this.command = command;
+        this.id = id;
+        this.cmd = cmd;
+        this.actor = actor;
+    }
+
+    /** The same refusal, with the identity of the command it was about (for the log). */
+    VerifyResult about(String id, String cmd, String actor) {
+        return new VerifyResult(code, message, step, command, id, cmd, actor);
     }
 
     static VerifyResult ok(VerifiedCommand command) {

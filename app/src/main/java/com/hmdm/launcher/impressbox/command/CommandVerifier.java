@@ -165,29 +165,29 @@ public final class CommandVerifier {
 
         // Step 4: this device
         if (deviceNumber == null || !deviceNumber.equals(device)) {
-            return VerifyResult.refuse(CommandCode.WRONG_DEVICE, 4, "signed for another device");
+            return VerifyResult.refuse(CommandCode.WRONG_DEVICE, 4, "signed for another device").about(id, cmd, actor);
         }
 
         // Step 5: expiry against server time
         long now = time.nowSeconds();
         if (now < iat - CLOCK_SKEW_SECONDS || now > exp + CLOCK_SKEW_SECONDS) {
-            return VerifyResult.refuse(CommandCode.EXPIRED, 5, "outside iat..exp");
+            return VerifyResult.refuse(CommandCode.EXPIRED, 5, "outside iat..exp").about(id, cmd, actor);
         }
 
         // Step 6: duplicate id; stored now, whatever happens next
         if (!seenIds.addIfAbsent(id)) {
-            return VerifyResult.refuse(CommandCode.DUPLICATE, 6, "id already seen");
+            return VerifyResult.refuse(CommandCode.DUPLICATE, 6, "id already seen").about(id, cmd, actor);
         }
 
         // Step 7: known command, open to pushes
         if (!CommandSpecs.isPushCommand(cmd)) {
-            return VerifyResult.refuse(CommandCode.UNKNOWN_COMMAND, 7, "unknown command");
+            return VerifyResult.refuse(CommandCode.UNKNOWN_COMMAND, 7, "unknown command").about(id, cmd, actor);
         }
 
         // Step 8: arguments
         String why = CommandSpecs.check(cmd, p.get("args"));
         if (why != null) {
-            return arg(8, why);
+            return arg(8, why).about(id, cmd, actor);
         }
         return VerifyResult.ok(new VerifiedCommand(kid, id, device, cmd, p.get("args"), iat, exp, actor));
     }
