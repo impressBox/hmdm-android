@@ -67,8 +67,9 @@ jobs:
           echo "$bt" >> "$GITHUB_PATH"
 
       # The signing key and the build secrets come from repository secrets (docs/ci-runners.md,
-      # "Signing"). With all of them the APK is signed with the impressbox release key; without them
-      # it is built unsigned, so the code is still compiled and checked, but the APK is named
+      # "Signing"). With the key secrets the APK is signed with the impressbox release key, and then the three
+      # build secrets (request signature, library API key, VPN secret) must be real: empty or "changeme*" fails
+      # the build (F-07). Without the key secrets it is built unsigned, so the code is still compiled and checked, but the APK is named
       # ...-UNSIGNED and cannot be installed on a panel.
       - name: Signing key
         id: signing
@@ -84,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD REQUEST_SIGNATURE LIBRARY_API_KEY; do
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
             [ -n "${!name:-}" ] || missing+=("IMPRESSBOX_$name")
           done
           if [ "${#missing[@]}" -gt 0 ]; then
@@ -92,7 +93,18 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          [ -n "${VPN_SECRET:-}" ] || echo "::warning::IMPRESSBOX_VPN_SECRET is not set: this APK cannot enroll in the VPN by itself"
+          # F-07: the signing key is there, so this is a real release: no empty or public placeholder secrets.
+          bad=()
+          for name in REQUEST_SIGNATURE LIBRARY_API_KEY VPN_SECRET; do
+            v="${!name:-}"
+            case "$(printf '%s' "$v" | tr 'A-Z' 'a-z')" in
+              ""|changeme*) bad+=("IMPRESSBOX_$name") ;;
+            esac
+          done
+          if [ "${#bad[@]}" -gt 0 ]; then
+            echo "::error::Signed build refused: ${bad[*]} missing or a public placeholder (F-07)"
+            exit 1
+          fi
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/impressbox.keystore"
           keytool -list -keystore "$RUNNER_TEMP/impressbox.keystore" -storepass:env STORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null \
