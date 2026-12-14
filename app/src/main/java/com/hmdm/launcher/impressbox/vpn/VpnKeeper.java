@@ -41,6 +41,9 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.StringReader;
+import java.net.InetAddress;
+import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -244,8 +247,18 @@ public class VpnKeeper {
                     }
                 }
                 if (!TextUtils.isEmpty(address) && !TextUtils.isEmpty(endpoint) && !TextUtils.isEmpty(serverKey)) {
+                    String routes = valueOr(allowedIps, BuildConfig.VPN_ALLOWED_IPS);
+                    if (!routes.trim().equals(BuildConfig.VPN_ALLOWED_IPS.trim())) {
+                        // Setting or hub answer differs from the build default: it must not pull the MDM or
+                        // log server into the tunnel (review M6)
+                        VpnAllowedIps.Result checked = VpnAllowedIps.check(routes, protectedAddresses(settings));
+                        if (!checked.ok()) {
+                            problem = "AllowedIPs refused (" + checked.problem + "), using the build default";
+                            routes = BuildConfig.VPN_ALLOWED_IPS;
+                        }
+                    }
                     configText = buildConfig(keyPair, address, endpoint, serverKey,
-                            valueOr(allowedIps, BuildConfig.VPN_ALLOWED_IPS),
+                            routes,
                             valueOr(setting(settings, context, SETTING_KEEPALIVE), "25"),
                             valueOr(setting(settings, context, SETTING_MTU), "1280"));
                     try {
@@ -290,6 +303,38 @@ public class VpnKeeper {
             }
         } catch (Exception e) {
             Log.w(Const.LOG_TAG, "VPN check failed: " + e.getMessage());
+        }
+    }
+
+    /** Addresses the tunnel must never carry: the MDM server (primary, secondary) and the log server. */
+    private static List<byte[]> protectedAddresses(SettingsHelper settings) {
+        List<byte[]> out = new ArrayList<>();
+        String[] urls = {settings.getBaseUrl(), settings.getSecondaryBaseUrl(), BuildConfig.ELK_URL};
+        for (String url : urls) {
+            String host = hostOf(url);
+            if (host == null) {
+                continue;
+            }
+            try {
+                for (InetAddress a : InetAddress.getAllByName(host)) {
+                    out.add(a.getAddress());
+                }
+            } catch (Exception e) {
+                // Not resolvable now: nothing to compare for this name
+            }
+        }
+        return out;
+    }
+
+    private static String hostOf(String url) {
+        if (TextUtils.isEmpty(url)) {
+            return null;
+        }
+        try {
+            String host = new URI(url.trim()).getHost();
+            return TextUtils.isEmpty(host) ? null : host;
+        } catch (Exception e) {
+            return null;
         }
     }
 
