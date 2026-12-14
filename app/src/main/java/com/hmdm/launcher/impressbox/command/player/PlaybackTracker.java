@@ -34,6 +34,11 @@ public final class PlaybackTracker {
         }
     }
 
+    /** True when the last sample saw the player up. */
+    public synchronized boolean running() {
+        return since >= 0;
+    }
+
     /** Milliseconds of unbroken playback seen up to {@code nowMs}, 0 when the player is not up. */
     public synchronized long playbackMs(long nowMs) {
         return since < 0 ? 0 : Math.max(0, nowMs - since);

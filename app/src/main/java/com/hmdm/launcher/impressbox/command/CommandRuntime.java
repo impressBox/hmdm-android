@@ -80,8 +80,7 @@ public final class CommandRuntime {
     public static void resolvePending(Context context) {
         try {
             CommandRuntime rt = get(context);
-            long boots = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT, -1);
-            rt.executor.resolvePending(boots);
+            rt.executor.resolvePending(BootInfo.now(context));
         } catch (RuntimeException e) {
             RemoteLogger.log(context, Const.LOG_WARN, "IBCMD pending resolve failed: " + e);
         }

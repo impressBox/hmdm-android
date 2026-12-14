@@ -25,40 +25,31 @@ public class RebootGateTest {
 
     @Test
     public void goesAfterTwoMinutesOfPlayback() {
-        assertTrue(RebootGate.check(7, 120_000, false).go());
-        assertTrue(RebootGate.check(7, 3_600_000, false).go());
+        assertTrue(RebootGate.check(true, 120_000, false).go());
+        assertTrue(RebootGate.check(true, 3_600_000, false).go());
     }
 
     @Test
-    public void refusesBeforeTwoMinutesWithReason() {
-        RebootGate.Verdict v = RebootGate.check(7, 119_999, false);
+    public void refusesARunningPlayerStartedLessThanTwoMinutesAgo() {
+        RebootGate.Verdict v = RebootGate.check(true, 119_999, false);
         assertFalse(v.go());
         assertEquals(RebootGate.Kind.REFUSED, v.kind);
         assertTrue(v.message.contains("119 s"));
         assertTrue(v.message.contains("120 s"));
+        assertEquals(RebootGate.Kind.REFUSED, RebootGate.check(true, 0, false).kind);
     }
 
     @Test
-    public void refusesWhenPlayerNeverSeen() {
-        assertEquals(RebootGate.Kind.REFUSED, RebootGate.check(7, 0, false).kind);
+    public void aPlayerThatIsNotRunningNeverBlocks() {
+        assertTrue(RebootGate.check(false, 0, false).go());
+        assertTrue(RebootGate.check(false, 5_000, false).go());
     }
 
     @Test
     public void refusesWhileARebootWaits() {
-        RebootGate.Verdict v = RebootGate.check(7, 999_999, true);
+        RebootGate.Verdict v = RebootGate.check(false, 999_999, true);
         assertEquals(RebootGate.Kind.REFUSED, v.kind);
         assertTrue(v.message.contains("already"));
-    }
-
-    @Test
-    public void failsWithoutBootCountAndDoesNotReboot() {
-        RebootGate.Verdict v = RebootGate.check(-1, 999_999, false);
-        assertEquals(RebootGate.Kind.FAILED, v.kind);
-        assertTrue(v.message.contains("boot count"));
-    }
-
-    @Test
-    public void pendingBeatsMissingPlayback() {
-        assertTrue(RebootGate.check(7, 0, true).message.contains("already"));
+        assertTrue(RebootGate.check(true, 0, true).message.contains("already"));
     }
 }

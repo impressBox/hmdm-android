@@ -210,12 +210,13 @@
         "reason": "String, optional, at most 200 characters, written to the log"
       },
       "results": {
-        "bootCount": "int: Settings.Global.BOOT_COUNT after the reboot",
-        "previousBootCount": "int",
-        "bootReason": "String: sys.boot.reason, empty when the device does not give it",
-        "downSeconds": "int: time between the started stage and the first launcher start after boot"
+        "bootCount": "int: Settings.Global.BOOT_COUNT after the reboot, null when the ROM has none",
+        "previousBootCount": "int or null",
+        "confirmedBy": "String: bootCount, uptime (uptime smaller than at the marker) or bootEpoch (boot time moved by more than 30 s); the last two need no BOOT_COUNT",
+        "bootReason": "String: sys.boot.reason, else ro.boot.bootreason (read without root), null when not readable",
+        "downSeconds": "int or null: from the marker written just before the reboot call to the start of the new boot"
       },
-      "confirm": "From a push the result is sent after boot, when the boot count has grown. No new boot within 300 seconds is FAILED. Through the local API the answer stays as in launcher-local-api.json: OK first, reboot about 2 seconds later.",
+      "confirm": "From a push the result is sent after boot, when the boot count has grown or, without BOOT_COUNT, when a launcher-owned boot marker (uptime and wall clock before the reboot) shows a new boot. No new boot within 300 seconds is FAILED. Through the local API the answer stays as in launcher-local-api.json: OK first, reboot about 2 seconds later.",
       "note": "The upstream Headwind push of type reboot is not this command and stays as it is."
     },
     "startPlayer": {

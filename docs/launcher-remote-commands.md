@@ -160,9 +160,11 @@ Argument types, result fields and every refusal are in the JSON.
   (30-300, default 90) for one successful HTTPS request to the HMDM server, otherwise restore the state and answer
   `ROLLED_BACK`. One guarded command at a time. A device class that cannot restore the previous state does not
   offer the command.
-- **Player commands as built (P3.3):** `reboot` is refused (`REFUSED`) when the player has been in front less than 120 s
-  since boot (no force argument exists) or while another reboot waits; without `Settings.Global.BOOT_COUNT` it is
-  `FAILED` and nothing is done. `startPlayer` and `restartPlayer` also return `data.signal` = `health` (player
+- **Player commands as built (P3.3):** `reboot` is refused (`REFUSED`) only when the player is running (health answers, not known to be behind another app)
+  and has been so less than 120 s (no force argument exists), or while another reboot waits. A player that is not
+  running never blocks it. Without `Settings.Global.BOOT_COUNT` the reboot still happens: a marker (uptime, wall clock)
+  is written before the call and the result says `confirmedBy` `uptime` or `bootEpoch`, `bootCount` null; it also
+  carries `bootReason` and `downSeconds` (P3.3b). `startPlayer` and `restartPlayer` also return `data.signal` = `health` (player
   HealthServer `127.0.0.1:3050/status` answered) or `foreground` (UsageStats if granted, else process importance).
   A normal app cannot see other apps' process ids, so a restart without ids is confirmed only after the player was
   seen down and then up. `forceStop` is `NEEDS_PRIVILEGE` until the L2 stopper of P3.7 is set
