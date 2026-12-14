@@ -62,7 +62,7 @@ public class FirstAidEventsTest {
     private static FirstAidDecision decision(FirstAidDecision.Kind kind, FirstAidDecision.Reflex reflex,
                                              FirstAidDecision.Action action, FirstAidMode mode, String id, long cond,
                                              int lastHour, Long since, String fg, boolean running) {
-        return new FirstAidDecision(kind, reflex, action, mode, id, cond, lastHour, 3, since, fg, running);
+        return new FirstAidDecision(kind, reflex, action, mode, id, cond, lastHour, 3, since, fg, running, null);
     }
 
     @Test
@@ -129,5 +129,46 @@ public class FirstAidEventsTest {
         assertEquals("First aid (observe): player not in front for 65 s, not done, too soon after the last one", e.message);
         assertEquals(40L, e.payload.get("sinceLastRestartSec"));
         assertEquals("{behindSec=65, foregroundPackage=x.y, playerRunning=false}", e.payload.get("evidence").toString());
+    }
+
+    @Test
+    public void recoveredNeedsAHealthyAnswerNotJustAnOkCode() {
+        com.fasterxml.jackson.databind.node.ObjectNode healthy = MAPPER.createObjectNode().put("healthy", true);
+        com.fasterxml.jackson.databind.node.ObjectNode sick = MAPPER.createObjectNode().put("healthy", false);
+        assertTrue(FirstAidEvents.recovered(true, healthy));
+        assertFalse(FirstAidEvents.recovered(true, sick));
+        assertFalse(FirstAidEvents.recovered(true, MAPPER.createObjectNode()));
+        assertFalse(FirstAidEvents.recovered(true, null));
+        assertFalse(FirstAidEvents.recovered(false, healthy));
+    }
+
+    @Test
+    public void aPausedAndANoHealthPortDecisionHaveNoReflexAndSayWhy() {
+        FirstAidRules rules = new FirstAidRules(new ActionStore() {
+            @Override
+            public long[] load() {
+                return new long[0];
+            }
+
+            @Override
+            public void append(long wallMs) {
+            }
+        });
+        FirstAidConfig cfg = new FirstAidConfig(FirstAidMode.OBSERVE, 60_000, 300_000, true, null);
+        FirstAidObservation obs = new FirstAidObservation(1_000_000, 1_800_000_000_000L, "com.p",
+                FirstAidObservation.Process.PRESENT, false, null, null);
+        FirstAidDecision paused = rules.tick(cfg, obs, new FirstAidSnapshot(true, true, false, true, null, true, false));
+        EventSpec e = FirstAidEvents.decision(paused, "com.p");
+        assertEquals("launcher.firstaid.decision", e.type);
+        assertEquals("paused", e.payload.get("decision"));
+        assertEquals("adbSession", e.payload.get("reason"));
+        assertFalse(e.payload.containsKey("reflex"));
+        assertFalse(e.payload.containsKey("action"));
+        assertEquals("First aid (observe): paused, adbSession", e.message);
+
+        FirstAidDecision none = rules.tick(cfg, obs, new FirstAidSnapshot(true, false, false, true, null, false, false));
+        EventSpec n = FirstAidEvents.decision(none, "com.p");
+        assertEquals("noHealthPort", n.payload.get("decision"));
+        assertFalse(n.payload.containsKey("reason"));
     }
 }

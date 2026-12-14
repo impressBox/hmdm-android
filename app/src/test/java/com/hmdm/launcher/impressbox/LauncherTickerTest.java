@@ -81,4 +81,41 @@ public class LauncherTickerTest {
         assertTrue(good.get() >= 3);
         assertEquals(true, ticker.isStarted());
     }
+
+    @Test
+    public void anErrorDoesNotEndTheTaskAndIsReportedOncePerTaskAndClass() throws Exception {
+        LauncherTicker ticker = new LauncherTicker();
+        final java.util.List<String> reports = java.util.Collections.synchronizedList(new java.util.ArrayList<String>());
+        ticker.setErrorListener(new LauncherTicker.ErrorListener() {
+            @Override
+            public void onTaskError(String task, Throwable error) {
+                reports.add(task + ":" + error.getClass().getSimpleName());
+            }
+        });
+        final AtomicInteger runs = new AtomicInteger();
+        ticker.register("odd", 0, 50, new Runnable() {
+            @Override
+            public void run() {
+                int n = runs.incrementAndGet();
+                if (n % 2 == 1) {
+                    throw new NoSuchMethodError("vendor rom");
+                }
+                throw new IllegalStateException("x");
+            }
+        });
+        ticker.register("other", 0, 50, new Runnable() {
+            @Override
+            public void run() {
+                throw new NoSuchMethodError("again");
+            }
+        });
+        ticker.start();
+        Thread.sleep(400);
+        ticker.stop();
+        assertTrue("runs " + runs.get(), runs.get() >= 4); // an Error would have cancelled the task after the first run
+        assertEquals(3, reports.size());
+        assertTrue(reports.contains("odd:NoSuchMethodError"));
+        assertTrue(reports.contains("odd:IllegalStateException"));
+        assertTrue(reports.contains("other:NoSuchMethodError"));
+    }
 }

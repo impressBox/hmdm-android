@@ -360,9 +360,18 @@ public final class PlayerCommands {
     }
 
     private static HideRestart.Hider hider(Context context) {
-        return (pkg, hidden) -> {
-            DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
-            return dpm.setApplicationHidden(LegacyUtils.getAdminComponentName(context), pkg, hidden);
+        return new HideRestart.Hider() {
+            @Override
+            public boolean setHidden(String pkg, boolean hidden) {
+                DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+                return dpm.setApplicationHidden(LegacyUtils.getAdminComponentName(context), pkg, hidden);
+            }
+
+            @Override
+            public boolean isHidden(String pkg) {
+                DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+                return dpm.isApplicationHidden(LegacyUtils.getAdminComponentName(context), pkg);
+            }
         };
     }
 
