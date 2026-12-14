@@ -31,6 +31,8 @@ public final class StatusSnapshot {
     /** Moment of the boot, UTC seconds (now minus uptime). Null when the clock is not trusted. */
     public Long bootEpoch;
     public boolean deviceOwner;
+    /** release | lab | unit-test | unknown: the kind of this build (BuildConfig.COMMAND_BUILD_KIND). */
+    public String buildKind;
     /** player | computed-mac | computed-serial | computed-androidid; null when there is no deviceId yet. */
     public String deviceIdSource;
     /** owner | shell | root | none. */

@@ -34,6 +34,7 @@ public final class StatusPayload {
         put(p, "bootCount", s.bootCount);
         put(p, "bootEpoch", s.bootEpoch);
         p.put("deviceOwner", s.deviceOwner);
+        put(p, "buildKind", s.buildKind);
         put(p, "deviceIdSource", s.deviceIdSource);
         put(p, "level", s.level);
         put(p, "permissions", s.permissions);

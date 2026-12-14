@@ -42,6 +42,9 @@ import java.nio.charset.StandardCharsets;
  * - wg.conf    the wg-quick config the tunnel must run; missing = tunnel down.
  * - status.json  written by the tunnel: state, error, latest handshake, traffic.
  * - registration.json  the last answer from the hub's registrar (VpnEnrollment).
+ * - enrol-refusals.json  consecutive 403/409 answers, for the back-off (VpnEnrollmentRules).
+ *
+ * Only the PUBLIC key goes outside this private directory: vpn-public-key in the external files directory.
  */
 public final class VpnFiles {
 
@@ -52,6 +55,9 @@ public final class VpnFiles {
     private static final String CONFIG_FILE = "wg.conf";
     private static final String STATUS_FILE = "status.json";
     private static final String REGISTRATION_FILE = "registration.json";
+    private static final String REFUSALS_FILE = "enrol-refusals.json";
+    /** In getExternalFilesDir(null): the WireGuard PUBLIC key, for the provisioning tool (read over ADB). */
+    public static final String PUBLIC_KEY_FILE = "vpn-public-key";
 
     private VpnFiles() {}
 
@@ -144,6 +150,64 @@ public final class VpnFiles {
 
     public static void writeRegistration(Context context, JSONObject registration) {
         write(new File(dir(context), REGISTRATION_FILE), registration.toString());
+    }
+
+    public static JSONObject readRefusals(Context context) {
+        String text = read(new File(dir(context), REFUSALS_FILE));
+        if (text == null) {
+            return null;
+        }
+        try {
+            return new JSONObject(text);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Stores the refusal state; null clears it. */
+    public static void writeRefusals(Context context, VpnEnrollmentRules.Refusals refusals) {
+        File file = new File(dir(context), REFUSALS_FILE);
+        if (refusals == null) {
+            file.delete();
+            return;
+        }
+        try {
+            JSONObject o = new JSONObject();
+            o.put("count", refusals.count);
+            o.put("time", refusals.lastMs);
+            o.put("status", refusals.status);
+            o.put("device_id", refusals.deviceId);
+            o.put("public_key", refusals.publicKey);
+            write(file, o.toString());
+        } catch (Exception e) {
+            Log.w(Const.LOG_TAG, "VPN: cannot store the refusal state: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Writes the public key to getExternalFilesDir(null)/vpn-public-key when it is missing or another key is
+     * there. The private key is passed only so that it can never be written by mistake. Returns true when the
+     * file was (re)written.
+     */
+    public static synchronized boolean syncPublicKeyFile(Context context, KeyPair keyPair) {
+        File dir = context.getExternalFilesDir(null);
+        if (dir == null || keyPair == null) {
+            return false;
+        }
+        String desired = VpnEnrollmentRules.publicKeyFileContent(keyPair.getPublicKey().toBase64(),
+                keyPair.getPrivateKey().toBase64());
+        File file = new File(dir, PUBLIC_KEY_FILE);
+        if (!VpnEnrollmentRules.publicKeyFileNeedsWrite(desired, read(file))) {
+            return false;
+        }
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            return false;
+        }
+        boolean ok = write(file, desired);
+        if (ok) {
+            file.setReadable(true, false);
+        }
+        return ok;
     }
 
     private static String read(File file) {
