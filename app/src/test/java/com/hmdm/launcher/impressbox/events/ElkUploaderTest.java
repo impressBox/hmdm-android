@@ -404,10 +404,12 @@ public class ElkUploaderTest {
 
     @Test
     public void diagQueuesTheChunksOfEverySectionInOrder() {
+        // 5000 lines of 100 bytes: 1024 lines fill a chunk (102 400 bytes), so 5 chunks. Lines are short on purpose:
+        // the Redactor's name=value pattern is quadratic in the length of one unbroken word.
         StringBuilder big = new StringBuilder();
-        for (int i = 0; i < 5; i++) {
-            for (int j = 0; j < 59_999; j++) {
-                big.append('a');
+        for (int i = 0; i < 5000; i++) {
+            for (int j = 0; j < 99; j++) {
+                big.append('b');
             }
             big.append('\n');
         }
@@ -420,7 +422,7 @@ public class ElkUploaderTest {
         assertEquals(1, counts.get("status")[0]);
         assertEquals(3, counts.get("status")[1]);
         assertEquals(5, counts.get("logcatOwn")[0]);
-        assertEquals(300_000, counts.get("logcatOwn")[1]);
+        assertEquals(500_000, counts.get("logcatOwn")[1]);
         assertEquals(6, queue.size());
         assertTrue(queue.peekBatch(10, 10_000_000).documents.get(1).contains("sectionTruncated"));
     }
