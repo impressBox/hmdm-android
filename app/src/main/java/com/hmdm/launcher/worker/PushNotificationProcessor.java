@@ -39,6 +39,7 @@ import com.hmdm.launcher.helper.ConfigUpdater;
 import com.hmdm.launcher.helper.SettingsHelper;
 import com.hmdm.launcher.json.Application;
 import com.hmdm.launcher.json.Download;
+import com.hmdm.launcher.impressbox.command.CommandPush;
 import com.hmdm.launcher.json.PushMessage;
 import com.hmdm.launcher.json.ServerConfig;
 import com.hmdm.launcher.util.InstallUtils;
@@ -140,6 +141,11 @@ public class PushNotificationProcessor {
         } else if (message.getMessageType().equals(PushMessage.TYPE_CLEAR_APP_DATA)) {
             // Clear application data
             executor.execute(() -> clearAppData(context, message.getPayloadJSON()));
+            return;
+        } else if (CommandPush.MESSAGE_TYPE.equals(message.getMessageType())) {
+            // impressBox: signed remote command (docs/launcher-remote-commands.md). The payload is the raw envelope
+            // string; the impressbox/command package verifies and runs it, nothing of it is trusted here.
+            executor.execute(() -> CommandPush.handle(context, message.getPayload()));
             return;
         }
 
