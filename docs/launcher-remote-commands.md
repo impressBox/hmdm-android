@@ -163,6 +163,15 @@ Argument types, result fields and every refusal are in the JSON.
   (30-300, default 90) for one successful HTTPS request to the HMDM server, otherwise restore the state and answer
   `ROLLED_BACK`. One guarded command at a time. A device class that cannot restore the previous state does not
   offer the command.
+- **Network guard as built (P4.2a, `impressbox/netguard/NetworkGuard`):** capture the old state, write the pending record
+  (`files/impressbox/netguard/pending.json`: command id, kind, opaque restore state, deadline, boot marker; never the
+  arguments) and only then apply; probe HMDM every 5 s (first probe 3 s after the apply) for `verifySeconds`; the first
+  success keeps the change and deletes the record, otherwise the old state is restored (3 tries) and the code is
+  `ROLLED_BACK` (a failed apply is `FAILED` after the restore; a restore that fails stays on disk and is tried at
+  every start, given up after 5). At start `recover()` restores a record left by a crash or reboot; only a `verifying`
+  record of the same boot still inside its window resumes the wait. A second change while one runs or its record
+  exists is `REFUSED`. Events `launcher.net.change.started|applied|kept|rolledBack|failed|restoreFailed|recovering|abandoned|recordLost`.
+  The three commands themselves are P4.2b.
 - **Player commands as built (P3.3):** `reboot` is refused (`REFUSED`) only when the player is running (health answers, not known to be behind another app)
   and has been so less than 120 s (no force argument exists), or while another reboot waits. A player that is not
   running never blocks it. Without `Settings.Global.BOOT_COUNT` the reboot still happens: a marker (uptime, wall clock)
