@@ -70,6 +70,9 @@ public class App extends Application {
         // impressBox: send the results of remote commands that were waiting for a reboot or a restart
         new Thread(() -> CommandRuntime.resolvePending(this), "impressbox-cmd-pending").start();
 
+        // impressBox: launcher.boot event, once per device boot (P1.3); waits for the device number if needed
+        new Thread(() -> com.hmdm.launcher.impressbox.LauncherEvents.boot(this), "impressbox-boot-event").start();
+
         // impressBox: remote-access WireGuard VPN (always-on, runs in the ":vpn" process)
         VpnKeeper.start(this);
     }
