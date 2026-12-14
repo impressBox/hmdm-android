@@ -31,6 +31,7 @@ import android.util.Log;
 
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
+import com.hmdm.launcher.helper.SettingsHelper;
 import com.hmdm.launcher.util.LegacyUtils;
 import com.hmdm.launcher.util.RemoteLogger;
 import com.hmdm.launcher.util.Utils;
@@ -51,6 +52,11 @@ import java.net.Socket;
  * if not, on Android 11+ it turns on Wireless debugging (adb_wifi_enabled, needs pairing and Wi-Fi).
  * Every state change is reported to the server log.
  *
+ * Launcher app setting "adb_mode" (keep | on_demand | off, default keep) chooses the policy, see AdbPolicy.
+ * keep is everything described above. off and on_demand close ADB instead (adb_enabled = 0, wireless
+ * debugging off, DISALLOW_DEBUGGING_FEATURES set) unless an open session exists (on_demand only; the session
+ * itself comes with the adbSession command). Every mode state change is logged as one "adb_mode ..." line.
+ *
  * Writing adb_enabled / development_settings_enabled / adb_wifi_enabled needs WRITE_SECURE_SETTINGS,
  * which the Writer grants during provisioning.
  */
@@ -64,6 +70,10 @@ public class AdbKeeper {
 
     private static Handler handler;
     private static String lastState;
+    private static String lastPolicyState;
+    private static boolean firstCheck = true;
+    /** End of an open ADB session (epoch ms), 0 = none. Set by the adbSession command (P3.4); in memory only, so ADB is closed after a restart. */
+    private static volatile long sessionExpiresAtMs = 0;
 
     private AdbKeeper() {}
 
@@ -85,12 +95,31 @@ public class AdbKeeper {
         });
     }
 
-    /** Turns ADB back on where it was switched off. Blocking (checks a local socket): not on the main thread. */
+    /** Opens (expiresAtMs in the future) or ends (0) the on-demand ADB session, and applies it now. */
+    public static void setSession(Context context, long expiresAtMs) {
+        sessionExpiresAtMs = expiresAtMs;
+        ensure(context);
+    }
+
+    /** Applies the policy of the adb_mode setting: keep turns ADB back on where it was switched off, the others may close it. Blocking (checks a local socket): not on the main thread. */
     public static void ensure(Context context) {
         if (!Utils.isDeviceOwner(context)) {
             return;
         }
         try {
+            String modeSetting = null;
+            try {
+                modeSetting = SettingsHelper.getInstance(context).getAppPreference(context.getPackageName(), AdbPolicy.SETTING_MODE);
+            } catch (Exception e) {
+                Log.w(Const.LOG_TAG, "ADB: cannot read " + AdbPolicy.SETTING_MODE + ": " + e.getMessage());
+            }
+            AdbPolicy.Decision decision = AdbPolicy.decide(modeSetting, sessionExpiresAtMs, System.currentTimeMillis(), firstCheck);
+            firstCheck = false;
+            if (!decision.adbOpen) {
+                close(context, decision);
+                return;
+            }
+            logPolicyState(context, decision, null);
             StringBuilder changed = new StringBuilder();
             DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
             ComponentName admin = LegacyUtils.getAdminComponentName(context);
@@ -155,6 +184,53 @@ public class AdbKeeper {
         } catch (Exception e) {
             Log.w(Const.LOG_TAG, "ADB check failed: " + e.getMessage());
         }
+    }
+
+    /** Closes ADB for off and for on_demand without a session: restriction on, adb_enabled and wireless debugging off. */
+    private static void close(Context context, AdbPolicy.Decision decision) {
+        StringBuilder changed = new StringBuilder();
+        DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+        ComponentName admin = LegacyUtils.getAdminComponentName(context);
+        ContentResolver resolver = context.getContentResolver();
+        boolean secureSettings = context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS)
+                == PackageManager.PERMISSION_GRANTED;
+        try {
+            dpm.addUserRestriction(admin, UserManager.DISALLOW_DEBUGGING_FEATURES);
+        } catch (Exception e) {
+            Log.w(Const.LOG_TAG, "ADB: cannot set DISALLOW_DEBUGGING_FEATURES: " + e.getMessage());
+            changed.append("restriction failed;");
+        }
+        if (getGlobalInt(resolver, Settings.Global.ADB_ENABLED) != 0) {
+            try {
+                dpm.setGlobalSetting(admin, Settings.Global.ADB_ENABLED, "0");
+            } catch (Exception e) {
+                Log.w(Const.LOG_TAG, "ADB: setGlobalSetting(adb_enabled=0) failed: " + e.getMessage());
+            }
+            if (getGlobalInt(resolver, Settings.Global.ADB_ENABLED) != 0 && secureSettings) {
+                putGlobalInt(resolver, Settings.Global.ADB_ENABLED, 0);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && secureSettings
+                && getGlobalInt(resolver, ADB_WIFI_ENABLED) != 0) {
+            putGlobalInt(resolver, ADB_WIFI_ENABLED, 0);
+        }
+        boolean adbOn = getGlobalInt(resolver, Settings.Global.ADB_ENABLED) == 1;
+        changed.append("USB ADB ").append(adbOn ? "STILL ON" : "off");
+        logPolicyState(context, decision, changed.toString().trim());
+    }
+
+    /** The single place that logs adb_mode state changes (through RemoteLogger); P1.2/P1.3 turn it into a structured event. */
+    private static synchronized void logPolicyState(Context context, AdbPolicy.Decision decision, String detail) {
+        String key = decision.stateKey();
+        if (key.equals(lastPolicyState)) {
+            return;
+        }
+        boolean firstKeep = lastPolicyState == null && decision.mode == AdbPolicy.Mode.KEEP;
+        lastPolicyState = key;
+        if (firstKeep) {
+            return; // default mode, nothing changed against today
+        }
+        RemoteLogger.log(context, Const.LOG_INFO, AdbPolicy.formatEvent(decision, detail));
     }
 
     private static int getGlobalInt(ContentResolver resolver, String name) {
