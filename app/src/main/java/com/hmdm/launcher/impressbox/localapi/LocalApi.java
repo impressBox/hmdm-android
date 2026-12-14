@@ -70,6 +70,7 @@ public final class LocalApi {
     public static final String RESULT_LOCAL_API_ZONE = "localApiZone";
     public static final String RESULT_SYSTEM_UPDATE_POLICY = "systemUpdatePolicy";
     public static final String RESULT_LAUNCHER_VERSION = "launcherVersion";
+    public static final String RESULT_BUILD_KIND = "buildKind";
     public static final String RESULT_DEVICE_ID = "deviceId";
     public static final String RESULT_DEVICE_ID_SOURCE = "deviceIdSource";
     public static final String RESULT_CHANGED = "changed";

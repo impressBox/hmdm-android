@@ -42,6 +42,7 @@
         "localApiZone": "String, absent when no zone was set through this API",
         "systemUpdatePolicy": "String: automatic | windowed <start>-<end> | postpone | none",
         "launcherVersion": "String",
+        "buildKind": "String: release | lab | unit-test | unknown, the kind of this build; a lab build also has -lab in launcherVersion",
         "deviceId": "String, absent while the launcher has none: the deviceId the launcher puts on its events (the player's own once reported, else computed)",
         "deviceIdSource": "String, with deviceId: player | computed-mac | computed-serial | computed-androidid"
       }

@@ -39,6 +39,19 @@ public enum BuildKind {
         return null;
     }
 
+    /**
+     * The kind as status and events report it (review-1a L5): release | lab | unit-test, or unknown for a BuildConfig
+     * value no kind owns (such a build holds no key).
+     */
+    public static String statusName(String config) {
+        BuildKind k = fromConfig(config);
+        return k == null ? "unknown" : k.statusName();
+    }
+
+    public String statusName() {
+        return this == UNIT_TEST ? "unit-test" : name().toLowerCase(java.util.Locale.ROOT);
+    }
+
     /** Whether a build of this kind accepts keys with this id (by prefix). */
     boolean allowsKid(String kid) {
         if (this == UNIT_TEST) {

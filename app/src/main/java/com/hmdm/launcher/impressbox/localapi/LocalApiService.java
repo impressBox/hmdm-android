@@ -34,6 +34,7 @@ import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.helper.SettingsHelper;
 import com.hmdm.launcher.impressbox.command.CallerType;
+import com.hmdm.launcher.impressbox.command.BuildKind;
 import com.hmdm.launcher.impressbox.command.CommandCode;
 import com.hmdm.launcher.impressbox.command.CommandOutcome;
 import com.hmdm.launcher.impressbox.command.CommandRequest;
@@ -251,6 +252,7 @@ public class LocalApiService extends Service {
         }
         result.putString(LocalApi.RESULT_SYSTEM_UPDATE_POLICY, describe(dpm().getSystemUpdatePolicy()));
         result.putString(LocalApi.RESULT_LAUNCHER_VERSION, BuildConfig.VERSION_NAME);
+        result.putString(LocalApi.RESULT_BUILD_KIND, BuildKind.statusName(BuildConfig.COMMAND_BUILD_KIND));
         String deviceId = PlayerDeviceIdProvider.get(this);
         if (deviceId != null) {
             result.putString(LocalApi.RESULT_DEVICE_ID, deviceId);

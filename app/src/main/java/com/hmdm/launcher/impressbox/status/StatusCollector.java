@@ -37,10 +37,12 @@ import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Log;
 
+import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.helper.SettingsHelper;
 import com.hmdm.launcher.impressbox.AdbKeeper;
 import com.hmdm.launcher.impressbox.AdbPolicy;
+import com.hmdm.launcher.impressbox.command.BuildKind;
 import com.hmdm.launcher.impressbox.command.player.PlayerResolver;
 import com.hmdm.launcher.impressbox.shell.ShellPrivilege;
 import com.hmdm.launcher.impressbox.shell.ShellRules;
@@ -73,6 +75,7 @@ final class StatusCollector {
 
     static StatusSnapshot collect(Context context, int queuePending) {
         StatusSnapshot s = new StatusSnapshot();
+        s.buildKind = BuildKind.statusName(BuildConfig.COMMAND_BUILD_KIND);
         long nowMs = System.currentTimeMillis();
         s.uptimeMs = SystemClock.elapsedRealtime();
         s.bootEpoch = (nowMs - s.uptimeMs) / 1000;
