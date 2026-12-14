@@ -52,6 +52,21 @@ final class LocalApiRules {
 
     private LocalApiRules() {}
 
+    /**
+     * The code the local API answers for an executor code. The local contract lists 0-8 only; the executor also knows
+     * the codes of the signed path. A limit or a missing privilege is a refusal now (7), anything else outside the
+     * contract is a failure (8).
+     */
+    static int contractCode(int executorCode) {
+        if (executorCode >= 0 && executorCode <= 8) {
+            return executorCode;
+        }
+        if (executorCode == 12 || executorCode == 13) {
+            return 7;
+        }
+        return 8;
+    }
+
     static int minSdk(String command) {
         if (LocalApi.SET_TIME_ZONE.equals(command) || LocalApi.SET_TIME.equals(command)) {
             return SDK_P;

@@ -45,19 +45,23 @@ public class SettingsAllowListTest {
         return SettingsAllowList.decide(Source.COMMAND, ns, key, value, caps);
     }
 
+    /** first_aid_mode is read from the server configuration only, so a signed command must not write it (it would be inert). */
     @Test
-    public void launcherKeysNeedNoPrivilege() {
-        Decision d = cmd("launcher", "first_aid_mode", "observe", NOBODY_30);
-        assertEquals(Verdict.ALLOW, d.verdict);
-        assertEquals(Arrays.asList(Route.LAUNCHER_PREFERENCE), d.routes);
-        assertEquals(Verdict.BAD_VALUE, cmd("launcher", "first_aid_mode", "always", NOBODY_30).verdict);
+    public void firstAidModeIsNotWritableByCommand() {
+        for (Caps c : new Caps[] {OWNER_30, OWNER_WSS_30, NOBODY_30}) {
+            for (String ns : new String[] {"launcher", "global", "secure", "system"}) {
+                assertEquals(Verdict.NEVER, cmd(ns, "first_aid_mode", "act", c).verdict);
+                assertEquals(Verdict.NEVER, cmd(ns, "first_aid_mode", "observe", c).verdict);
+            }
+        }
+        assertTrue("no launcher namespace entry is left", SettingsAllowList.entry("launcher", "first_aid_mode") == null);
     }
 
     /** The launcher's gates come only from the HMDM configuration: no namespace, no source, no privilege opens them. */
     @Test
     public void launcherGatesCanNeverBeChanged() {
         String[] gates = {"remote_shell", "adb_deadman", "adb_mode", "elk_enabled", "elk_debug", "wol_enabled",
-                "wol_settings", "ADB_MODE", "adb_enabled", "adb_tcp_port", "adb_anything"};
+                "wol_settings", "first_aid_mode", "ADB_MODE", "adb_enabled", "adb_tcp_port", "adb_anything"};
         Caps[] all = {OWNER_30, OWNER_WSS_30, OWNER_26, NOBODY_30, new Caps(34, true, true, true)};
         for (String g : gates) {
             for (String ns : new String[] {"launcher", "global", "secure", "system"}) {

@@ -79,7 +79,7 @@ public final class CommandExecutor {
                     r.cmd + " needs " + spec.level + ", this device has " + env.reached(), d));
         }
         long now = time.nowSeconds();
-        boolean exempt = CommandPolicy.limitExempt(r.cmd, r.args);
+        boolean exempt = CommandPolicy.limitExempt(r.cmd, r.args, r.caller);
         long wait = exempt ? 0 : limits.tryAcquire(r.cmd, now);
         if (wait > 0) {
             ObjectNode d = CommandResult.newData();
@@ -94,7 +94,8 @@ public final class CommandExecutor {
             outcome = handler.run(r);
         } catch (SecurityException e) {
             outcome = CommandOutcome.done(CommandResult.of(CommandCode.REFUSED, "the system refused: " + e.getMessage()));
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // also an Error (out of memory, a missing class on an old Android): one command must not end the worker
             outcome = CommandOutcome.done(CommandResult.of(CommandCode.FAILED,
                     e.getClass().getSimpleName() + ": " + e.getMessage()));
         }
@@ -109,6 +110,16 @@ public final class CommandExecutor {
                 // the result could not be promised after a reboot; say so now
                 return finish(r, spec, began, CommandResult.of(CommandCode.FAILED, "could not keep the pending result on disk"));
             }
+            if (outcome.afterRecord != null) {
+                try {
+                    outcome.afterRecord.run();
+                } catch (Throwable e) {
+                    pending.remove(r.id);
+                    return finish(r, spec, began, CommandResult.of(CommandCode.FAILED,
+                            "could not start the action: " + e.getClass().getSimpleName() + ": " + e.getMessage()));
+                }
+            }
+            scheduleDeadline(rec);
             return CommandResult.ok("started, the result follows when the effect is seen");
         }
         CommandResult res = outcome.result;
@@ -136,12 +147,21 @@ public final class CommandExecutor {
     }
 
     public int resolvePending(BootSnapshot boot) {
+        return resolvePending(boot, null);
+    }
+
+    private int resolvePending(BootSnapshot boot, String awaiting) {
         int n = 0;
-        for (PendingStore.Due due : pending.resolve(boot, time.nowSeconds())) {
+        for (PendingStore.Due due : pending.resolve(boot, time.nowSeconds(), awaiting)) {
             PendingStore.Record rec = due.record;
             long durationMs = Math.max(0, time.nowSeconds() - rec.startedSeconds) * 1000;
             sink.emit(CommandEvents.pendingResult(rec, due.result, durationMs));
             n++;
+        }
+        if (awaiting == null) {
+            for (PendingStore.Record rec : pending.all()) {
+                scheduleDeadline(rec); // not due yet: look again at its deadline
+            }
         }
         return n;
     }

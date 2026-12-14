@@ -70,6 +70,8 @@ public class SendDeviceInfoWorker extends Worker {
         }
         catch ( Exception e ) { e.printStackTrace(); }
 
+        // impressBox: a failed attempt counts for the dead-man rule of the on-demand ADB session
+        com.hmdm.launcher.impressbox.adb.AdbSessionService.hmdmFailed(context);
         return Result.failure();
     }
 

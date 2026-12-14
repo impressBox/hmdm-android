@@ -119,12 +119,8 @@ public final class PlayerCommands {
     // ---- reboot
 
     private CommandOutcome reboot(CommandRequest r) {
-        boolean rebootPending = false;
-        for (PendingStore.Record rec : pending.all()) {
-            if (PendingStore.AWAIT_REBOOT.equals(rec.awaiting)) {
-                rebootPending = true;
-            }
-        }
+        // a record past its deadline (the reboot never came) does not block; the scheduled check resolves it FAILED
+        boolean rebootPending = PendingStore.hasLiveReboot(pending.all(), CommandRuntime.CLOCK.nowSeconds());
         // sample now so a player that is up at this moment counts
         PlayerProbe probe = new PlayerProbe(context, playerPackage());
         playback.sample(SystemClock.elapsedRealtime(), playing(probe));
@@ -137,14 +133,14 @@ public final class PlayerCommands {
         BootSnapshot marker = BootInfo.now(context);
         String reason = r.args == null ? "" : r.args.path("reason").asText("");
         RemoteLogger.log(context, Const.LOG_INFO, "IBCMD reboot by " + r.actor + " reason=" + reason);
-        // the executor writes the pending record after this method returns, so the reboot comes a little later
-        new Thread(() -> {
+        // the executor writes the pending record first and only then runs this: no record, no reboot
+        Runnable start = () -> new Thread(() -> {
             try {
                 Thread.sleep(REBOOT_DELAY_MS);
                 DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
                 ComponentName admin = LegacyUtils.getAdminComponentName(context);
                 dpm.reboot(admin);
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 // no reboot: say so now instead of leaving the record to expire
                 pending.remove(r.id);
                 CommandResult failed = CommandResult.of(e instanceof SecurityException ? CommandCode.REFUSED
@@ -152,8 +148,9 @@ public final class PlayerCommands {
                 sink.emit(CommandEvents.result(r, failed, 0));
             }
         }, "impressbox-reboot").start();
-        // the marker is written by the executor before the reboot call (2 s delay), so it also works without BOOT_COUNT
-        return CommandOutcome.awaitingReboot(marker, CommandRuntime.CLOCK.nowSeconds() + REBOOT_DEADLINE_SECONDS);
+        // the marker is taken before the reboot call, so the boot is also seen without BOOT_COUNT
+        return CommandOutcome.awaitingReboot(marker, CommandRuntime.CLOCK.nowSeconds() + REBOOT_DEADLINE_SECONDS)
+                .thenAfterRecord(start);
     }
 
     /** Running = health port answers and the player is not known to be behind another app. */

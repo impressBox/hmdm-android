@@ -17,6 +17,7 @@
 package com.hmdm.launcher.impressbox.command;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Rule;
@@ -204,5 +205,29 @@ public class PendingStoreTest {
         assertEquals("localApi", new PendingStore(file()).all().get(0).via);
         assertEquals("push", reboot("id-2", 1, 1000).via);
         assertEquals("push", new PendingStore.Record("i", "reboot", "a", "x", 0, 0, 1, -1, 0, null).via);
+    }
+
+    @Test
+    public void aRebootRecordPastItsDeadlineDoesNotBlockANewReboot() {
+        PendingStore s = new PendingStore(file());
+        s.put(reboot("id-1", 41, 1000)); // deadline 1300
+        assertTrue(PendingStore.hasLiveReboot(s.all(), 1300));
+        assertFalse(PendingStore.hasLiveReboot(s.all(), 1301));
+        s.put(new PendingStore.Record("id-2", "restartPlayer", "u", "player", 0, 1000, 1300));
+        assertFalse("another kind of wait is no reboot", PendingStore.hasLiveReboot(
+                java.util.Collections.singletonList(s.all().get(1)), 1100));
+    }
+
+    @Test
+    public void theDeadlineCheckResolvesOnlyTheAskedKindAsFailed() {
+        PendingStore s = new PendingStore(file());
+        s.put(reboot("id-1", 41, 1000));
+        s.put(new PendingStore.Record("id-2", "wifiAdd", "u", "guard", 0, 1000, 1300));
+        List<PendingStore.Due> due = s.resolve(BootSnapshot.countOnly(41), 1400, PendingStore.AWAIT_REBOOT);
+        assertEquals(1, due.size());
+        assertEquals("id-1", due.get(0).record.id);
+        assertEquals(CommandCode.FAILED, due.get(0).result.code);
+        assertEquals("the other kind has its own finisher", 1, s.all().size());
+        assertEquals("id-2", s.all().get(0).id);
     }
 }

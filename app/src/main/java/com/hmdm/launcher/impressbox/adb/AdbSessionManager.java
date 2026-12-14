@@ -84,6 +84,7 @@ public final class AdbSessionManager {
     private AdbSessionRecord current;
     private boolean restored;
     private boolean deadManOn;
+    private int failedAttempts;
 
     public AdbSessionManager(AdbSessionStore store, HmdmContactStore contact, Device device, Events events) {
         this.store = store;
@@ -272,13 +273,13 @@ public final class AdbSessionManager {
      * Cheap: reads one number; call at every keeper check.
      */
     public synchronized boolean deadMan(String adbModeSetting, String deadManSetting) {
-        long nowMs = device.nowMs();
-        long last = contact.last(nowMs);
-        boolean active = DeadManRule.active(OnOffSetting.isOn(deadManSetting), AdbPolicy.parseMode(adbModeSetting), last,
-                nowMs);
+        BootSnapshot boot = device.boot();
+        long silentMs = contact.silenceMs(boot);
+        boolean active = DeadManRule.active(OnOffSetting.isOn(deadManSetting), AdbPolicy.parseMode(adbModeSetting), silentMs,
+                failedAttempts);
         if (active != deadManOn) {
             deadManOn = active;
-            long silent = Math.max(0, (nowMs - last) / 1000);
+            long silent = Math.max(0, silentMs / 1000);
             Map<String, Object> p = new LinkedHashMap<>();
             p.put("reason", active ? "deadman" : "deadmanEnd");
             p.put("adbMode", AdbPolicy.parseMode(adbModeSetting).value);
@@ -290,9 +291,22 @@ public final class AdbSessionManager {
         return active;
     }
 
-    /** HMDM answered: a successful configuration update or device info upload. Any thread. */
-    public void hmdmAnswered() {
-        contact.touch(device.nowMs());
+    /**
+     * HMDM answered: a successful configuration update or device info upload. Any thread. Returns true when the keeper
+     * should look again now (the dead-man rule was holding ADB open, or this is the first answer after failures).
+     */
+    public synchronized boolean hmdmAnswered() {
+        boolean recheck = deadManOn || failedAttempts > 0;
+        failedAttempts = 0;
+        contact.touch(device.boot());
+        return recheck;
+    }
+
+    /** One attempt to reach HMDM failed (server or network error). Any thread. */
+    public synchronized void hmdmFailed() {
+        if (failedAttempts < Integer.MAX_VALUE) {
+            failedAttempts++;
+        }
     }
 
     // ---- helpers

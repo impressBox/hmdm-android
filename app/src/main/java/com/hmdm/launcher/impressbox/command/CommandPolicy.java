@@ -99,6 +99,17 @@ public final class CommandPolicy {
      * {@code minutes} 0) must always be possible, however many sessions were opened this hour. Contract: "limit.exemptWhen".
      */
     public static boolean limitExempt(String cmd, com.fasterxml.jackson.databind.JsonNode args) {
+        return limitExempt(cmd, args, CallerType.PUSH);
+    }
+
+    /**
+     * As above, and {@code getStatus} from the local API: the player polls it and a read-only answer must not run into
+     * the hourly limit meant for the signed path. Contract: "limit.exemptWhen" of getStatus.
+     */
+    public static boolean limitExempt(String cmd, com.fasterxml.jackson.databind.JsonNode args, CallerType caller) {
+        if ("getStatus".equals(cmd) && caller == CallerType.LOCAL_API) {
+            return true;
+        }
         return "adbSession".equals(cmd) && args != null && args.path("minutes").isInt()
                 && args.path("minutes").asInt(-1) == 0;
     }

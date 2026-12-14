@@ -35,7 +35,7 @@ this local API → `DevicePolicyManager`. The design and decisions are in impres
   an old launcher answers `UNKNOWN_COMMAND`, an old player never calls it, and `getCapabilities()` lists it only where it
   exists. Details for the player team: `hmdm-parity/docs/player-note-deviceid.md`.
 - Every result has `code` and `message`. The codes are `OK`, `CALLER_NOT_ALLOWED`, `UNKNOWN_COMMAND`, `BAD_ARGUMENT`,
-  `NOT_DEVICE_OWNER`, `UNSUPPORTED`, `MANAGED_BY_CONFIG`, `REFUSED` and `FAILED`.
+  `NOT_DEVICE_OWNER`, `UNSUPPORTED`, `MANAGED_BY_CONFIG`, `REFUSED` and `FAILED`. The launcher shares its command limits with the signed path: a command over its limit answers `REFUSED` (with `retryAfterSeconds`), never a code outside this list. `getStatus` from this API has no hourly limit.
 - **Logs:** every command that changes something, and every refusal, goes to the server log (`RemoteLogger`),
   for example `Local API: com.impressplayer setTimeZone {zone=Europe/Warsaw}: OK, time zone Europe/Warsaw (was Europe/Vilnius)`.
   A successful `getStatus` goes to logcat only.

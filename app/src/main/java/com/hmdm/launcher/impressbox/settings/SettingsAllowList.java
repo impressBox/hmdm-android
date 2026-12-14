@@ -207,8 +207,7 @@ public final class SettingsAllowList {
     }
 
     static {
-        // Launcher keys: no Android privilege. The launcher's gates (remote_shell, adb_*, elk_*) are NOT here, see LAUNCHER_GATES
-        add(LAUNCHER, "first_aid_mode", ValueRule.oneOf("off", "observe", "act"), 26, 0);
+        // No launcher keys: the launcher's own gates (remote_shell, adb_*, elk_*, first_aid_mode) come from the server configuration only, see LAUNCHER_GATES
         // Global: the owner may set these (DevicePolicyManager.setGlobalSetting)
         add(GLOBAL, "stay_on_while_plugged_in", ValueRule.intRange(0, 7), 26, 23);
         add(GLOBAL, "wifi_sleep_policy", ValueRule.oneOf("0", "1", "2"), 26, 23);
@@ -240,7 +239,7 @@ public final class SettingsAllowList {
      * command or from wol_settings. Anything starting with adb_ is a gate too.
      */
     private static final Set<String> LAUNCHER_GATES = new HashSet<>(Arrays.asList(
-            "remote_shell", "adb_mode", "adb_deadman", "elk_enabled", "elk_debug", "wol_enabled", "wol_settings"));
+            "remote_shell", "adb_mode", "adb_deadman", "elk_enabled", "elk_debug", "wol_enabled", "wol_settings", "first_aid_mode"));
 
     private static final String[] NEVER_PREFIXES = {"adb_", "private_dns_", "global_http_proxy", "always_on_vpn",
             "install_non_market"};

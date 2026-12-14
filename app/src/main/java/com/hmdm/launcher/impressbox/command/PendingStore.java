@@ -153,9 +153,17 @@ public final class PendingStore {
 
     /** As above, with the boot state now; a record with a marker is also confirmed without BOOT_COUNT. */
     public synchronized List<Due> resolve(BootSnapshot now, long nowSeconds) {
+        return resolve(now, nowSeconds, null);
+    }
+
+    /** As {@link #resolve(BootSnapshot, long)} for the records waiting for {@code awaiting} only (the scheduled deadline check). */
+    public synchronized List<Due> resolve(BootSnapshot now, long nowSeconds, String awaiting) {
         List<Due> due = new ArrayList<>();
         for (Iterator<Record> it = records.iterator(); it.hasNext(); ) {
             Record r = it.next();
+            if (awaiting != null && !awaiting.equals(r.awaiting)) {
+                continue;
+            }
             CommandResult result = decide(r, now, nowSeconds);
             if (result != null) {
                 due.add(new Due(r, result));
@@ -168,6 +176,16 @@ public final class PendingStore {
             save();
         }
         return due;
+    }
+
+    /** True when a reboot record is still inside its deadline; a record past it no longer blocks a new reboot. */
+    public static boolean hasLiveReboot(List<Record> records, long nowSeconds) {
+        for (Record r : records) {
+            if (AWAIT_REBOOT.equals(r.awaiting) && nowSeconds <= r.deadlineSeconds) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static CommandResult decide(Record r, BootSnapshot now, long nowSeconds) {

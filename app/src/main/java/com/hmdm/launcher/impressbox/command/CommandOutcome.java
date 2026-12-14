@@ -28,6 +28,12 @@ public final class CommandOutcome {
     public final long deadlineSeconds;
     /** Boot marker for a reboot (null when none), see {@link BootSnapshot}. */
     public final BootSnapshot marker;
+    /**
+     * Runs only after the pending record was written to disk (null when nothing is to run). A reboot starts here, so a
+     * record that could not be kept never has a reboot behind it. An exception from it ends the command as FAILED and
+     * removes the record.
+     */
+    public final Runnable afterRecord;
 
     private CommandOutcome(CommandResult result, String awaiting, long anchor, long deadlineSeconds) {
         this(result, awaiting, anchor, deadlineSeconds, null);
@@ -35,6 +41,12 @@ public final class CommandOutcome {
 
     private CommandOutcome(CommandResult result, String awaiting, long anchor, long deadlineSeconds,
                            BootSnapshot marker) {
+        this(result, awaiting, anchor, deadlineSeconds, marker, null);
+    }
+
+    private CommandOutcome(CommandResult result, String awaiting, long anchor, long deadlineSeconds,
+                           BootSnapshot marker, Runnable afterRecord) {
+        this.afterRecord = afterRecord;
         this.marker = marker;
         this.result = result;
         this.awaiting = awaiting;
@@ -62,6 +74,11 @@ public final class CommandOutcome {
      */
     public static CommandOutcome awaitingReboot(BootSnapshot marker, long deadlineSecs) {
         return new CommandOutcome(null, PendingStore.AWAIT_REBOOT, marker.bootCount, deadlineSecs, marker);
+    }
+
+    /** The same wait, with {@code action} started only once the pending record is on disk. */
+    public CommandOutcome thenAfterRecord(Runnable action) {
+        return new CommandOutcome(result, awaiting, anchor, deadlineSeconds, marker, action);
     }
 
     /** Wait for an effect that only the handler's own code can judge; it must finish the command before the deadline. */

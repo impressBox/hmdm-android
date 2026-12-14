@@ -191,7 +191,8 @@
       ],
       "limit": {
         "max": 60,
-        "perSeconds": 3600
+        "perSeconds": 3600,
+        "exemptWhen": "the caller is localApi: the player polls getStatus and a read-only answer must not hit the hourly limit"
       },
       "args": {},
       "results": "The results of getStatus in docs/launcher-local-api.json"
@@ -293,7 +294,7 @@
         "adbEnabled": "boolean",
         "tcpPort": "int: 5555 when adbd listens on the classic port after the command, 0 when it does not listen on TCP",
         "tcpListening": "boolean: adbd listens on 5555 (read from /proc/net/tcp and tcp6, else a local connect). The jump host runs adb connect only when this is true",
-        "portSource": "String: proc | connect, how tcpListening was found",
+        "portSource": "String: proc | connect, how tcpListening was found; '+unproven' is added when something answers on the port but did not pass the peer proof (then tcpListening is false)",
         "wirelessDebugging": "boolean: Android 11+ wireless debugging is the open way in",
         "expiresAt": "long: UTC seconds since 1970, absent when adb_mode is keep and on a close",
         "minutes": "int: the granted length, absent on a close",
@@ -383,12 +384,6 @@
         "value": "String, required. Numbers and booleans as text, as the Android settings store them"
       },
       "allowList": {
-        "launcher": {
-          "first_aid_mode": {
-            "level": "none",
-            "values": "off | observe | act"
-          }
-        },
         "global": {
           "stay_on_while_plugged_in": {
             "level": "L0",
