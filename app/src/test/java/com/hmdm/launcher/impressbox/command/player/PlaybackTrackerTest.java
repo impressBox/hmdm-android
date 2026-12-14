@@ -16,6 +16,8 @@
 
 package com.hmdm.launcher.impressbox.command.player;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertFalse;
 
 import org.junit.Test;
 
@@ -38,5 +40,16 @@ public class PlaybackTrackerTest {
         assertEquals(0, t.playbackMs(3000));
         t.sample(4000, true);
         assertEquals(1000, t.playbackMs(5000));
+    }
+
+    @Test
+    public void runningFollowsTheSamples() {
+        PlaybackTracker t = new PlaybackTracker();
+        assertFalse(t.running());
+        t.sample(1000, true);
+        assertTrue(t.running());
+        assertEquals(0, t.playbackMs(1000));
+        t.sample(2000, false);
+        assertFalse(t.running());
     }
 }

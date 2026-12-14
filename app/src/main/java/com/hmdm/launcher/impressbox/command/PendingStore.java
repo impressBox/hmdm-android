@@ -48,9 +48,19 @@ public final class PendingStore {
         public final long anchor;
         public final long startedSeconds;
         public final long deadlineSeconds;
+        /** Launcher-owned boot marker taken before the reboot (-1 / 0 when none): uptime and wall clock in ms. */
+        public final long markerElapsedMs;
+        public final long markerWallMs;
 
         public Record(String id, String cmd, String actor, String awaiting, long anchor, long startedSeconds,
                       long deadlineSeconds) {
+            this(id, cmd, actor, awaiting, anchor, startedSeconds, deadlineSeconds, -1, 0);
+        }
+
+        public Record(String id, String cmd, String actor, String awaiting, long anchor, long startedSeconds,
+                      long deadlineSeconds, long markerElapsedMs, long markerWallMs) {
+            this.markerElapsedMs = markerElapsedMs;
+            this.markerWallMs = markerWallMs;
             this.id = id;
             this.cmd = cmd;
             this.actor = actor;
@@ -129,10 +139,15 @@ public final class PendingStore {
      * @return the results that are due; their records are removed
      */
     public synchronized List<Due> resolve(long bootCountNow, long nowSeconds) {
+        return resolve(BootSnapshot.countOnly(bootCountNow), nowSeconds);
+    }
+
+    /** As above, with the boot state now; a record with a marker is also confirmed without BOOT_COUNT. */
+    public synchronized List<Due> resolve(BootSnapshot now, long nowSeconds) {
         List<Due> due = new ArrayList<>();
         for (Iterator<Record> it = records.iterator(); it.hasNext(); ) {
             Record r = it.next();
-            CommandResult result = decide(r, bootCountNow, nowSeconds);
+            CommandResult result = decide(r, now, nowSeconds);
             if (result != null) {
                 due.add(new Due(r, result));
                 it.remove();
@@ -146,18 +161,32 @@ public final class PendingStore {
         return due;
     }
 
-    static CommandResult decide(Record r, long bootCountNow, long nowSeconds) {
+    static CommandResult decide(Record r, BootSnapshot now, long nowSeconds) {
         if (AWAIT_REBOOT.equals(r.awaiting)) {
-            if (r.anchor >= 0 && bootCountNow > r.anchor) {
+            String by = BootSnapshot.confirmedBy(r.anchor, r.markerElapsedMs, r.markerWallMs, now);
+            if (by != null) {
                 ObjectNode d = CommandResult.newData();
-                d.put("bootCount", bootCountNow);
-                d.put("previousBootCount", r.anchor);
+                putBootCount(d, "bootCount", now.bootCount);
+                putBootCount(d, "previousBootCount", r.anchor);
+                d.put("confirmedBy", by);
                 d.put("secondsSinceStart", Math.max(0, nowSeconds - r.startedSeconds));
+                if (now.bootReason != null && !now.bootReason.isEmpty()) {
+                    d.put("bootReason", now.bootReason);
+                } else {
+                    d.putNull("bootReason");
+                }
+                // from the marker (just before the reboot call) to the start of the new boot; null if clocks disagree
+                long down = r.markerWallMs > 0 && now.hasClock() ? (now.bootEpochMs() - r.markerWallMs) / 1000 : -1;
+                if (down >= 0) {
+                    d.put("downSeconds", down);
+                } else {
+                    d.putNull("downSeconds");
+                }
                 return new CommandResult(CommandCode.OK, "the device rebooted", d);
             }
             if (nowSeconds > r.deadlineSeconds) {
                 ObjectNode d = CommandResult.newData();
-                d.put("bootCount", bootCountNow);
+                putBootCount(d, "bootCount", now.bootCount);
                 d.put("waitedSeconds", Math.max(0, nowSeconds - r.startedSeconds));
                 return new CommandResult(CommandCode.FAILED, "no new boot before the deadline", d);
             }
@@ -169,6 +198,14 @@ public final class PendingStore {
             return new CommandResult(CommandCode.FAILED, "the effect was not seen before the deadline", d);
         }
         return null;
+    }
+
+    private static void putBootCount(ObjectNode d, String name, long value) {
+        if (value >= 0) {
+            d.put(name, value);
+        } else {
+            d.putNull(name);
+        }
     }
 
     private boolean removeId(String id) {
@@ -195,6 +232,8 @@ public final class PendingStore {
             n.put("anchor", r.anchor);
             n.put("started", r.startedSeconds);
             n.put("deadline", r.deadlineSeconds);
+            n.put("markerElapsed", r.markerElapsedMs);
+            n.put("markerWall", r.markerWallMs);
         }
         return StateFiles.writeAtomic(file, root.toString());
     }
@@ -206,6 +245,6 @@ public final class PendingStore {
         }
         return new Record(n.get("id").asText(), n.get("cmd").asText(), n.path("actor").asText(""),
                 n.get("awaiting").asText(), n.path("anchor").asLong(-1), n.path("started").asLong(0),
-                n.get("deadline").asLong());
+                n.get("deadline").asLong(), n.path("markerElapsed").asLong(-1), n.path("markerWall").asLong(0));
     }
 }

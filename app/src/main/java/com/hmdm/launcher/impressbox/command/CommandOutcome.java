@@ -26,8 +26,16 @@ public final class CommandOutcome {
     public final String awaiting;
     public final long anchor;
     public final long deadlineSeconds;
+    /** Boot marker for a reboot (null when none), see {@link BootSnapshot}. */
+    public final BootSnapshot marker;
 
     private CommandOutcome(CommandResult result, String awaiting, long anchor, long deadlineSeconds) {
+        this(result, awaiting, anchor, deadlineSeconds, null);
+    }
+
+    private CommandOutcome(CommandResult result, String awaiting, long anchor, long deadlineSeconds,
+                           BootSnapshot marker) {
+        this.marker = marker;
         this.result = result;
         this.awaiting = awaiting;
         this.anchor = anchor;
@@ -46,6 +54,14 @@ public final class CommandOutcome {
      */
     public static CommandOutcome awaitingReboot(long bootCountNow, long deadlineSecs) {
         return new CommandOutcome(null, PendingStore.AWAIT_REBOOT, bootCountNow, deadlineSecs);
+    }
+
+    /**
+     * Wait for the next boot, also when the ROM has no BOOT_COUNT: {@code marker} (taken just before the reboot call)
+     * lets the boot be seen by uptime or boot epoch.
+     */
+    public static CommandOutcome awaitingReboot(BootSnapshot marker, long deadlineSecs) {
+        return new CommandOutcome(null, PendingStore.AWAIT_REBOOT, marker.bootCount, deadlineSecs, marker);
     }
 
     /** Wait for an effect that only the handler's own code can judge; it must finish the command before the deadline. */
