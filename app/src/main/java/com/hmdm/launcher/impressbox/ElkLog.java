@@ -108,6 +108,29 @@ public final class ElkLog {
         }
     }
 
+    /**
+     * Queues the chunks of a command's long output (see {@link ElkUploader#diag}). Blocks until they are in the queue:
+     * call it from a command worker thread, never from the uploader's own thread. Returns null when the log pipeline is
+     * off (no address in the build, or elk_enabled off), else section name to {chunks, bytes}.
+     */
+    public static java.util.Map<String, int[]> diag(Context context, String diagId, String cmd, String actor,
+                                                    java.util.Map<String, String> texts,
+                                                    java.util.Set<String> truncated) {
+        if (!isConfigured() || context == null) {
+            return null;
+        }
+        try {
+            SettingsHelper settings = SettingsHelper.getInstance(context);
+            if (!ElkFilter.setting(settings.getAppPreference(context.getPackageName(), SETTING_ENABLED), true)) {
+                return null;
+            }
+            ElkUploader u = uploader(context);
+            return u == null ? null : u.diag(diagId, cmd, actor, texts, truncated);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     // The first frame outside RemoteLogger and this class is the code that wrote the line
     private static boolean calledFromImpressbox() {
         for (StackTraceElement e : new Throwable().getStackTrace()) {
