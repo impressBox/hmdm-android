@@ -19,7 +19,6 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
-import android.os.Process;
 
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.helper.SettingsHelper;
@@ -55,7 +54,7 @@ public final class EnrollmentIntentGuard {
         boolean enrolled = deviceId != null && !deviceId.trim().isEmpty();
         int callerUid = launchedFromUid(activity);
         EnrollmentIntentPolicy.Decision decision =
-                EnrollmentIntentPolicy.decide(true, enrolled, callerUid, Process.myUid());
+                EnrollmentIntentPolicy.decide(true, enrolled, callerUid);
         if (!decision.apply) {
             String pkg = activity.getCallingPackage();
             if (pkg == null && activity.getReferrer() != null) {
@@ -67,11 +66,11 @@ public final class EnrollmentIntentGuard {
     }
 
     /**
-     * True when the activity was started by the shell, root or the launcher itself: the provisioning path. Other
+     * True when the activity was started by the shell or root: the provisioning path. Other
      * device-setup extras (screen rotation lock) are applied only then.
      */
     public static boolean trustedCaller(Activity activity) {
-        return EnrollmentIntentPolicy.isTrustedCaller(launchedFromUid(activity), Process.myUid());
+        return EnrollmentIntentPolicy.isTrustedCaller(launchedFromUid(activity));
     }
 
     /** Activity.getLaunchedFromUid() is hidden but present on every Android release this launcher runs on. */

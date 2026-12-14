@@ -51,6 +51,24 @@ this local API → `DevicePolicyManager`. The design and decisions are in impres
 - **Configuration system update type is not the default:** the configuration owns the policy, and
   `setSystemUpdatePolicy` refuses with `MANAGED_BY_CONFIG`.
 
+## Push types for local callers (plugin service)
+
+Apps on the device (Headwind plugins such as `com.hmdm.pager`, library clients) reach the launcher through the
+exported plugin service (`IMdmApi.sendPush`). Local callers may send only these push types; every other type is for
+the MDM server channel and is refused (logged at most once a minute per type):
+
+| type | use |
+|---|---|
+| `configUpdated` | ask for a configuration refresh |
+| `runApp` | bring an app to the foreground (never the launcher itself) |
+| `broadcast` | relay a broadcast to another app (never the launcher itself) |
+| `textMessage` | message type of the Headwind messaging plugin, relayed to plugins |
+
+Pushed intents (`intent`, `runApp`, `broadcast`, also from the server) never reach the launcher's own package and
+drop every extra whose name starts with `com.hmdm.` or `com.impressbox.`. Enrolment extras of the launch intent are
+honoured on an enrolled device only for adb shell (uid 2000) and root (uid 0); the launcher's own uid is not trusted.
+Code: `impressbox/guard/LocalPushRule`, `PushIntentRule`, `impressbox/EnrollmentIntentPolicy`.
+
 ## Tests
 
 - **Unit tests:** `./gradlew :app:testImpressboxDebugUnitTest`.

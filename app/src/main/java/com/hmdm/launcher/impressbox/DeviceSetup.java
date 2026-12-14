@@ -111,7 +111,7 @@ public class DeviceSetup {
             settingsHelper.setDeviceId(deviceId.trim());
             Log.i(Const.LOG_TAG, "Provisioning: device ID set from launch intent: " + deviceId);
         }
-        // Only the provisioning path (adb shell, root, the launcher itself) may change the rotation lock; MainActivity
+        // Only the provisioning path (adb shell, root) may change the rotation lock; MainActivity
         // is exported, so an extra from any other app is ignored
         boolean provisioning = context instanceof android.app.Activity
                 && EnrollmentIntentGuard.trustedCaller((android.app.Activity) context);

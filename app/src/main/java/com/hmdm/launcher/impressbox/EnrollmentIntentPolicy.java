@@ -23,7 +23,9 @@ package com.hmdm.launcher.impressbox;
  * Rule: a device that is not enrolled yet takes the extras (first provisioning). An enrolled device ignores
  * them, unless the intent was started by the shell (adb, uid 2000) or root: that is how the Writer
  * re-provisions a panel (am start -S with DEVICE_ID / CONFIG), and whoever has adb shell owns the panel anyway.
- * A caller that cannot be identified counts as untrusted.
+ * A caller that cannot be identified counts as untrusted. The launcher's own uid is NOT trusted: an intent that the
+ * launcher starts on behalf of a local caller would otherwise pass as a trusted start. The launcher never starts its
+ * own activity with enrolment extras; the Writer's provisioning uses am start as shell.
  */
 public final class EnrollmentIntentPolicy {
 
@@ -39,7 +41,7 @@ public final class EnrollmentIntentPolicy {
         NO_EXTRAS(true),
         /** Not enrolled yet: first provisioning. */
         ACCEPT_NOT_ENROLLED(true),
-        /** Enrolled, but started by adb shell, root or the launcher itself. */
+        /** Enrolled, but started by adb shell, root . */
         ACCEPT_TRUSTED_CALLER(true),
         /** Enrolled and started by someone else (or by an unknown caller): the extras are dropped. */
         REFUSE_ENROLLED(false);
@@ -54,24 +56,24 @@ public final class EnrollmentIntentPolicy {
     private EnrollmentIntentPolicy() {
     }
 
-    public static Decision decide(boolean hasEnrollmentExtras, boolean enrolled, int callerUid, int ownUid) {
+    public static Decision decide(boolean hasEnrollmentExtras, boolean enrolled, int callerUid) {
         if (!hasEnrollmentExtras) {
             return Decision.NO_EXTRAS;
         }
         if (!enrolled) {
             return Decision.ACCEPT_NOT_ENROLLED;
         }
-        if (isTrustedCaller(callerUid, ownUid)) {
+        if (isTrustedCaller(callerUid)) {
             return Decision.ACCEPT_TRUSTED_CALLER;
         }
         return Decision.REFUSE_ENROLLED;
     }
 
-    public static boolean isTrustedCaller(int callerUid, int ownUid) {
+    public static boolean isTrustedCaller(int callerUid) {
         if (callerUid == UID_UNKNOWN) {
             return false;
         }
-        return callerUid == UID_SHELL || callerUid == UID_ROOT || callerUid == ownUid;
+        return callerUid == UID_SHELL || callerUid == UID_ROOT;
     }
 
     /** True for the intent extras that change the enrollment. */
