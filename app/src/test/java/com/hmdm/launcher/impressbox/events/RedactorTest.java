@@ -229,10 +229,12 @@ public class RedactorTest {
             // the characters the new rules leave are among those the old rules left, in the same order
             assertTrue("input: [" + in + "] old [" + old + "] new [" + now + "]",
                     isSubsequence(now.replace("***", ""), old.replace("***", "")));
-            // without a quote, an @ or an authorization name the new rules add nothing in this alphabet
+            // without a quote, an @, a colon or an authorization name the new rules add nothing in this alphabet but
+            // the key-string rules (review N11); a colon after a secret name now masks to the end of the line
             String low = in.toLowerCase(java.util.Locale.ROOT);
-            if (in.indexOf('"') < 0 && in.indexOf('\'') < 0 && in.indexOf('@') < 0 && !low.contains("authorization")) {
-                assertEquals("input: [" + in + "]", old, now);
+            if (in.indexOf('"') < 0 && in.indexOf('\'') < 0 && in.indexOf('@') < 0 && in.indexOf(':') < 0
+                    && !low.contains("authorization")) {
+                assertEquals("input: [" + in + "]", KeyMasks.mask(old, null), now);
                 identical++;
             }
         }
