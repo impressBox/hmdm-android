@@ -35,6 +35,13 @@ public final class LogcatText {
     private static final Pattern LONG_KEY = Pattern.compile("(?<![A-Za-z0-9_\\-/.])(?=[A-Za-z0-9_\\-]*[A-Za-z])"
             + "(?=[A-Za-z0-9_\\-]*[0-9])[A-Za-z0-9_\\-]{40,}(?![A-Za-z0-9_\\-/.])");
 
+    // base64 key material (WireGuard keys: 43 characters and one =): a run of base64 characters with letters and digits
+    // and either padding or a +; a run with only letters, digits, - _ and / (a path) is left to LONG_KEY above
+    private static final Pattern B64_PADDED = Pattern.compile("(?<![A-Za-z0-9_\\-/.+])(?=[A-Za-z0-9_\\-/+]*[A-Za-z])"
+            + "(?=[A-Za-z0-9_\\-/+]*[0-9])[A-Za-z0-9_\\-/+]{40,}={1,2}(?![A-Za-z0-9_\\-/.+=])");
+    private static final Pattern B64_PLUS = Pattern.compile("(?<![A-Za-z0-9_\\-/.+])(?=[A-Za-z0-9_\\-/+]*[A-Za-z])"
+            + "(?=[A-Za-z0-9_\\-/+]*[0-9])(?=[A-Za-z0-9_\\-/+]*\\+)[A-Za-z0-9_\\-/+]{40,}(?![A-Za-z0-9_\\-/.+=])");
+
     private LogcatText() {
     }
 
@@ -72,6 +79,8 @@ public final class LogcatText {
         }
         String s = Redactor.redactText(text);
         s = JWT.matcher(s).replaceAll(MASK);
+        s = B64_PADDED.matcher(s).replaceAll(MASK);
+        s = B64_PLUS.matcher(s).replaceAll(MASK);
         s = LONG_KEY.matcher(s).replaceAll(MASK);
         return s;
     }
