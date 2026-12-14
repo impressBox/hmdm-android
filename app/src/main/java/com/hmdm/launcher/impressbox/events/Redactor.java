@@ -384,6 +384,22 @@ public final class Redactor {
                 if (e > p) {
                     end = e;
                 }
+                // "Bearer" or "Basic", blanks (also a line break), credential: the credential may be on the next line
+                int k = matchesAscii(text, p, "bearer") ? p + 6 : matchesAscii(text, p, "basic") ? p + 5 : -1;
+                if (k > 0) {
+                    int v = k;
+                    while (v < n && isWs(text.charAt(v))) {
+                        v++;
+                    }
+                    int ce = v;
+                    while (v > k && ce < n && !isValueEnd(text.charAt(ce))) {
+                        ce++;
+                    }
+                    count(steps, ce - p);
+                    if (v > k && ce > v && ce > end) {
+                        end = ce;
+                    }
+                }
             } else {
                 int w = -1;
                 int k = p;
