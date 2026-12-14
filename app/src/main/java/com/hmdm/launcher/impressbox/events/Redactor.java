@@ -267,10 +267,10 @@ public final class Redactor {
             } else {
                 int w = -1;
                 int k = p;
-                if (matchesAscii(text, p, "Bearer")) {
+                if (matchesAscii(text, p, "bearer")) {
                     k = p + 6;
                     w = 0;
-                } else if (matchesAscii(text, p, "Basic")) {
+                } else if (matchesAscii(text, p, "basic")) {
                     k = p + 5;
                     w = 0;
                 }
