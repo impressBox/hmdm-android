@@ -22,6 +22,7 @@ import android.provider.Settings;
 
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
+import com.hmdm.launcher.impressbox.command.player.PlayerCommands;
 import com.hmdm.launcher.util.RemoteLogger;
 
 import java.io.File;
@@ -57,8 +58,11 @@ public final class CommandRuntime {
         }
         sink = new RemoteLoggerSink(context);
         verifier = new CommandVerifier(keys, CLOCK, new FileSeenIdStore(new File(dir, "seen-ids.txt")));
+        PendingStore pending = new PendingStore(new File(dir, "pending.json"));
         executor = new CommandExecutor(new AndroidDeviceEnv(context), CLOCK,
-                new LimitTracker(new File(dir, "limits.txt")), new PendingStore(new File(dir, "pending.json")), sink);
+                new LimitTracker(new File(dir, "limits.txt")), pending, sink);
+        // P3.3: reboot, startPlayer, restartPlayer
+        PlayerCommands.register(context, pushHandlers, pending, sink);
     }
 
     public static synchronized CommandRuntime get(Context context) {
