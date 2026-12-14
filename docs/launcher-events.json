@@ -1,0 +1,860 @@
+{
+  "name": "impressBox launcher events",
+  "contractVersion": 1,
+  "about": "What the impressbox flavor of the launcher writes to the log server: plain log lines and structured events, in the same index as the player's log and with the player's field names. The launcher's document builder and its unit tests follow this file; every example below must be reproduced by the builder.",
+  "transport": {
+    "endpoint": "The player's batch log endpoint, set at build time (a build-config value; empty switches the upload off). No host name is kept in this repository.",
+    "method": "POST",
+    "body": "NDJSON: one document per line, UTF-8, each line ends with \\n",
+    "headers": {
+      "Content-Type": "application/x-ndjson",
+      "Content-Encoding": "gzip"
+    },
+    "auth": "None. The endpoint accepts anyone, so a document proves nothing about its sender; do not act on it without checking the device.",
+    "delivered": "Any 2xx answer. Anything else, and every network error: the batch stays in the queue and is sent again.",
+    "flush": "Every 60 s plus up to 5 s of random delay per device, or at once when 50 documents wait, and before a deliberate reboot or launcher restart.",
+    "backoff": "After a failure wait 30 s, then double up to 300 s; a success resets it.",
+    "switch": "Launcher setting elk_enabled (default on in the impressbox flavor)."
+  },
+  "document": {
+    "source": "String, always hmdm-launcher. Tells launcher documents from the player's.",
+    "label": "String, always launcher. Same field as the player's label.",
+    "hmdmNumber": "String, always: the device number in the MDM. Unique in the fleet.",
+    "serial": "String, always: the hardware serial as the launcher reads it; unknown when the system gives none. Not unique: some devices share a serial.",
+    "deviceId": "String, only when known: the player's device id, word for word. Absent until the player has handed it over (see identity). Never filled with the number or the serial.",
+    "launcherVersion": "String, always: the launcher's version name.",
+    "seq": "long, always: counts every document made on this device from 1, kept across reboots. Orders documents with the same ts and shows gaps.",
+    "severity": "String, always: debug | info | warn | error | fatal (the player's values).",
+    "message": "String, always: one line for a person. For an event it is a short sentence that can be read without the payload. At most 4096 characters; longer text is cut and ends with …",
+    "action": "Object, events only: type (String, one of types) and payload (String: a JSON object written as text, see payload). Absent on plain log lines.",
+    "timestamp": "String, always: device local time, pattern MM-dd HH:mm:ss.SSS (the player's field).",
+    "ts": "long, always: epoch milliseconds when the document was made on the device. The log server makes it the document time.",
+    "tsEstimated": "boolean, only when true: the device clock was not set when the document was made and ts was worked out later (see clock)."
+  },
+  "notSent": {
+    "user": "The launcher does not know the account. The field is left out, never null or empty.",
+    "errorCode": "The player's numeric error code. The launcher has none; result codes are in the payload."
+  },
+  "identity": {
+    "always": [
+      "hmdmNumber",
+      "serial"
+    ],
+    "whenKnown": [
+      "deviceId"
+    ],
+    "deviceIdSource": "The player gives its device id to the launcher through the local API. The launcher keeps it on disk, so it stays known when the player is dead or removed. It is replaced when the player reports another value and cleared on factory reset only.",
+    "why": "The log view of the CMS finds a device's documents by deviceId and accepts documents without user. So a launcher document with deviceId shows up next to the player's with no change on the server. Before the launcher knows deviceId its documents are found by hmdmNumber only.",
+    "search": "Launcher documents of one device: source:\"hmdm-launcher\" AND hmdmNumber:\"<number>\". One command end to end: \"<cmdId>\" as a phrase."
+  },
+  "severityFromLogLevel": {
+    "LOG_ERROR": "error",
+    "LOG_WARN": "warn",
+    "LOG_INFO": "info",
+    "LOG_DEBUG": "debug",
+    "LOG_VERBOSE": "debug"
+  },
+  "plainLogLines": {
+    "what": "Every RemoteLogger line written by impressbox code at INFO or above, and every upstream line at WARN or above, without the MDM server's log rules. DEBUG and VERBOSE go out only while the launcher setting elk_debug is on.",
+    "example": {
+      "source": "hmdm-launcher",
+      "label": "launcher",
+      "hmdmNumber": "LAB_EXAMPLE0001",
+      "serial": "EXAMPLE0001",
+      "deviceId": "3f9c1e0b7a6d4c52",
+      "launcherVersion": "6.39.2",
+      "seq": 125,
+      "severity": "info",
+      "message": "VPN: tunnel is up, address 192.0.2.12",
+      "timestamp": "12-14 10:00:11.050",
+      "ts": 1797235211050
+    },
+    "exampleBeforeDeviceIdIsKnown": {
+      "source": "hmdm-launcher",
+      "label": "launcher",
+      "hmdmNumber": "LAB_EXAMPLE0001",
+      "serial": "EXAMPLE0001",
+      "launcherVersion": "6.39.2",
+      "seq": 126,
+      "severity": "info",
+      "message": "Local API: com.impressplayer setTimeZone {zone=Europe/Vilnius}: OK",
+      "timestamp": "12-14 10:01:00.000",
+      "ts": 1797235260000
+    }
+  },
+  "payload": {
+    "form": "action.payload is a String holding one JSON object, compact, UTF-8. It is a string because the player's payload is a string and the index maps the field as text: an object in this field would be refused by the index and the document lost.",
+    "version": "The first key is v, the contract version (1). A reader ignores keys it does not know. A key is never renamed or given another meaning; a change of that kind raises v.",
+    "absent": "A value that is unknown is left out. null is not used.",
+    "compare": "Tests compare the parsed object; the order of keys after v is free.",
+    "names": "Type names are launcher.<area>.<event>, lower camel case after the dots. The player's types are upper case with underscores, so the two never collide."
+  },
+  "limits": {
+    "logServerTruncatesPayloadAtBytes": 204800,
+    "note": "The log server cuts action.payload at 204 800 bytes (200 KB). A cut payload is broken JSON, so the launcher never sends one that long.",
+    "maxMessageChars": 4096,
+    "maxPayloadBytes": 8192,
+    "maxDiagPayloadBytes": 180000,
+    "maxDiagDataBytes": 150000,
+    "maxDiagCollectionBytes": 2000000,
+    "maxDocumentBytes": 200000,
+    "maxBatchDocuments": 50,
+    "maxBatchBytes": 524288,
+    "queueMaxDocuments": 2000,
+    "queueMaxBytes": 4194304,
+    "sizes": "Bytes are UTF-8 bytes. maxPayloadBytes and maxDiagPayloadBytes count the payload string as it is in the document after the line is parsed (the JSON text of the object). maxBatchBytes counts the NDJSON body before gzip. A batch is closed when the next document would pass maxBatchDocuments or maxBatchBytes; one document always fits.",
+    "oversize": "An ordinary event whose payload would pass maxPayloadBytes: string values are cut longest first (each ends with …), arrays are cut from the end, until it fits; the payload then carries truncated: true. Only launcher.diag.chunk may use maxDiagPayloadBytes.",
+    "queue": "The queue is a file on the device. When it is full the oldest documents are deleted and one launcher.events.dropped is sent ahead of the next batch. It survives reboots and launcher updates."
+  },
+  "chunking": {
+    "applies": "launcher.diag.chunk only. No other event is split.",
+    "rules": [
+      "A collection has one diagId. It is made of parts; each part is one text (logcat, exitReasons, ...).",
+      "A part's text is redacted first, then split into chunks whose data is at most maxDiagDataBytes.",
+      "After building, the payload string is measured; if it passes maxDiagPayloadBytes (text with many escaped characters), the chunk is halved and measured again.",
+      "A chunk ends at a line end (\\n) whenever a line fits. A single line longer than a chunk is split between characters, never inside a UTF-8 sequence or a surrogate pair.",
+      "index runs from 0 to count-1 inside the part. Every chunk of a part carries the same count.",
+      "A reader takes all chunks with one diagId and part, sorts by index and joins data with nothing in between. Fewer than count chunks means the part is incomplete.",
+      "An empty part is one chunk with index 0, count 1 and data \"\".",
+      "A collection is at most maxDiagCollectionBytes of data. When it would be more, logcat is cut first, oldest lines first, and its chunks carry partTruncated: true.",
+      "Chunks are queued in order part by part, index by index, and the command's launcher.cmd.result follows last. Its data holds diagId and parts: {<part>: <count>}, so a reader knows what to expect.",
+      "Chunks go through the same queue and batches as every other document: at most three fit in one batch."
+    ]
+  },
+  "redaction": {
+    "keys": "In args and data objects the value of every key whose name contains password, passwd, psk, secret, token, key, pin or authorization (any case) is replaced by [REDACTED]. publicKey is the one exception.",
+    "text": "In message and in diag data: name=value and name: value pairs with such a name, Bearer and Basic credentials, and the password of a URL are replaced the same way.",
+    "never": "Private keys, enrolment secrets, Wi-Fi passwords and push payloads are never written to a document, redacted or not."
+  },
+  "clock": {
+    "rule": "A device without a battery clock boots with a wrong date. When the clock is earlier than the launcher's build time, the document is queued with the time since boot instead; once the clock is right, ts is worked out as now minus the time passed, and the document carries tsEstimated: true. Documents of an earlier boot that never got a right clock are sent with ts as recorded and tsEstimated: true.",
+    "hold": "Documents are not sent while the clock is wrong, at most 10 minutes; then they go out as they are."
+  },
+  "types": {
+    "launcher.boot": {
+      "when": "Once per launcher process start after a device boot, as soon as the device number is known.",
+      "severity": "info",
+      "payload": {
+        "bootCount": "long: Settings.Global boot_count; absent when the device has none",
+        "bootReason": "String: the system's boot reason (sys.boot.reason or ro.boot.bootreason), or unknown",
+        "uptimeMs": "long: milliseconds since boot when the event was created",
+        "versionCode": "long: launcher version code",
+        "previousVersion": "String: present only on the first boot event after a launcher update",
+        "androidRelease": "String: Build.VERSION.RELEASE",
+        "sdk": "int: Build.VERSION.SDK_INT",
+        "manufacturer": "String: Build.MANUFACTURER",
+        "model": "String: Build.MODEL",
+        "deviceOwner": "boolean: the launcher is device owner",
+        "lastCmdId": "String: present when the boot follows a reboot command; that command's id"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 101,
+        "severity": "info",
+        "message": "Boot 212, reason reboot,shell, launcher 6.39.2",
+        "action": {
+          "type": "launcher.boot",
+          "payload": "{\"v\":1,\"bootCount\":212,\"bootReason\":\"reboot,shell\",\"uptimeMs\":41250,\"versionCode\":16392,\"androidRelease\":\"11\",\"sdk\":30,\"manufacturer\":\"Example\",\"model\":\"TV-BOX-1\",\"deviceOwner\":true}"
+        },
+        "timestamp": "12-14 10:00:00.000",
+        "ts": 1797235200000
+      }
+    },
+    "launcher.config.updated": {
+      "when": "After each configuration sync with the MDM server that finished, changed or not.",
+      "severity": "info",
+      "payload": {
+        "trigger": "String: boot | push | periodic | manual | command",
+        "changed": "boolean: something differed from the previous configuration",
+        "configName": "String: the configuration's name on the server, when the server sends it",
+        "changedKeys": "String[]: names of top-level settings that changed (names only, never values), at most 50",
+        "appsToInstall": "int: applications queued for install or update",
+        "appsToRemove": "int: applications queued for removal",
+        "durationMs": "long"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 102,
+        "severity": "info",
+        "message": "Configuration updated (push): 2 settings changed, 1 app to install",
+        "action": {
+          "type": "launcher.config.updated",
+          "payload": "{\"v\":1,\"trigger\":\"push\",\"changed\":true,\"configName\":\"LAB TV\",\"changedKeys\":[\"timeZone\",\"applications\"],\"appsToInstall\":1,\"appsToRemove\":0,\"durationMs\":1840}"
+        },
+        "timestamp": "12-14 10:00:01.000",
+        "ts": 1797235201000
+      }
+    },
+    "launcher.config.failed": {
+      "when": "A configuration sync did not finish.",
+      "severity": "warn",
+      "payload": {
+        "trigger": "String: boot | push | periodic | manual | command",
+        "stage": "String: connect | http | parse | apply",
+        "httpStatus": "int: present for stage http",
+        "reason": "String: short cause, at most 300 characters",
+        "failuresInRow": "int: consecutive failed syncs, this one included"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 103,
+        "severity": "warn",
+        "message": "Configuration sync failed (periodic): connect, timeout; 3 in a row",
+        "action": {
+          "type": "launcher.config.failed",
+          "payload": "{\"v\":1,\"trigger\":\"periodic\",\"stage\":\"connect\",\"reason\":\"timeout\",\"failuresInRow\":3}"
+        },
+        "timestamp": "12-14 10:00:02.000",
+        "ts": 1797235202000
+      }
+    },
+    "launcher.app.installed": {
+      "when": "An application that was not on the device was installed by the launcher.",
+      "severity": "info",
+      "payload": {
+        "pkg": "String: package name",
+        "version": "String: version name now installed (for removed: the version that was removed)",
+        "versionCode": "long",
+        "previousVersion": "String: present for updated",
+        "trigger": "String: config | command",
+        "cmdId": "String: present when trigger is command",
+        "durationMs": "long: download and install together"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 104,
+        "severity": "info",
+        "message": "Installed com.impressplayer 2.1.21",
+        "action": {
+          "type": "launcher.app.installed",
+          "payload": "{\"v\":1,\"pkg\":\"com.impressplayer\",\"version\":\"2.1.21\",\"versionCode\":20121,\"trigger\":\"config\",\"durationMs\":48200}"
+        },
+        "timestamp": "12-14 10:00:03.000",
+        "ts": 1797235203000
+      }
+    },
+    "launcher.app.updated": {
+      "when": "An installed application was replaced by another version (also a downgrade).",
+      "severity": "info",
+      "payload": {
+        "pkg": "String: package name",
+        "version": "String: version name now installed (for removed: the version that was removed)",
+        "versionCode": "long",
+        "previousVersion": "String: present for updated",
+        "trigger": "String: config | command",
+        "cmdId": "String: present when trigger is command",
+        "durationMs": "long: download and install together"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 105,
+        "severity": "info",
+        "message": "Updated com.impressplayer 2.1.20 -> 2.1.21",
+        "action": {
+          "type": "launcher.app.updated",
+          "payload": "{\"v\":1,\"pkg\":\"com.impressplayer\",\"version\":\"2.1.21\",\"versionCode\":20121,\"previousVersion\":\"2.1.20\",\"trigger\":\"config\",\"durationMs\":51900}"
+        },
+        "timestamp": "12-14 10:00:04.000",
+        "ts": 1797235204000
+      }
+    },
+    "launcher.app.removed": {
+      "when": "An application was uninstalled by the launcher.",
+      "severity": "info",
+      "payload": {
+        "pkg": "String: package name",
+        "version": "String: version name now installed (for removed: the version that was removed)",
+        "versionCode": "long",
+        "previousVersion": "String: present for updated",
+        "trigger": "String: config | command",
+        "cmdId": "String: present when trigger is command",
+        "durationMs": "long: download and install together"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 106,
+        "severity": "info",
+        "message": "Removed com.example.oldapp 1.4",
+        "action": {
+          "type": "launcher.app.removed",
+          "payload": "{\"v\":1,\"pkg\":\"com.example.oldapp\",\"version\":\"1.4\",\"versionCode\":14,\"trigger\":\"config\"}"
+        },
+        "timestamp": "12-14 10:00:05.000",
+        "ts": 1797235205000
+      }
+    },
+    "launcher.app.failed": {
+      "when": "An install, update or removal did not succeed. One event per failed attempt.",
+      "severity": "error",
+      "payload": {
+        "pkg": "String: package name",
+        "operation": "String: install | update | remove",
+        "stage": "String: download | verify | install | uninstall",
+        "targetVersion": "String: the version that was wanted",
+        "installedVersion": "String: the version on the device after the failure; absent when none",
+        "reason": "String: the installer's status text or the download error, at most 300 characters",
+        "httpStatus": "int: present for stage download when the server answered",
+        "attempt": "int: 1 for the first try",
+        "trigger": "String: config | command",
+        "cmdId": "String: present when trigger is command"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 107,
+        "severity": "error",
+        "message": "Update of com.impressplayer to 2.1.21 failed at install: INSTALL_FAILED_INSUFFICIENT_STORAGE (attempt 2)",
+        "action": {
+          "type": "launcher.app.failed",
+          "payload": "{\"v\":1,\"pkg\":\"com.impressplayer\",\"operation\":\"update\",\"stage\":\"install\",\"targetVersion\":\"2.1.21\",\"installedVersion\":\"2.1.20\",\"reason\":\"INSTALL_FAILED_INSUFFICIENT_STORAGE\",\"attempt\":2,\"trigger\":\"config\"}"
+        },
+        "timestamp": "12-14 10:00:06.000",
+        "ts": 1797235206000
+      }
+    },
+    "launcher.push.received": {
+      "when": "Every push message the launcher receives from the MDM server, before it is handled.",
+      "severity": "info",
+      "payload": {
+        "messageType": "String: the push message type, for example configUpdated, reboot, runCommand, impressbox.cmd",
+        "payloadBytes": "int: size of the push payload; the payload itself is never logged here",
+        "transport": "String: polling | mqtt",
+        "handled": "boolean: false when this build ignores or refuses the type",
+        "cmdId": "String: present for impressbox.cmd when the payload could be read"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 108,
+        "severity": "info",
+        "message": "Push received: configUpdated",
+        "action": {
+          "type": "launcher.push.received",
+          "payload": "{\"v\":1,\"messageType\":\"configUpdated\",\"payloadBytes\":0,\"transport\":\"polling\",\"handled\":true}"
+        },
+        "timestamp": "12-14 10:00:07.000",
+        "ts": 1797235207000
+      }
+    },
+    "launcher.status": {
+      "when": "Heartbeat: every 15 minutes, and once right after launcher.boot.",
+      "severity": "info",
+      "payload": {
+        "uptimeMs": "long",
+        "bootCount": "long: absent when the device has none",
+        "deviceOwner": "boolean",
+        "privilege": "String: L0 | L1 | L2 | L3, the highest level the launcher has now (see the remote commands contract)",
+        "vendorAdapter": "String: name of the vendor adapter in use; absent when none",
+        "homePackage": "String: the package that holds HOME",
+        "foregroundPackage": "String: absent when the launcher cannot read it",
+        "kiosk": "boolean: kiosk (lock task) mode is on",
+        "player": "Object: pkg String; installed boolean; enabled boolean; version String; running boolean (absent when unknown)",
+        "vpn": "Object: enabled boolean; state String down | up | connecting | notEnrolled; address String (absent before enrolment); handshakeAgeSec long (absent when there never was one); alwaysOn boolean",
+        "adb": "Object: mode String keep | on_demand | off; enabled boolean; tcpPort int (absent when adbd does not listen on TCP); sessionOpen boolean; sessionExpiresAt long epoch ms (present while a session is open)",
+        "storage": "Object: freeBytes long; totalBytes long (the data partition)",
+        "memory": "Object: availBytes long; totalBytes long; low boolean",
+        "network": "Object: type String ethernet | wifi | cellular | none; validated boolean",
+        "mdm": "Object: lastSyncAgeSec long (absent when there never was one); failuresInRow int",
+        "firstAid": "Object: mode String off | observe | act; restartsLastHour int",
+        "queue": "Object: pending int (documents waiting on the device); droppedSinceBoot long"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 109,
+        "severity": "info",
+        "message": "Status: player 2.1.21 running, VPN up (handshake 48 s), ADB off, 5.1 GB free",
+        "action": {
+          "type": "launcher.status",
+          "payload": "{\"v\":1,\"uptimeMs\":941250,\"bootCount\":212,\"deviceOwner\":true,\"privilege\":\"L1\",\"homePackage\":\"com.hmdm.launcher\",\"foregroundPackage\":\"com.impressplayer\",\"kiosk\":false,\"player\":{\"pkg\":\"com.impressplayer\",\"installed\":true,\"enabled\":true,\"version\":\"2.1.21\",\"running\":true},\"vpn\":{\"enabled\":true,\"state\":\"up\",\"address\":\"192.0.2.12\",\"handshakeAgeSec\":48,\"alwaysOn\":true},\"adb\":{\"mode\":\"on_demand\",\"enabled\":false,\"sessionOpen\":false},\"storage\":{\"freeBytes\":5476083302,\"totalBytes\":12884901888},\"memory\":{\"availBytes\":812646400,\"totalBytes\":2064424960,\"low\":false},\"network\":{\"type\":\"ethernet\",\"validated\":true},\"mdm\":{\"lastSyncAgeSec\":312,\"failuresInRow\":0},\"firstAid\":{\"mode\":\"observe\",\"restartsLastHour\":0},\"queue\":{\"pending\":3,\"droppedSinceBoot\":0}}"
+        },
+        "timestamp": "12-14 10:15:00.000",
+        "ts": 1797236100000
+      }
+    },
+    "launcher.vpn.enrolled": {
+      "when": "Each enrolment attempt at the VPN registrar that got an answer or gave up; success and failure.",
+      "severity": "info on success, warn on failure",
+      "payload": {
+        "ok": "boolean",
+        "address": "String: the tunnel address the device was given; present when ok",
+        "publicKey": "String: the device's WireGuard public key (public, safe to log). The private key is never logged",
+        "httpStatus": "int: the registrar's answer; absent when there was none",
+        "reason": "String: present when not ok, at most 300 characters",
+        "attempt": "int: 1 for the first try since boot"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 110,
+        "severity": "info",
+        "message": "VPN enrolled: address 192.0.2.12",
+        "action": {
+          "type": "launcher.vpn.enrolled",
+          "payload": "{\"v\":1,\"ok\":true,\"address\":\"192.0.2.12\",\"publicKey\":\"EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEE=\",\"httpStatus\":200,\"attempt\":1}"
+        },
+        "timestamp": "12-14 10:00:10.000",
+        "ts": 1797235210000
+      }
+    },
+    "launcher.vpn.up": {
+      "when": "The tunnel went from down to up.",
+      "severity": "info",
+      "payload": {
+        "address": "String: the tunnel address",
+        "alwaysOn": "boolean: the launcher is set as the always-on VPN",
+        "trigger": "String: boot | config | keeper | command",
+        "downForSec": "long: how long the tunnel was down; absent on the first up since boot"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 111,
+        "severity": "info",
+        "message": "VPN up: 192.0.2.12, always-on",
+        "action": {
+          "type": "launcher.vpn.up",
+          "payload": "{\"v\":1,\"address\":\"192.0.2.12\",\"alwaysOn\":true,\"trigger\":\"boot\"}"
+        },
+        "timestamp": "12-14 10:00:11.000",
+        "ts": 1797235211000
+      }
+    },
+    "launcher.vpn.down": {
+      "when": "The tunnel went from up to down, whoever caused it.",
+      "severity": "warn",
+      "payload": {
+        "reason": "String: config | revoked | error | processDied | noNetwork | command | unknown",
+        "detail": "String: the error text when there is one, at most 300 characters",
+        "upForSec": "long: how long the tunnel was up"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 112,
+        "severity": "warn",
+        "message": "VPN down: processDied, was up 86412 s",
+        "action": {
+          "type": "launcher.vpn.down",
+          "payload": "{\"v\":1,\"reason\":\"processDied\",\"upForSec\":86412}"
+        },
+        "timestamp": "12-14 10:00:12.000",
+        "ts": 1797235212000
+      }
+    },
+    "launcher.vpn.handshake": {
+      "when": "The handshake state changed: the first handshake after up, a handshake that became stale (older than 180 s), and a fresh one after stale. Not sent for every handshake; the age is in launcher.status.",
+      "severity": "info for fresh, warn for stale and never",
+      "payload": {
+        "state": "String: fresh | stale | never (tunnel up for 180 s without any handshake)",
+        "handshakeAgeSec": "long: absent for never",
+        "previousState": "String: fresh | stale | never; absent for the first event after up",
+        "rxBytes": "long: received through the tunnel since up",
+        "txBytes": "long: sent through the tunnel since up"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 113,
+        "severity": "warn",
+        "message": "VPN handshake stale: last one 195 s ago",
+        "action": {
+          "type": "launcher.vpn.handshake",
+          "payload": "{\"v\":1,\"state\":\"stale\",\"handshakeAgeSec\":195,\"previousState\":\"fresh\",\"rxBytes\":184220,\"txBytes\":97104}"
+        },
+        "timestamp": "12-14 10:00:13.000",
+        "ts": 1797235213000
+      }
+    },
+    "launcher.vpn.alwaysOn": {
+      "when": "The launcher set or cleared itself as the always-on VPN, or the attempt failed.",
+      "severity": "info, warn when ok is false",
+      "payload": {
+        "enabled": "boolean: the value that was asked for",
+        "lockdown": "boolean: traffic outside the tunnel is blocked (always false in this design)",
+        "ok": "boolean",
+        "reason": "String: present when not ok"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 114,
+        "severity": "info",
+        "message": "Always-on VPN set",
+        "action": {
+          "type": "launcher.vpn.alwaysOn",
+          "payload": "{\"v\":1,\"enabled\":true,\"lockdown\":false,\"ok\":true}"
+        },
+        "timestamp": "12-14 10:00:14.000",
+        "ts": 1797235214000
+      }
+    },
+    "launcher.adb.state": {
+      "when": "ADB on the device changed state (USB debugging setting, TCP port or wireless debugging), whoever changed it, and once after boot with reason boot.",
+      "severity": "info, warn when reason is external or deadman",
+      "payload": {
+        "enabled": "boolean: USB debugging setting (adb_enabled)",
+        "tcpPort": "int: the port adbd listens on; absent when it does not listen on TCP",
+        "wireless": "boolean: wireless debugging (Android 11+) is on",
+        "mode": "String: keep | on_demand | off, the adb_mode setting in force",
+        "previous": "Object: enabled boolean; tcpPort int (absent when none); absent on the boot event",
+        "reason": "String: boot | config | keeper | sessionOpen | sessionClose | deadman | deadmanEnd | external",
+        "sessionId": "String: present for sessionOpen and sessionClose",
+        "cmdId": "String: present when a command caused the change",
+        "actor": "String: present when a command caused the change"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 115,
+        "severity": "info",
+        "message": "ADB on, TCP 5555: session opened for jonas@example.com",
+        "action": {
+          "type": "launcher.adb.state",
+          "payload": "{\"v\":1,\"enabled\":true,\"tcpPort\":5555,\"wireless\":false,\"mode\":\"on_demand\",\"previous\":{\"enabled\":false},\"reason\":\"sessionOpen\",\"sessionId\":\"a41c\",\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"actor\":\"jonas@example.com\"}"
+        },
+        "timestamp": "12-14 10:00:20.500",
+        "ts": 1797235220500
+      }
+    },
+    "launcher.adb.session.opened": {
+      "when": "An adbSession command opened ADB for a limited time.",
+      "severity": "info",
+      "payload": {
+        "sessionId": "String: made by the launcher, unique on the device",
+        "cmdId": "String: the command that opened it",
+        "actor": "String: who asked",
+        "minutes": "int: the granted length, 1-120",
+        "expiresAt": "long: epoch ms",
+        "tcpPort": "int: the port opened; absent when ADB is reachable another way",
+        "extended": "boolean: true when the command prolonged a session that was already open (same sessionId)"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 116,
+        "severity": "info",
+        "message": "ADB session a41c opened for jonas@example.com, 30 min",
+        "action": {
+          "type": "launcher.adb.session.opened",
+          "payload": "{\"v\":1,\"sessionId\":\"a41c\",\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"actor\":\"jonas@example.com\",\"minutes\":30,\"expiresAt\":1797237020400,\"tcpPort\":5555,\"extended\":false}"
+        },
+        "timestamp": "12-14 10:00:20.400",
+        "ts": 1797235220400
+      }
+    },
+    "launcher.adb.session.closed": {
+      "when": "An ADB session ended. Always sent, also when the end is found at the next boot.",
+      "severity": "info",
+      "payload": {
+        "sessionId": "String",
+        "actor": "String: who opened it",
+        "reason": "String: expired | command | boot | modeChanged",
+        "closedBy": "String: actor of the closing command; present for reason command",
+        "cmdId": "String: the closing command; present for reason command",
+        "openedAt": "long: epoch ms",
+        "durationSec": "long: absent when the end was found at boot and the real end time is unknown"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 117,
+        "severity": "info",
+        "message": "ADB session a41c closed: expired after 1800 s",
+        "action": {
+          "type": "launcher.adb.session.closed",
+          "payload": "{\"v\":1,\"sessionId\":\"a41c\",\"actor\":\"jonas@example.com\",\"reason\":\"expired\",\"openedAt\":1797235220400,\"durationSec\":1800}"
+        },
+        "timestamp": "12-14 10:30:20.400",
+        "ts": 1797237020400
+      }
+    },
+    "launcher.cmd.received": {
+      "when": "A command reached the executor, before any check. Sent for every command, also one that is then refused.",
+      "severity": "info",
+      "payload": {
+        "cmdId": "String: the command's id, exactly as sent (a UUID)",
+        "cmd": "String: command name",
+        "actor": "String: person or rule that asked, exactly as sent; unknown when the command could not be read",
+        "via": "String: push | localApi",
+        "args": "Object: the arguments as sent, after redaction (see redaction)",
+        "iat": "long: epoch seconds, as sent",
+        "exp": "long: epoch seconds, as sent",
+        "caller": "String: the calling package; present for via localApi"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 118,
+        "severity": "info",
+        "message": "Command adbSession from jonas@example.com received (push)",
+        "action": {
+          "type": "launcher.cmd.received",
+          "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"cmd\":\"adbSession\",\"actor\":\"jonas@example.com\",\"via\":\"push\",\"args\":{\"minutes\":30},\"iat\":1797235218,\"exp\":1797235818}"
+        },
+        "timestamp": "12-14 10:00:20.000",
+        "ts": 1797235220000
+      }
+    },
+    "launcher.cmd.started": {
+      "when": "The command passed every check (signature, expiry, duplicate, limits, privilege) and execution began. A refused command has no started event.",
+      "severity": "info",
+      "payload": {
+        "cmdId": "String: the command's id, exactly as sent (a UUID)",
+        "cmd": "String: command name",
+        "actor": "String: person or rule that asked, exactly as sent; unknown when the command could not be read",
+        "via": "String: push | localApi",
+        "privilege": "String: L0 | L1 | L2 | L3 | vendor, the level the command runs at"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 119,
+        "severity": "info",
+        "message": "Command adbSession started",
+        "action": {
+          "type": "launcher.cmd.started",
+          "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"cmd\":\"adbSession\",\"actor\":\"jonas@example.com\",\"via\":\"push\",\"privilege\":\"L0\"}"
+        },
+        "timestamp": "12-14 10:00:20.200",
+        "ts": 1797235220200
+      }
+    },
+    "launcher.cmd.result": {
+      "when": "Exactly one per received command: the final answer, also for a refusal. For commands confirmed by effect (reboot, restartPlayer) it is sent when the effect was seen, which may be after the next boot.",
+      "severity": "info for OK, warn for a refusal, error for FAILED and ROLLED_BACK",
+      "payload": {
+        "cmdId": "String: the command's id, exactly as sent (a UUID)",
+        "cmd": "String: command name",
+        "actor": "String: person or rule that asked, exactly as sent; unknown when the command could not be read",
+        "via": "String: push | localApi",
+        "code": "String: the result code name of the remote commands contract (OK, BAD_ARGUMENT, EXPIRED, DUPLICATE, BAD_SIGNATURE, NEEDS_PRIVILEGE, RATE_LIMITED, ROLLED_BACK, FAILED, ...)",
+        "resultMessage": "String: one sentence for a person, at most 300 characters",
+        "data": "Object: the command's results, after redaction; cut to fit the ordinary payload limit; absent when empty",
+        "durationMs": "long: from received to this event",
+        "confirmedByEffect": "boolean: present and true when the result was proven by its effect"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 120,
+        "severity": "info",
+        "message": "Command adbSession: OK, session a41c for 30 min",
+        "action": {
+          "type": "launcher.cmd.result",
+          "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"cmd\":\"adbSession\",\"actor\":\"jonas@example.com\",\"via\":\"push\",\"code\":\"OK\",\"resultMessage\":\"ADB session a41c open for 30 minutes\",\"data\":{\"sessionId\":\"a41c\",\"expiresAt\":1797237020400,\"tcpPort\":5555},\"durationMs\":640}"
+        },
+        "timestamp": "12-14 10:00:20.640",
+        "ts": 1797235220640
+      }
+    },
+    "launcher.firstaid.decision": {
+      "when": "A first-aid reflex fired: in observe mode what it would do, in act mode what it does, and each time a cap or the cool-down stops it. Sent before the action.",
+      "severity": "warn",
+      "payload": {
+        "reflex": "String: playerGone | healthSilent",
+        "mode": "String: observe | act",
+        "decision": "String: wouldRestart | restart | skippedCap | skippedCooldown",
+        "actor": "String: always launcher-first-aid",
+        "decisionId": "String: made by the launcher; the same id is in the firstaid.result that follows",
+        "pkg": "String: the player's package",
+        "evidence": "Object: goneSec long (playerGone); silentSec long (healthSilent); foregroundPackage String; playerRunning boolean",
+        "restartsLastHour": "int: restarts done in the last 60 minutes, before this one",
+        "capPerHour": "int",
+        "sinceLastRestartSec": "long: absent when there was none since boot"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 121,
+        "severity": "warn",
+        "message": "First aid (observe): player gone for 95 s, would restart",
+        "action": {
+          "type": "launcher.firstaid.decision",
+          "payload": "{\"v\":1,\"reflex\":\"playerGone\",\"mode\":\"observe\",\"decision\":\"wouldRestart\",\"actor\":\"launcher-first-aid\",\"decisionId\":\"fa-0007\",\"pkg\":\"com.impressplayer\",\"evidence\":{\"goneSec\":95,\"foregroundPackage\":\"com.hmdm.launcher\",\"playerRunning\":false},\"restartsLastHour\":0,\"capPerHour\":3}"
+        },
+        "timestamp": "12-14 10:00:30.000",
+        "ts": 1797235230000
+      }
+    },
+    "launcher.firstaid.result": {
+      "when": "After a decision restart: whether the player was healthy again within the check time. Not sent in observe mode.",
+      "severity": "info when recovered, error when not",
+      "payload": {
+        "decisionId": "String: the decision this answers",
+        "reflex": "String: playerGone | healthSilent",
+        "actor": "String: always launcher-first-aid",
+        "method": "String: startActivity | forceStopAndStart",
+        "recovered": "boolean",
+        "afterSec": "long: seconds from the action to the check that decided",
+        "detail": "String: present when not recovered, at most 300 characters"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 122,
+        "severity": "info",
+        "message": "First aid: player restarted, healthy after 21 s",
+        "action": {
+          "type": "launcher.firstaid.result",
+          "payload": "{\"v\":1,\"decisionId\":\"fa-0008\",\"reflex\":\"healthSilent\",\"actor\":\"launcher-first-aid\",\"method\":\"forceStopAndStart\",\"recovered\":true,\"afterSec\":21}"
+        },
+        "timestamp": "12-14 10:00:31.000",
+        "ts": 1797235231000
+      }
+    },
+    "launcher.diag.chunk": {
+      "when": "One piece of a diagnostics collection (collectDiag). See chunking.",
+      "severity": "info",
+      "payload": {
+        "diagId": "String: one id per collection, made by the launcher",
+        "cmdId": "String: the collectDiag command",
+        "actor": "String: who asked",
+        "part": "String: logcat | exitReasons | packages | storage | network | permissions | dumpsys.<service>",
+        "index": "int: position of this chunk inside the part, from 0",
+        "count": "int: number of chunks of this part",
+        "partTruncated": "boolean: present and true when the part was cut to fit the collection limit (the oldest lines go first)",
+        "bytes": "int: UTF-8 size of data",
+        "data": "String: plain text, redacted"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 123,
+        "severity": "info",
+        "message": "Diag 5d2e logcat 1/2",
+        "action": {
+          "type": "launcher.diag.chunk",
+          "payload": "{\"v\":1,\"diagId\":\"5d2e\",\"cmdId\":\"c2f0a9d4-88b1-4f0e-b6a3-1f2f5e7d9c01\",\"actor\":\"jonas@example.com\",\"part\":\"logcat\",\"index\":0,\"count\":2,\"bytes\":148,\"data\":\"12-14 10:00:12.102  1200  1200 I ActivityManager: Start proc 4312:com.impressplayer/u0a91\\n12-14 10:00:13.870  4312  4312 I ReactNativeJS: App start\\n\"}"
+        },
+        "timestamp": "12-14 10:00:40.000",
+        "ts": 1797235240000
+      }
+    },
+    "launcher.events.dropped": {
+      "when": "The on-device queue was full and the oldest documents were deleted. Sent ahead of the next batch.",
+      "severity": "warn",
+      "payload": {
+        "dropped": "long: documents deleted since the last report",
+        "fromTs": "long: ts of the oldest deleted document",
+        "toTs": "long: ts of the newest deleted document",
+        "reason": "String: queueFull | corruptFile"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 124,
+        "severity": "warn",
+        "message": "Event queue full: 137 oldest documents dropped",
+        "action": {
+          "type": "launcher.events.dropped",
+          "payload": "{\"v\":1,\"dropped\":137,\"fromTs\":1797148800000,\"toTs\":1797155200000,\"reason\":\"queueFull\"}"
+        },
+        "timestamp": "12-14 10:00:50.000",
+        "ts": 1797235250000
+      }
+    }
+  }
+}
