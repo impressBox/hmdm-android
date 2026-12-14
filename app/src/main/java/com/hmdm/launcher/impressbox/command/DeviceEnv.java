@@ -25,4 +25,12 @@ public interface DeviceEnv {
 
     /** The level reached, for {@code data.has}: none, owner, shell or root. */
     String reached();
+
+    /**
+     * A refusal that comes before the privilege check (a configuration switch that is off), null when the command may go
+     * on. Default: none.
+     */
+    default CommandResult gate(String cmd) {
+        return null;
+    }
 }

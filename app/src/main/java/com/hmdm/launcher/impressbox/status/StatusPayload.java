@@ -63,6 +63,7 @@ public final class StatusPayload {
             put(m, "wirelessDebugging", x.wirelessDebugging);
             m.put("sessionOpen", x.sessionOpen);
             put(m, "expiresAt", x.expiresAt);
+            put(m, "publicKey", x.publicKey);
             p.put("adb", m);
         }
         if (s.storage != null) {

@@ -163,6 +163,15 @@ Argument types, result fields and every refusal are in the JSON.
   (30-300, default 90) for one successful HTTPS request to the HMDM server, otherwise restore the state and answer
   `ROLLED_BACK`. One guarded command at a time. A device class that cannot restore the previous state does not
   offer the command.
+- **Network guard as built (P4.2a, `impressbox/netguard/NetworkGuard`):** capture the old state, write the pending record
+  (`files/impressbox/netguard/pending.json`: command id, kind, opaque restore state, deadline, boot marker; never the
+  arguments) and only then apply; probe HMDM every 5 s (first probe 3 s after the apply) for `verifySeconds`; the first
+  success keeps the change and deletes the record, otherwise the old state is restored (3 tries) and the code is
+  `ROLLED_BACK` (a failed apply is `FAILED` after the restore; a restore that fails stays on disk and is tried at
+  every start, given up after 5). At start `recover()` restores a record left by a crash or reboot; only a `verifying`
+  record of the same boot still inside its window resumes the wait. A second change while one runs or its record
+  exists is `REFUSED`. Events `launcher.net.change.started|applied|kept|rolledBack|failed|restoreFailed|recovering|abandoned|recordLost`.
+  The three commands themselves are P4.2b.
 - **Player commands as built (P3.3):** `reboot` is refused (`REFUSED`) only when the player is running (health answers, not known to be behind another app)
   and has been so less than 120 s (no force argument exists), or while another reboot waits. A player that is not
   running never blocks it. Without `Settings.Global.BOOT_COUNT` the reboot still happens: a marker (uptime, wall clock)
@@ -170,10 +179,15 @@ Argument types, result fields and every refusal are in the JSON.
   carries `bootReason` and `downSeconds` (P3.3b). `startPlayer` and `restartPlayer` also return `data.signal` = `health` (player
   HealthServer `127.0.0.1:3050/status` answered) or `foreground` (UsageStats if granted, else process importance).
   A normal app cannot see other apps' process ids, so a restart without ids is confirmed only after the player was
-  seen down and then up. `forceStop` is `NEEDS_PRIVILEGE` until the L2 stopper of P3.7 is set
-  (`PlayerCommands.setForceStopper`).
+  seen down and then up. `forceStop` runs `am force-stop` through the local ADB client of P3.7 (`PlayerCommands.setForceStopper`) and is
+  `NEEDS_PRIVILEGE` while that client has no shell level.
 - **Confirmed by effect:** `reboot` and `restartPlayer` send their result only when the effect is seen. A result
   that waits for a reboot is kept on disk.
+- **`exec` as built (P3.7):** only commands of the allow-list in `docs/launcher-adb-client.md` (whole-line patterns, two tiers
+  `read` and `act`; anything else is `REFUSED` with `data.reason`), run through the launcher's own ADB client. The long output
+  goes out as `launcher.diag.chunk` (section `output`) before the result. The launcher's ADB public key (adb_keys line) is
+  `data.adb.publicKey` of `getCapabilities` and `adb.publicKey` of `launcher.status`. The launcher also grants itself `DUMP`
+  and `READ_LOGS` through that client when it has the shell level.
 - **`remote_shell`:** a launcher setting from the HMDM configuration, `off` (compiled default) or `on`. While it is
   off, `exec` and `adbSession` answer `MANAGED_BY_CONFIG` (an open ADB session can still be closed). `setSetting` cannot change it.
 - **`adbSession` (P3.4):** with `adb_mode` `on_demand` it opens ADB for `minutes` and the session is kept on disk: a launcher
@@ -214,3 +228,9 @@ openssl dgst -sha256 -verify pub.pem -signature sig.bin in.bin   # Verified OK
 - Which device classes open a classic ADB TCP port for `adbSession`, and which reach L2, is known only after the
   lab tests. `getCapabilities` reports the truth per device.
 - The `setSetting` allow-list starts small on purpose. A new key is a change of the JSON, reviewed like code.
+- `wol_settings` (launcher setting of the Wake-on-LAN feature) goes through the same class. It still takes
+  `[global:|secure:|system:]key=value` items, but a key must have a Wake-on-LAN name (`wol`, `wake_on_lan`,
+  `lan_wake`, `network_standby`, `magic_packet`, ...) and the value must be a plain token of at most 64 characters
+  (`1`, `true`, `on`, `enable`, ...). Before this change any key could be written. A configuration that names a
+  vendor key without such a name is refused and shows up as `launcher.settings.refused` with source `wol`; check
+  the log server for it after the first rollout.

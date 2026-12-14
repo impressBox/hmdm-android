@@ -19,11 +19,15 @@ package com.hmdm.launcher.impressbox.command;
 import android.content.Context;
 import android.os.Build;
 
+import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.shell.AdbShell;
+import com.hmdm.launcher.impressbox.shell.ShellPrivilege;
+import com.hmdm.launcher.impressbox.shell.ShellRules;
 import com.hmdm.launcher.util.Utils;
 
 /**
- * What this device can do for the executor. Only the owner level is real so far; L1 (pm-granted permissions) and L2/L3
- * (local ADB client) come with P3.6 and P3.7 and answer "not held" until then, so a command that needs them says
+ * What this device can do for the executor. L0 is the device owner, L2/L3 the local ADB client (P3.7, impressbox/shell).
+ * L1 (pm-granted permissions) comes with P3.6 and answers "not held" until then, so a command that needs them says
  * NEEDS_PRIVILEGE instead of trying.
  */
 final class AndroidDeviceEnv implements DeviceEnv {
@@ -46,6 +50,11 @@ final class AndroidDeviceEnv implements DeviceEnv {
                 return true;
             case L0:
                 return Utils.isDeviceOwner(context);
+            case L2:
+                // P3.7: the local ADB client is accepted by adbd (shell or root)
+                return ShellPrivilege.get(context).level() != AdbShell.Level.NONE;
+            case L3:
+                return ShellPrivilege.get(context).level() == AdbShell.Level.ROOT;
             default:
                 return false;
         }
@@ -53,6 +62,17 @@ final class AndroidDeviceEnv implements DeviceEnv {
 
     @Override
     public String reached() {
+        String shell = ShellRules.levelName(ShellPrivilege.get(context).level());
+        if (shell != null) {
+            return shell;
+        }
         return Utils.isDeviceOwner(context) ? "owner" : "none";
+    }
+
+    @Override
+    public CommandResult gate(String cmd) {
+        // P3.7: exec needs remote_shell on in the HMDM configuration
+        return ShellRules.gate(cmd, SettingsHelper.getInstance(context)
+                .getAppPreference(context.getPackageName(), ShellRules.SETTING_REMOTE_SHELL));
     }
 }

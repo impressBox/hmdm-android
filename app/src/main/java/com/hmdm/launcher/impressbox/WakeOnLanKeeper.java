@@ -34,6 +34,9 @@ import android.util.Log;
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.settings.SettingsAllowList;
+import com.hmdm.launcher.impressbox.settings.SettingsWriter;
+import com.hmdm.launcher.impressbox.settings.WolKeys;
 import com.hmdm.launcher.util.LegacyUtils;
 import com.hmdm.launcher.util.RemoteLogger;
 import com.hmdm.launcher.util.Utils;
@@ -86,16 +89,6 @@ public class WakeOnLanKeeper {
     public static final String SETTING_ENABLED = "wol_enabled";
     public static final String SETTING_EXTRA_KEYS = "wol_settings";
 
-    // Names of Wake-on-LAN switches seen on Android firmwares. Matched against Settings keys, property names
-    // and sysfs file names (case insensitive). "wol" only as a whole word, so e.g. "evolution" does not match;
-    // "wol" is matched case-sensitively so camelCase names (wolEnable, xbhWol) match too.
-    private static final Pattern WOL_NAME = Pattern.compile(
-            "(?-i:(^|[^a-z])(wol|WOL)([^a-z]|$)|Wol([^a-z]|$))"
-            + "|wake[_.\\- ]?on[_.\\- ]?(lan|wlan|eth|ethernet|network|net)"
-            + "|wakeonlan|lan[_.\\- ]?wake|eth(ernet)?[_.\\- ]?wake|wake[_.\\- ]?(up[_.\\- ]?)?by[_.\\- ]?(lan|eth|net)"
-            + "|network[_.\\- ]?standby|net[_.\\- ]?standby|magic[_.\\- ]?packet",
-            Pattern.CASE_INSENSITIVE);
-
     private static final String NS_GLOBAL = "global";
     private static final String NS_SECURE = "secure";
     private static final String NS_SYSTEM = "system";
@@ -110,7 +103,7 @@ public class WakeOnLanKeeper {
     }
 
     static boolean looksLikeWakeOnLan(String name) {
-        return name != null && WOL_NAME.matcher(name).find();
+        return WolKeys.looksLikeWakeOnLan(name);
     }
 
     /** Checks now and then every CHECK_INTERVAL_MS, on a background thread. Safe to call more than once. */
@@ -301,83 +294,25 @@ public class WakeOnLanKeeper {
         }
     }
 
+    /**
+     * Writes a Settings key only when the allow-list says so (audit F-21): a key whose name looks like Wake-on-LAN and
+     * a plain value. A refused key is reported once as the event launcher.settings.refused. The routes (device owner
+     * API, then WRITE_SECURE_SETTINGS / WRITE_SETTINGS) are the ones this feature always used.
+     */
     private static boolean writeSetting(Context context, String ns, String key, String value) {
-        ContentResolver resolver = context.getContentResolver();
-        DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
-        ComponentName admin = LegacyUtils.getAdminComponentName(context);
-        boolean secureSettings = context.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS)
-                == PackageManager.PERMISSION_GRANTED;
-        try {
-            switch (ns) {
-                case NS_GLOBAL:
-                    // Only a few global keys are allowed for the device owner; the others need WRITE_SECURE_SETTINGS
-                    try {
-                        dpm.setGlobalSetting(admin, key, value);
-                    } catch (Exception e) {
-                        if (secureSettings) {
-                            Settings.Global.putString(resolver, key, value);
-                        }
-                    }
-                    break;
-                case NS_SECURE:
-                    try {
-                        dpm.setSecureSetting(admin, key, value);
-                    } catch (Exception e) {
-                        if (secureSettings) {
-                            Settings.Secure.putString(resolver, key, value);
-                        }
-                    }
-                    break;
-                default:
-                    boolean done = false;
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        try {
-                            dpm.setSystemSetting(admin, key, value);
-                            done = true;
-                        } catch (Exception e) {
-                            // Only screen settings are allowed for the device owner
-                        }
-                    }
-                    if (!done && (Settings.System.canWrite(context) || secureSettings)) {
-                        Settings.System.putString(resolver, key, value);
-                    }
-                    break;
-            }
-        } catch (Exception e) {
-            Log.w(Const.LOG_TAG, "WoL: cannot write " + ns + ":" + key + ": " + e.getMessage());
+        SettingsAllowList.Decision d = SettingsAllowList.decide(SettingsAllowList.Source.WOL, ns, key, value,
+                SettingsWriter.caps(context));
+        if (!d.allowed()) {
+            SettingsWriter.reportRefusal(context, SettingsAllowList.Source.WOL, d, null, null);
+            return false;
         }
+        SettingsWriter.write(context, d);
         return value.equals(readSetting(context, ns, key));
     }
 
-    /**
-     * "system:xbh_wol_enable=1; global:wake_on_lan = 1" -> {ns, key, value}. Namespace defaults to system.
-     * Separators: ";", "," or new lines.
-     */
+    /** See {@link WolKeys#parseExtraKeys}. */
     static List<String[]> parseExtraKeys(String value) {
-        List<String[]> result = new ArrayList<>();
-        if (value == null || value.trim().isEmpty()) {
-            return result;
-        }
-        for (String item : value.split("[;,\\n]")) {
-            item = item.trim();
-            int eq = item.indexOf('=');
-            if (eq <= 0 || eq == item.length() - 1) {
-                continue;
-            }
-            String name = item.substring(0, eq).trim();
-            String v = item.substring(eq + 1).trim();
-            String ns = NS_SYSTEM;
-            int colon = name.indexOf(':');
-            if (colon > 0) {
-                ns = name.substring(0, colon).trim().toLowerCase(Locale.US);
-                name = name.substring(colon + 1).trim();
-            }
-            if (!NS_GLOBAL.equals(ns) && !NS_SECURE.equals(ns) && !NS_SYSTEM.equals(ns) || name.isEmpty()) {
-                continue;
-            }
-            result.add(new String[] {ns, name, v});
-        }
-        return result;
+        return WolKeys.parseExtraKeys(value);
     }
 
     private static boolean containsKey(List<String> found, String id) {

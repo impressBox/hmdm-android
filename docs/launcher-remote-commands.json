@@ -177,7 +177,8 @@
         "permissions": "Array of String: the L1 permissions held, short names, for example READ_LOGS",
         "vendorAdapters": "Array of String: the adapters present on this device, for example hikvision-otap",
         "commands": "Object: command name to {available: boolean, reason: String, a code name, absent when available}. Only commands of this contract that the build knows. A command that needs a higher level, a newer Android or a switch in the configuration is listed as not available.",
-        "adbMode": "String: keep | on_demand | off"
+        "adbMode": "String: keep | on_demand | off",
+        "adb": "Object: status String ok | unreachable | unauthorized | error (what the launcher's local ADB client meets: unreachable = adbd closed, unauthorized = the launcher's key is not in adb_keys); port int (absent when none answered); publicKey String, the launcher's own ADB public key as a line of an adb_keys file (public half only), for the Writer to authorise"
       },
       "note": "Through the local API the existing getCapabilities() method keeps its list of names; this command is the long form."
     },
@@ -347,7 +348,7 @@
         "perSeconds": 3600
       },
       "args": {
-        "command": "String, required, 1-2000 characters: one shell command line, run as sh -c",
+        "command": "String, required, 1-2000 characters: one shell command line, run as sh -c. It has to match the allow-list of docs/launcher-adb-client.md as a whole, otherwise REFUSED",
         "timeoutSeconds": "int, optional, 1-120, default 30",
         "maxOutputBytes": "int, optional, 1024-262144, default 65536: stdout and stderr together",
         "asRoot": "boolean, optional, default false: run at L3"
@@ -359,7 +360,9 @@
         "outputBytes": "int: bytes produced before the cut",
         "truncated": "boolean",
         "level": "String: shell | root",
-        "tookMs": "long"
+        "tookMs": "long",
+        "tier": "String: read | act, the tier of the allow-list the command matched",
+        "sha256": "String: hex SHA-256 of the output kept (up to maxOutputBytes), so the chunked events can be checked against the result"
       },
       "refuses": "NEEDS_PRIVILEGE without L2, or without L3 when asRoot is true. MANAGED_BY_CONFIG until the configuration switches remote_shell on (compiled default off). A command that runs into the timeout is killed and answers FAILED with timedOut true.",
       "note": "Not interactive: no stdin, no terminal. One exec at a time; a second one is REFUSED. The command line is logged in full with the actor, so no secret belongs in it. Never offered through the local API."
@@ -381,14 +384,6 @@
       },
       "allowList": {
         "launcher": {
-          "adb_mode": {
-            "level": "none",
-            "values": "keep | on_demand | off"
-          },
-          "elk_enabled": {
-            "level": "none",
-            "values": "true | false"
-          },
           "first_aid_mode": {
             "level": "none",
             "values": "off | observe | act"
@@ -398,6 +393,18 @@
           "stay_on_while_plugged_in": {
             "level": "L0",
             "values": "0-7"
+          },
+          "wifi_sleep_policy": {
+            "level": "L0",
+            "values": "0 | 1 | 2"
+          },
+          "auto_time": {
+            "level": "L0",
+            "values": "0 | 1"
+          },
+          "auto_time_zone": {
+            "level": "L0",
+            "values": "0 | 1"
           },
           "ntp_server": {
             "level": "L1",
@@ -433,7 +440,7 @@
         "value": "String: the value read back"
       },
       "refuses": "REFUSED for a key outside allowList. MANAGED_BY_CONFIG when the HMDM configuration sets the same key: the configuration wins and would undo the change at the next sync. NEEDS_PRIVILEGE when the key needs a level the device does not have.",
-      "note": "The allow-list is compiled into the launcher and grows only by a change of this file. Settings that have their own command are not on it: adb_enabled (adbSession), time, time zone, proxy, private DNS, Wi-Fi. remote_shell is not on it either: only the configuration switches the shell on. A launcher value set here is a device-local override that lasts until the configuration sets that key."
+      "note": "The allow-list is compiled into the launcher and grows only by a change of this file. Settings that have their own command are not on it: adb_enabled (adbSession), time, time zone, proxy, private DNS, Wi-Fi. The launcher gates remote_shell, adb_deadman, adb_mode, elk_enabled, elk_debug and every adb_* key are refused in every namespace (REFUSED): only the HMDM configuration sets them. A refused key is logged as the event launcher.settings.refused (source command or wol, namespace, key, verdict, reason; never the value). Never written, whoever asks: adb_enabled and every adb_* key, install_non_market_apps, private_dns_*, global_http_proxy*, always_on_vpn*, development_settings_enabled, device_provisioned, and a few more kept in the class SettingsAllowList. A launcher value set here is a device-local override that lasts until the configuration sets that key."
     },
     "setAutoTime": {
       "level": "L0",
