@@ -532,4 +532,38 @@ public class EthernetGuardTest {
         assertNull(dhcp.refusal);
         assertEquals(0, dhcp.verifySeconds);
     }
+
+    // --- the guard's retry and keep rules apply to ethernetSet too (review-1b H2, U2) ----------------------
+
+    @Test
+    public void keepNeedsTwoAnswersAlsoForEthernet() {
+        route.current = oldStatic();
+        dev.okFromProbe = 1;
+        Outcome o = guard.run("c1", change(wanted()), 90);
+        assertEquals(Verdict.KEPT, o.verdict);
+        assertEquals(2, o.probes);
+        assertEquals(2, dev.probes);
+    }
+
+    @Test
+    public void failedEthernetRestoreIsRetriedInTheProcess() {
+        route.current = oldStatic();
+        final List<Runnable> tasks = new ArrayList<>();
+        final List<Long> delays = new ArrayList<>();
+        NetworkGuard g = new NetworkGuard(store, dev, events, (delayMs, task) -> {
+            delays.add(delayMs);
+            tasks.add(task);
+        });
+        dev.restoreFailsLeft = 99;
+        Outcome o = g.run("c1", change(wanted()), 30);
+        assertEquals(Verdict.ROLLBACK_FAILED, o.verdict);
+        assertTrue(wanted().sameAs(route.current)); // still on the new address
+        assertEquals(Arrays.asList(60_000L), delays);
+
+        dev.restoreFailsLeft = 0;
+        tasks.remove(0).run();
+        assertTrue(oldStatic().sameAs(route.current));
+        assertFalse(store.exists());
+        assertEquals(NetworkGuard.EVENT_ROLLED_BACK, events.types.get(events.types.size() - 1));
+    }
 }

@@ -81,6 +81,82 @@ public final class NetCommandRules {
         return null;
     }
 
+    /**
+     * Null when wifiAdd may start, else why not. The configured-network list (and the id of the connected network) is
+     * hidden from the launcher when location is off or not permitted (Android 10+), and an empty list can also mean
+     * "not loaded yet"; the restore of a failed change depends on that list, so the command does not start without it.
+     *
+     * @param locationUsable location mode on and the location permission granted (always true below Android 10)
+     * @param connected      Wi-Fi is connected to a network now
+     * @param listSize       size of the configured-network list as the launcher sees it
+     */
+    public static String wifiListProblem(int sdk, boolean locationUsable, boolean connected, int listSize) {
+        if (sdk >= 29 && !locationUsable) {
+            return "location is off or not permitted: the launcher cannot see the configured Wi-Fi networks, so a failed "
+                    + "change could not be undone";
+        }
+        if (connected && listSize <= 0) {
+            return "the list of configured Wi-Fi networks is empty while Wi-Fi is connected: it is hidden from the launcher";
+        }
+        return null;
+    }
+
+    /** True when an empty configured-network list really means "no networks" (Wi-Fi on and the list visible). */
+    public static boolean emptyWifiListTrusted(int sdk, boolean wifiEnabled, boolean locationUsable) {
+        return wifiEnabled && (sdk < 29 || locationUsable);
+    }
+
+    /**
+     * True when setPrivateDns writes a secure setting (needs L1, WRITE_SECURE_SETTINGS): setting "off", and also setting
+     * anything else while the CURRENT mode is "off", because the rollback then has to write "off" back.
+     */
+    public static boolean dnsNeedsL1(String currentState, String newMode) {
+        return "off".equals(newMode) || "off".equals(NetState.parse(currentState).path("mode").asText(""));
+    }
+
+    private static final java.util.regex.Pattern HOST = java.util.regex.Pattern.compile(
+            "[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.[A-Za-z0-9]+(-[A-Za-z0-9]+)*)*");
+    private static final java.util.regex.Pattern EXCLUSION = java.util.regex.Pattern.compile(
+            "(\\*\\.|\\.)?[A-Za-z0-9]+(-[A-Za-z0-9]+)*(\\.[A-Za-z0-9]+(-[A-Za-z0-9]+)*)*");
+
+    /** True for a host name or an IPv4 address the system accepts as a proxy host (no IPv6 literal, no port, no spaces). */
+    public static boolean proxyHostOk(String host) {
+        return host != null && host.length() <= 253 && HOST.matcher(host).matches();
+    }
+
+    /** True for one proxy-exclusion entry: a host or domain, optionally with a leading "*." or ".". */
+    public static boolean proxyExclusionOk(String entry) {
+        return entry != null && entry.length() <= 253 && EXCLUSION.matcher(entry).matches();
+    }
+
+    /**
+     * Null when the proxy arguments are usable by the system, else why not. Android silently ignores a global proxy it
+     * considers invalid, which would look like a kept change.
+     */
+    public static String proxyProblem(String mode, String host, int port, List<String> exclusion, String pacUrl) {
+        if ("manual".equals(mode)) {
+            if (!proxyHostOk(host)) {
+                return "the proxy host is not a valid host name or IPv4 address";
+            }
+            if (port < 1 || port > 65535) {
+                return "the proxy port is out of range";
+            }
+            if (exclusion != null) {
+                for (String e : exclusion) {
+                    if (!proxyExclusionOk(e == null ? null : e.trim())) {
+                        return "an entry of the exclusion list is not a host or domain";
+                    }
+                }
+            }
+        } else if ("pac".equals(mode)) {
+            if (pacUrl == null || !(pacUrl.startsWith("http://") || pacUrl.startsWith("https://"))
+                    || pacUrl.length() > 1000 || pacUrl.matches(".*\\s.*")) {
+                return "the PAC address is not an http or https URL";
+            }
+        }
+        return null;
+    }
+
     /** UTC seconds after which a waiting result is given up (verify window plus margin). */
     public static long pendingDeadlineSeconds(long nowSeconds, int verifySeconds) {
         return nowSeconds + NetworkGuard.clampVerifySeconds(verifySeconds) + PENDING_MARGIN_SECONDS;

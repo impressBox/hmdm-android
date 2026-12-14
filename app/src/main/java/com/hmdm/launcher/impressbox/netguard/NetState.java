@@ -87,6 +87,38 @@ public final class NetState {
         return proxy("none", null, 0, null, null);
     }
 
+    /**
+     * True when the proxy the system reports ({@code actual}: the state text of what was read back) is the wanted one.
+     * Manual: same host (any case), port and exclusion entries; PAC: same URL; none: neither a host nor a PAC URL.
+     */
+    public static boolean proxyMatches(String wanted, String actual) {
+        JsonNode w = parse(wanted);
+        JsonNode a = parse(actual);
+        String mode = w.path("mode").asText("none");
+        if (!mode.equals(a.path("mode").asText("none"))) {
+            return false;
+        }
+        if ("manual".equals(mode)) {
+            return w.path("host").asText("").equalsIgnoreCase(a.path("host").asText(""))
+                    && w.path("port").asInt(0) == a.path("port").asInt(0)
+                    && exclusionSet(w.path("exclusion").asText("")).equals(exclusionSet(a.path("exclusion").asText("")));
+        }
+        if ("pac".equals(mode)) {
+            return w.path("pacUrl").asText("").equals(a.path("pacUrl").asText(""));
+        }
+        return true;
+    }
+
+    private static java.util.Set<String> exclusionSet(String csv) {
+        java.util.Set<String> out = new java.util.TreeSet<>();
+        for (String e : csv.split(",")) {
+            if (!e.trim().isEmpty()) {
+                out.add(e.trim().toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        return out;
+    }
+
     /** mode off | opportunistic | hostname. */
     public static String dns(String mode, String host) {
         ObjectNode n = MAPPER.createObjectNode();

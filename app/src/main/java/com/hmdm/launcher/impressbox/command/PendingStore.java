@@ -91,8 +91,17 @@ public final class PendingStore {
         }
     }
 
+    /**
+     * Says that another component still owns a record's result, so the generic resolver must leave it alone (the network
+     * guard owns its commands while its own record exists).
+     */
+    public interface Hold {
+        boolean holds(Record r);
+    }
+
     private final File file;
     private final List<Record> records = new ArrayList<>();
+    private volatile Hold hold;
 
     public PendingStore(File file) {
         this.file = file;
@@ -115,6 +124,11 @@ public final class PendingStore {
         } catch (Exception e) {
             records.clear(); // damaged file: nothing pending
         }
+    }
+
+    /** Records for which {@code hold} answers true are skipped by {@link #resolve} (kept as they are). */
+    public void setHold(Hold hold) {
+        this.hold = hold;
     }
 
     /** False when the record could not be written (the executor then does not start the command). */
@@ -161,7 +175,8 @@ public final class PendingStore {
         List<Due> due = new ArrayList<>();
         for (Iterator<Record> it = records.iterator(); it.hasNext(); ) {
             Record r = it.next();
-            if (awaiting != null && !awaiting.equals(r.awaiting)) {
+            Hold h = hold;
+            if ((awaiting != null && !awaiting.equals(r.awaiting)) || (h != null && h.holds(r))) {
                 continue;
             }
             CommandResult result = decide(r, now, nowSeconds);
