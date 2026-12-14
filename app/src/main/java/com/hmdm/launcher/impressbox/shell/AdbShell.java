@@ -29,7 +29,8 @@ public final class AdbShell {
 
     public enum Level { NONE, SHELL, ROOT }
 
-    public enum Status { OK, UNREACHABLE, UNAUTHORIZED, ERROR }
+    /** UNTRUSTED: something answered like adbd, but could not prove it is the system's adbd (see {@link PeerProof}). */
+    public enum Status { OK, UNREACHABLE, UNAUTHORIZED, UNTRUSTED, ERROR }
 
     /** The outcome of one check. */
     public static final class Probe {
@@ -68,13 +69,29 @@ public final class AdbShell {
     private final Supplier<List<Integer>> ports;
     private final KeySource key;
     private final LongSupplier clock;
+    private final PeerProof.Reader proofReader;
     private Probe last;
 
-    public AdbShell(String host, Supplier<List<Integer>> ports, KeySource key, LongSupplier clockMs) {
+    /** @param proofReader reads a global setting through the platform; the peer must prove itself with it before it is trusted */
+    public AdbShell(String host, Supplier<List<Integer>> ports, KeySource key, LongSupplier clockMs,
+                    PeerProof.Reader proofReader) {
+        if (proofReader == null) {
+            throw new IllegalArgumentException("a peer proof reader is required");
+        }
         this.host = host;
         this.ports = ports;
         this.key = key;
         this.clock = clockMs;
+        this.proofReader = proofReader;
+    }
+
+    /** Without the peer proof: for tests of the other parts only. */
+    AdbShell(String host, Supplier<List<Integer>> ports, KeySource key, LongSupplier clockMs) {
+        this.host = host;
+        this.ports = ports;
+        this.key = key;
+        this.clock = clockMs;
+        this.proofReader = null;
     }
 
     /** The last check when it is still fresh, otherwise a new one. Blocking (local sockets): not on the main thread. */
@@ -104,12 +121,24 @@ public final class AdbShell {
                 ShellResult r = c.shell("id -u", PROBE_COMMAND_MS, 64);
                 int uid = parseUid(r.text());
                 Level level = uid == 0 ? Level.ROOT : uid == 2000 ? Level.SHELL : Level.NONE;
+                if (level != Level.NONE && proofReader != null) {
+                    final int proofPort = port;
+                    final PrivateKey proofKey = k;
+                    PeerProof.Outcome o = PeerProof.verify(cmd -> runOnce(proofKey, proofPort, cmd), proofReader,
+                            PeerProof::randomNonce);
+                    if (!o.trusted) {
+                        // an answer that cannot be proved is no answer: no level, no exec, no self-grant
+                        best = new Probe(Level.NONE, Status.UNTRUSTED, port, -1, "peer proof failed: " + o.detail, clock.getAsLong());
+                        continue;
+                    }
+                }
                 String detail = r.timedOut ? "id -u timed out" : "uid " + uid;
                 last = new Probe(level, level == Level.NONE ? Status.ERROR : Status.OK, port, uid, detail, clock.getAsLong());
                 return last;
             } catch (AdbException e) {
                 // keep the most informative failure: an unauthorized key says more than a closed port
-                if (best.status == Status.UNREACHABLE || e.kind == AdbException.Kind.UNAUTHORIZED) {
+                if (best.status != Status.UNTRUSTED
+                        && (best.status == Status.UNREACHABLE || e.kind == AdbException.Kind.UNAUTHORIZED)) {
                     Status s = e.kind == AdbException.Kind.UNREACHABLE ? Status.UNREACHABLE
                             : e.kind == AdbException.Kind.UNAUTHORIZED ? Status.UNAUTHORIZED : Status.ERROR;
                     best = new Probe(Level.NONE, s, port, -1, e.getMessage(), clock.getAsLong());
@@ -147,6 +176,14 @@ public final class AdbShell {
                 }
             }
             throw e;
+        }
+    }
+
+    // one command on its own connection; the exit code, null when it timed out
+    private Integer runOnce(PrivateKey k, int port, String command) throws AdbException {
+        try (AdbClient c = AdbClient.connect(host, port, k, CONNECT_TIMEOUT_MS)) {
+            ShellResult r = c.shell(command, PROBE_COMMAND_MS, 256);
+            return r.timedOut ? null : r.exitCode;
         }
     }
 

@@ -21,6 +21,7 @@ package com.hmdm.launcher.service;
 
 import android.app.Service;
 import android.content.Intent;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
@@ -36,6 +37,8 @@ import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.helper.ConfigUpdater;
 import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.guard.LocalPushRule;
+import com.hmdm.launcher.impressbox.guard.PluginCallerRule;
 import com.hmdm.launcher.json.Application;
 import com.hmdm.launcher.json.PushMessage;
 import com.hmdm.launcher.json.RemoteFile;
@@ -150,6 +153,10 @@ public class PluginApiService extends Service {
                 // This shouldn't happen!
                 return null;
             }
+            // impressBox: a caller reads the preferences of its own package only, never the launcher's
+            if (!mayAccessPreferences(packageId)) {
+                return null;
+            }
             return settingsHelper.getAppPreference(packageId, attr);
         }
 
@@ -160,6 +167,11 @@ public class PluginApiService extends Service {
                 // This shouldn't happen!
                 return false;
             }
+            // impressBox: a caller writes the preferences of its own package only, never the launcher's
+            if (!mayAccessPreferences(packageId)) {
+                Log.w(Const.LOG_TAG, "setAppPreference refused for " + packageId);
+                return false;
+            }
             return settingsHelper.setAppPreference(packageId, attr, value);
         }
 
@@ -168,6 +180,9 @@ public class PluginApiService extends Service {
             SettingsHelper settingsHelper = SettingsHelper.getInstance(PluginApiService.this);
             if ( settingsHelper.getConfig() == null ) {
                 // This shouldn't happen!
+                return;
+            }
+            if (!mayAccessPreferences(packageId)) {
                 return;
             }
             settingsHelper.commitAppPreferences(packageId);
@@ -224,6 +239,11 @@ public class PluginApiService extends Service {
             if (!apiKey.equals(BuildConfig.LIBRARY_API_KEY)) {
                 return false;
             }
+            // impressBox: commands, file deletion and reboot are for the server channel, not for local callers
+            if (!LocalPushRule.isAllowedFromLocalCaller(type)) {
+                Log.w(Const.LOG_TAG, "sendPush refused for a local caller: " + type);
+                return false;
+            }
             PushMessage message = new PushMessage();
             message.setMessageType(type);
             message.setPayload(payload);
@@ -231,6 +251,19 @@ public class PluginApiService extends Service {
             return true;
         }
     };
+
+    /** impressBox: the calling app may handle the preferences of its own package only (PluginCallerRule). */
+    private boolean mayAccessPreferences(String packageId) {
+        int targetUid = PluginCallerRule.UID_UNKNOWN;
+        try {
+            if (packageId != null) {
+                targetUid = getPackageManager().getApplicationInfo(packageId, 0).uid;
+            }
+        } catch (Exception e) {
+            // not installed: refused below
+        }
+        return PluginCallerRule.mayAccess(packageId, getPackageName(), Binder.getCallingUid(), targetUid);
+    }
 
     /**
      * Adapts ConfigUpdater.UINotifier events onto a cross-process IMdmApiCallback.

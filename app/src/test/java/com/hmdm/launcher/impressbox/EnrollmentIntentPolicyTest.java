@@ -81,4 +81,13 @@ public class EnrollmentIntentPolicyTest {
         assertEquals("enroll_intent refused uid=10456 package=com.evil reason=enrolled", line);
         assertEquals("enroll_intent refused uid=-1 reason=enrolled", EnrollmentIntentPolicy.formatRefusal(-1, null));
     }
+
+    @Test
+    public void onlyShellRootAndTheLauncherAreTrustedCallers() {
+        assertTrue(EnrollmentIntentPolicy.isTrustedCaller(EnrollmentIntentPolicy.UID_SHELL, OWN));
+        assertTrue(EnrollmentIntentPolicy.isTrustedCaller(EnrollmentIntentPolicy.UID_ROOT, OWN));
+        assertTrue(EnrollmentIntentPolicy.isTrustedCaller(OWN, OWN));
+        assertFalse(EnrollmentIntentPolicy.isTrustedCaller(10124, OWN));
+        assertFalse(EnrollmentIntentPolicy.isTrustedCaller(EnrollmentIntentPolicy.UID_UNKNOWN, OWN));
+    }
 }

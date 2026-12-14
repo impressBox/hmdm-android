@@ -144,7 +144,7 @@ public class AdbKeeper {
         try {
             String modeSetting = null;
             try {
-                modeSetting = SettingsHelper.getInstance(context).getAppPreference(context.getPackageName(), AdbPolicy.SETTING_MODE);
+                modeSetting = ServerSettings.get(context, AdbPolicy.SETTING_MODE);
             } catch (Exception e) {
                 Log.w(Const.LOG_TAG, "ADB: cannot read " + AdbPolicy.SETTING_MODE + ": " + e.getMessage());
             }

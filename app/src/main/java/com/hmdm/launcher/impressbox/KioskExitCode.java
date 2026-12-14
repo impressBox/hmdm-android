@@ -75,7 +75,7 @@ public class KioskExitCode {
             return;
         }
         SettingsHelper settings = SettingsHelper.getInstance(context);
-        if ("true".equalsIgnoreCase(settings.getAppPreference(context.getPackageName(), APP_SETTING_LOG_KEYS))
+        if ("true".equalsIgnoreCase(ServerSettings.get(settings, context, APP_SETTING_LOG_KEYS))
                 && event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
             InputDevice device = event.getDevice();
             RemoteLogger.log(context, Const.LOG_INFO, "Key: " + KeyEvent.keyCodeToString(event.getKeyCode())
@@ -129,7 +129,7 @@ public class KioskExitCode {
 
     // The code from the launcher app settings, else the build default; null when disabled
     private static String getCode(Context context) {
-        String code = SettingsHelper.getInstance(context).getAppPreference(context.getPackageName(), APP_SETTING_CODE);
+        String code = ServerSettings.get(context, APP_SETTING_CODE);
         if (code == null) {
             code = BuildConfig.KIOSK_EXIT_CODE;
         }

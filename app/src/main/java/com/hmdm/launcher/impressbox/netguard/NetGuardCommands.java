@@ -16,6 +16,7 @@
 
 package com.hmdm.launcher.impressbox.netguard;
 
+import com.hmdm.launcher.impressbox.ServerSettings;
 import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -269,7 +270,7 @@ public final class NetGuardCommands {
     }
 
     private CommandOutcome setProxy(CommandRequest r) {
-        if (SettingsHelper.getInstance(context).getAppPreference(context.getPackageName(), "proxy") != null) {
+        if (ServerSettings.get(context, "proxy") != null) {
             return done(CommandCode.MANAGED_BY_CONFIG, "the HMDM configuration sets a proxy");
         }
         final JsonNode a = r.args;

@@ -74,7 +74,7 @@ public class KioskSuspension {
     }
 
     public static long getMinutes(Context context) {
-        String value = SettingsHelper.getInstance(context).getAppPreference(context.getPackageName(), APP_SETTING_MINUTES);
+        String value = ServerSettings.get(context, APP_SETTING_MINUTES);
         if (value != null) {
             try {
                 return Long.parseLong(value.trim());

@@ -111,7 +111,14 @@ public class DeviceSetup {
             settingsHelper.setDeviceId(deviceId.trim());
             Log.i(Const.LOG_TAG, "Provisioning: device ID set from launch intent: " + deviceId);
         }
-        if (intent.hasExtra(EXTRA_LOCK_ROTATION)) {
+        // Only the provisioning path (adb shell, root, the launcher itself) may change the rotation lock; MainActivity
+        // is exported, so an extra from any other app is ignored
+        boolean provisioning = context instanceof android.app.Activity
+                && EnrollmentIntentGuard.trustedCaller((android.app.Activity) context);
+        if (intent.hasExtra(EXTRA_LOCK_ROTATION) && !provisioning) {
+            Log.w(Const.LOG_TAG, "Provisioning: the rotation lock extra is ignored, the caller is not the provisioning path");
+        }
+        if (intent.hasExtra(EXTRA_LOCK_ROTATION) && provisioning) {
             prefs(context).edit()
                     .putBoolean(PREF_LOCK_ROTATION, intent.getBooleanExtra(EXTRA_LOCK_ROTATION, false))
                     .apply();
@@ -292,7 +299,7 @@ public class DeviceSetup {
         DevicePolicyManager dpm = dpm(context);
         ComponentName admin = LegacyUtils.getAdminComponentName(context);
         Set<String> packages = new LinkedHashSet<>(Arrays.asList(DEFAULT_HIDDEN_PACKAGES));
-        String extra = SettingsHelper.getInstance(context).getAppPreference(context.getPackageName(), APP_SETTING_HIDE_PACKAGES);
+        String extra = ServerSettings.get(context, APP_SETTING_HIDE_PACKAGES);
         if (extra != null) {
             for (String p : extra.split(",")) {
                 if (!p.trim().isEmpty()) {
