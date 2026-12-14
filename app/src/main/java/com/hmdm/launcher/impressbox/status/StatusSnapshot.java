@@ -69,6 +69,8 @@ public final class StatusSnapshot {
         public boolean sessionOpen;
         /** UTC seconds, only while a session is open. */
         public Long expiresAt;
+        /** The launcher's own ADB key as an adb_keys line (P3.7); null when it could not be made. Public half only. */
+        public String publicKey;
     }
 
     public static final class Storage {

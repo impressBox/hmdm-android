@@ -41,6 +41,8 @@ import com.hmdm.launcher.helper.SettingsHelper;
 import com.hmdm.launcher.impressbox.AdbKeeper;
 import com.hmdm.launcher.impressbox.AdbPolicy;
 import com.hmdm.launcher.impressbox.command.player.PlayerResolver;
+import com.hmdm.launcher.impressbox.shell.ShellPrivilege;
+import com.hmdm.launcher.impressbox.shell.ShellRules;
 import com.hmdm.launcher.impressbox.identity.PlayerDeviceIdProvider;
 import com.hmdm.launcher.impressbox.vpn.VpnStatusSnapshot;
 import com.hmdm.launcher.pro.ProUtils;
@@ -56,8 +58,9 @@ import java.net.Socket;
  * Where each value comes from:
  * - foregroundPackage, best effort: UsageStatsManager events when the launcher holds usage access; otherwise the launcher's own
  *   process importance (only "the launcher itself is in front" is known); otherwise absent. A normal app cannot see other apps' tasks.
- * - privilege level: "owner" when the launcher is device owner, else "none". L1/L2/L3 (P3.6/P3.7) are not built yet, so no
- *   "shell"/"root" and no permissions list. TODO P3.6/P3.7: ask the privilege code for the level and the held permissions.
+ * - privilege level: "root" or "shell" when the launcher's local ADB client is accepted by adbd (P3.7, ShellPrivilege), else "owner"
+ *   when the launcher is device owner, else "none"; permissions = the development permissions it holds (READ_LOGS, DUMP,
+ *   WRITE_SECURE_SETTINGS, PACKAGE_USAGE_STATS).
  * - VPN: VpnStatusSnapshot (P2.1).
  */
 final class StatusCollector {
@@ -87,6 +90,17 @@ final class StatusCollector {
             s.level = s.deviceOwner ? "owner" : "none";
         } catch (RuntimeException e) {
             warn("device owner", e);
+        }
+        try {
+            // P3.7: the local ADB client decides shell/root; the same check also runs the self-grant of READ_LOGS and DUMP
+            ShellPrivilege shell = ShellPrivilege.get(context);
+            String reached = ShellRules.levelName(shell.level());
+            if (reached != null) {
+                s.level = reached;
+            }
+            s.permissions = shell.heldPermissions();
+        } catch (RuntimeException e) {
+            warn("shell level", e);
         }
         try {
             s.deviceIdSource = PlayerDeviceIdProvider.source(context);
@@ -214,6 +228,7 @@ final class StatusCollector {
             if (a.sessionOpen) {
                 a.expiresAt = expires / 1000;
             }
+            a.publicKey = ShellPrivilege.get(context).publicKeyLine();
             return a;
         } catch (RuntimeException e) {
             warn("adb", e);
