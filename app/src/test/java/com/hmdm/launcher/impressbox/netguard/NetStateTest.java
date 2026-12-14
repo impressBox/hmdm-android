@@ -81,4 +81,20 @@ public class NetStateTest {
         assertEquals(0, NetState.parse(null).size());
         assertEquals(0, NetState.parse("[1]").size());
     }
+
+    @Test
+    public void proxyMatchesComparesWhatTheSystemReports() {
+        String wanted = NetState.proxy("manual", "Proxy.Example", 3128, "b.example, A.example", null);
+        assertTrue(NetState.proxyMatches(wanted, NetState.proxy("manual", "proxy.example", 3128, "a.example,b.example", null)));
+        assertFalse(NetState.proxyMatches(wanted, NetState.proxy("manual", "proxy.example", 3129, "a.example,b.example", null)));
+        assertFalse(NetState.proxyMatches(wanted, NetState.proxy("manual", "other.example", 3128, "a.example,b.example", null)));
+        assertFalse(NetState.proxyMatches(wanted, NetState.proxy("manual", "proxy.example", 3128, "a.example", null)));
+        // an invalid proxy that Android dropped reads back as none
+        assertFalse(NetState.proxyMatches(wanted, NetState.proxy("none", null, 0, null, null)));
+        String pac = NetState.proxy("pac", null, 0, null, "http://x/p.pac");
+        assertTrue(NetState.proxyMatches(pac, NetState.proxy("pac", null, 0, null, "http://x/p.pac")));
+        assertFalse(NetState.proxyMatches(pac, NetState.proxy("pac", null, 0, null, "http://x/q.pac")));
+        assertFalse(NetState.proxyMatches(pac, NetState.proxy("none", null, 0, null, null)));
+        assertTrue(NetState.proxyMatches(NetState.proxy("none", null, 0, null, null), NetState.proxy("none", null, 0, null, null)));
+    }
 }

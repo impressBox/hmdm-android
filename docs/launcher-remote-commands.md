@@ -179,10 +179,13 @@ Argument types, result fields and every refusal are in the JSON.
   offer the command.
 - **Network guard as built (P4.2a, `impressbox/netguard/NetworkGuard`):** capture the old state, write the pending record
   (`files/impressbox/netguard/pending.json`: command id, kind, opaque restore state, deadline, boot marker; never the
-  arguments) and only then apply; probe HMDM every 5 s (first probe 3 s after the apply) for `verifySeconds`; the first
-  success keeps the change and deletes the record, otherwise the old state is restored (3 tries) and the code is
-  `ROLLED_BACK` (a failed apply is `FAILED` after the restore; a restore that fails stays on disk and is tried at
-  every start, given up after 5). At start `recover()` restores a record left by a crash or reboot; only a `verifying`
+  arguments) and only then apply; probe HMDM every 5 s (first probe 3 s after the apply) for `verifySeconds`; two
+  successful probes in a row (5 s apart) keep the change and delete the record, otherwise the old state is restored (3 tries) and the code is
+  `ROLLED_BACK` (a failed apply is `FAILED` after the restore; a restore that fails stays on disk, is retried in the running
+  process after 1, 5 and 15 minutes and then hourly (an error event each time), and again at every start, given up after 5 starts;
+  a restore blocked by a missing permission does not count as a start). Apply may hand the pending record a more exact restore
+  state while it runs (the id of a network just added), so the record holds it before the next system call. While the guard record
+  exists the generic pending resolver leaves the command alone. At start `recover()` restores a record left by a crash or reboot; only a `verifying`
   record of the same boot still inside its window resumes the wait. A second change while one runs or its record
   exists is `REFUSED`. Events `launcher.net.change.started|applied|kept|rolledBack|failed|restoreFailed|recovering|abandoned|recordLost`.
   The three commands are P4.2b (below).
@@ -201,16 +204,24 @@ Argument types, result fields and every refusal are in the JSON.
     Profile Owner (PO) and system apps" (https://developer.android.com/reference/android/net/wifi/WifiManager), so API 29+ works
     only while the launcher is device owner. `WifiNetworkSuggestion`/`WifiNetworkSpecifier` are not used (not a switch now / not a
     system-wide connection). WPA3-SAE on API 29 sets the hidden `KeyMgmt.SAE` (8) and `requirePmf` by reflection (lab check).
-  - `wifiAdd`: an SSID that is already configured is `REFUSED` (the contract's "replace our own network" is not built). Restore
-    removes every configuration with that SSID (also after a crash inside `addNetwork`) and re-enables the previous network id.
+  - `wifiAdd`: an SSID that is already configured is `REFUSED` (the contract's "replace our own network" is not built). The command
+    answers `FAILED` before changing anything when location is off or the location permission is missing (Android 10+), or when
+    Wi-Fi is connected but the configured-network list is empty: the list is hidden from the launcher then, and a restore
+    depends on it. Restore removes the network by the id saved right after `addNetwork` (and every configuration with that SSID
+    other than the previous one when the list is readable), treats an empty list that cannot be trusted as "unknown" (the restore
+    fails and is retried, the record stays), checks every Wi-Fi call, and re-enables the previous network id. After a reboot the
+    restore first waits (up to 45 s) for Wi-Fi and its list.
     `connected`/`transport` are not in the result. The passphrase lives only in the change object: not in the pending record, not
     in any `launcher.net.change.*` event, not in the result (a test checks all three).
-  - `setProxy`: `MANAGED_BY_CONFIG` when the configuration has a `proxy` setting. Previous state is read from the global
+  - `setProxy`: `BAD_ARGUMENT` for a host that is not a host name or IPv4 address, a bad exclusion entry or PAC address (the system drops
+    such a proxy silently); after apply the system's reported proxy is read back and must match, else the guard restores.
+    `MANAGED_BY_CONFIG` when the configuration has a `proxy` setting. Previous state is read from the global
     proxy settings; `setRecommendedGlobalProxy` applies and restores (null clears).
   - `setPrivateDns`: previous mode from `private_dns_mode`/`private_dns_specifier` (unset = opportunistic).
     `opportunistic`/`hostname` use `setGlobalPrivateDnsModeOpportunistic/SpecifiedHost`; a host that does not serve DNS-over-TLS
     makes the call return an error code, which is `FAILED` after the (no-op) restore, not `ROLLED_BACK`. `off` writes the setting and
-    answers `NEEDS_PRIVILEGE` without WRITE_SECURE_SETTINGS; restoring to `off` needs it too.
+    answers `NEEDS_PRIVILEGE` without WRITE_SECURE_SETTINGS; restoring to `off` needs it too, so the command also answers
+    `NEEDS_PRIVILEGE` up front when the CURRENT mode is `off` and L1 is missing.
 - **`ethernetSet` as built (P4.3d1, `impressbox/netguard/Ethernet*`):** a `NetworkGuard.Change` like the three above (`EthernetChange`): the
   restore state is the configuration **read before the change through the same route** (DHCP or static, interface, route id; no
   secrets), in the pending record before anything is written; after the write the route is read back and must show the new

@@ -195,4 +195,63 @@ public class NetCommandRulesTest {
         assertFalse(NetCommandRules.toResult(o).data.toString().contains(SECRET));
         assertFalse(NetCommandRules.toResult(o).message.contains(SECRET));
     }
+
+    // --- review-1b C1: Wi-Fi list visibility ---------------------------------------------------------------
+
+    @Test
+    public void wifiAddNeedsAVisibleConfiguredList() {
+        assertNull(NetCommandRules.wifiListProblem(30, true, true, 3));
+        assertNull(NetCommandRules.wifiListProblem(30, true, false, 0)); // not connected, nothing configured: fine
+        assertTrue(NetCommandRules.wifiListProblem(30, false, true, 3) != null); // location off or not permitted
+        assertTrue(NetCommandRules.wifiListProblem(29, false, false, 0) != null);
+        assertTrue(NetCommandRules.wifiListProblem(30, true, true, 0) != null); // connected but the list is hidden
+        assertNull(NetCommandRules.wifiListProblem(28, false, false, 2)); // before Android 10 location does not matter
+        assertTrue(NetCommandRules.wifiListProblem(28, false, true, 0) != null);
+    }
+
+    @Test
+    public void anEmptyWifiListIsTrustedOnlyWhenItCanBeSeen() {
+        assertTrue(NetCommandRules.emptyWifiListTrusted(30, true, true));
+        assertFalse(NetCommandRules.emptyWifiListTrusted(30, true, false));
+        assertFalse(NetCommandRules.emptyWifiListTrusted(30, false, true));
+        assertTrue(NetCommandRules.emptyWifiListTrusted(27, true, false));
+    }
+
+    // --- review-1b H1: private DNS off needs L1 also to roll back ------------------------------------------
+
+    @Test
+    public void privateDnsNeedsL1WhenTheNewOrTheCurrentModeIsOff() {
+        String off = NetState.dns("off", null);
+        String opp = NetState.dns("opportunistic", null);
+        String host = NetState.dns("hostname", "dns.example");
+        assertTrue(NetCommandRules.dnsNeedsL1(opp, "off"));
+        assertTrue(NetCommandRules.dnsNeedsL1(off, "hostname"));
+        assertTrue(NetCommandRules.dnsNeedsL1(off, "opportunistic"));
+        assertFalse(NetCommandRules.dnsNeedsL1(opp, "hostname"));
+        assertFalse(NetCommandRules.dnsNeedsL1(host, "opportunistic"));
+    }
+
+    // --- review-1b L10: proxy arguments ---------------------------------------------------------------------
+
+    @Test
+    public void proxyArgumentsAreChecked() {
+        List<String> none = new ArrayList<>();
+        assertNull(NetCommandRules.proxyProblem("manual", "proxy.example", 3128, none, null));
+        assertNull(NetCommandRules.proxyProblem("manual", "10.1.2.3", 8080,
+                Arrays.asList("localhost", "*.example.com", ".example.org", "10.0.0.1"), null));
+        assertNull(NetCommandRules.proxyProblem("none", null, 0, null, null));
+        assertNull(NetCommandRules.proxyProblem("pac", null, 0, null, "https://cfg.example/p.pac"));
+        for (String bad : new String[] {"", "bad host", "proxy.example:3128", "-x.example", "x..example", "x_y.example",
+                "http://proxy.example", "[::1]", "proxy.example/"}) {
+            assertTrue(bad, NetCommandRules.proxyProblem("manual", bad, 3128, none, null) != null);
+        }
+        assertTrue(NetCommandRules.proxyProblem("manual", "p.example", 0, none, null) != null);
+        assertTrue(NetCommandRules.proxyProblem("manual", "p.example", 70000, none, null) != null);
+        for (String bad : new String[] {"", "a b", "a,b", "exa mple.com", "**.example", "a/b", "*"}) {
+            assertTrue(bad, NetCommandRules.proxyProblem("manual", "p.example", 3128, Arrays.asList(bad), null) != null);
+        }
+        assertTrue(NetCommandRules.proxyProblem("pac", null, 0, null, "ftp://x/p.pac") != null);
+        assertTrue(NetCommandRules.proxyProblem("pac", null, 0, null, "http://x/a b.pac") != null);
+        assertTrue(NetCommandRules.proxyProblem("pac", null, 0, null, null) != null);
+    }
 }
