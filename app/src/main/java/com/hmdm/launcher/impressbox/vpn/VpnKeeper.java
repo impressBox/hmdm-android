@@ -16,6 +16,7 @@
 
 package com.hmdm.launcher.impressbox.vpn;
 
+import com.hmdm.launcher.impressbox.ServerSettings;
 import android.app.admin.DevicePolicyManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -453,7 +454,7 @@ public class VpnKeeper {
     }
 
     private static String setting(SettingsHelper settings, Context context, String name) {
-        return settings.getAppPreference(context.getPackageName(), name);
+        return ServerSettings.get(settings, context, name);
     }
 
     private static String valueOr(String value, String fallback) {

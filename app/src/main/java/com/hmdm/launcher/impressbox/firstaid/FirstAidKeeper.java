@@ -16,6 +16,7 @@
 
 package com.hmdm.launcher.impressbox.firstaid;
 
+import com.hmdm.launcher.impressbox.ServerSettings;
 import android.content.Context;
 import android.os.SystemClock;
 
@@ -102,9 +103,9 @@ public final class FirstAidKeeper {
         }
         SettingsHelper settings = SettingsHelper.getInstance(context);
         String own = context.getPackageName();
-        FirstAidConfig cfg = FirstAidConfig.fromSettings(settings.getAppPreference(own, SETTING_MODE),
-                settings.getAppPreference(own, SETTING_START_AFTER), settings.getAppPreference(own, SETTING_HEALTH_SILENT),
-                settings.getAppPreference(own, SETTING_ALLOWED_FOREGROUND), playerExpected(context, settings));
+        FirstAidConfig cfg = FirstAidConfig.fromSettings(ServerSettings.get(settings, context, SETTING_MODE),
+                ServerSettings.get(settings, context, SETTING_START_AFTER), ServerSettings.get(settings, context, SETTING_HEALTH_SILENT),
+                ServerSettings.get(settings, context, SETTING_ALLOWED_FOREGROUND), playerExpected(context, settings));
         modeNow = cfg.mode.wire;
         if (cfg.mode == FirstAidMode.OFF || !cfg.playerExpected) {
             r.tick(cfg, null); // the rules end their timers before they look at the observation

@@ -121,9 +121,9 @@ android {
         buildConfigField("Boolean", "SELECTED_ITEM_BY_CLICK", "false")
         // Adjust application selection on TV boxes
         buildConfigField("Boolean", "DISABLE_ORIENTATION_LOCK", "false")
-        // impressBox F-06: set to false to refuse (and log) the upstream "runCommand" push, a remote shell as
-        // the launcher user. On by default = upstream behaviour (PushNotificationProcessor hook).
-        buildConfigField("Boolean", "ALLOW_PUSH_RUN_COMMAND", "true")
+        // impressBox F-06: the upstream "runCommand" push, a shell as the launcher user, is refused (and logged) by
+        // default; the signed "exec" command is the replacement. A build can turn it back on.
+        buildConfigField("Boolean", "ALLOW_PUSH_RUN_COMMAND", "false")
         // API key for the authorization of privileged library requests
         buildConfigField("String", "LIBRARY_API_KEY", "\"changeme-8gzk321W\"")
         // Use accessibility services to control unwanted apps
@@ -267,9 +267,9 @@ android {
                     "\"" + (project.findProperty('impressboxRequestSignature') ?: 'changeme-C3z9vi54') + "\"")
             buildConfigField("String", "LIBRARY_API_KEY",
                     "\"" + (project.findProperty('impressboxLibraryApiKey') ?: 'changeme-8gzk321W') + "\"")
-            // F-06: -PimpressboxAllowPushRunCommand=false refuses the upstream runCommand push. Default: on.
+            // F-06: -PimpressboxAllowPushRunCommand=true turns the upstream runCommand push back on. Default: off.
             buildConfigField("Boolean", "ALLOW_PUSH_RUN_COMMAND",
-                    ((project.findProperty('impressboxAllowPushRunCommand') ?: 'true').toString() == 'false' ? 'false' : 'true'))
+                    ((project.findProperty('impressboxAllowPushRunCommand') ?: 'false').toString() == 'true' ? 'true' : 'false'))
             // F-07: a signed build (signing key given) must not use the public placeholders or empty secrets.
             // Unsigned builds (CI without secrets, forks, local) are not checked.
             def secretProblems = ImpressboxSecrets.problems(project.hasProperty('impressboxStoreFile'),

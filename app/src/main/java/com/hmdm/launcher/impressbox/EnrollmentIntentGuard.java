@@ -66,6 +66,14 @@ public final class EnrollmentIntentGuard {
         return decision.apply;
     }
 
+    /**
+     * True when the activity was started by the shell, root or the launcher itself: the provisioning path. Other
+     * device-setup extras (screen rotation lock) are applied only then.
+     */
+    public static boolean trustedCaller(Activity activity) {
+        return EnrollmentIntentPolicy.isTrustedCaller(launchedFromUid(activity), Process.myUid());
+    }
+
     /** Activity.getLaunchedFromUid() is hidden but present on every Android release this launcher runs on. */
     private static int launchedFromUid(Activity activity) {
         try {

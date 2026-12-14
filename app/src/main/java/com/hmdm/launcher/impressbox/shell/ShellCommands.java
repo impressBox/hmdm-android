@@ -15,6 +15,7 @@
  */
 package com.hmdm.launcher.impressbox.shell;
 
+import com.hmdm.launcher.impressbox.ServerSettings;
 import android.content.Context;
 import android.os.Build;
 
@@ -188,10 +189,8 @@ public final class ShellCommands {
             adb.put("publicKey", key); // adb_keys line: the Writer authorises it (P3.9)
         }
         data.putArray("vendorAdapters");
-        data.put("adbMode", AdbPolicy.parseMode(SettingsHelper.getInstance(context)
-                .getAppPreference(context.getPackageName(), AdbPolicy.SETTING_MODE)).value);
-        String remoteShell = SettingsHelper.getInstance(context)
-                .getAppPreference(context.getPackageName(), ShellRules.SETTING_REMOTE_SHELL);
+        data.put("adbMode", AdbPolicy.parseMode(ServerSettings.get(context, AdbPolicy.SETTING_MODE)).value);
+        String remoteShell = ServerSettings.get(context, ShellRules.SETTING_REMOTE_SHELL);
         boolean logsAndDump = held.contains("READ_LOGS") && held.contains("DUMP");
         ObjectNode cmds = data.putObject("commands");
         for (CommandPolicy.Entry e : CommandPolicy.all().values()) {
