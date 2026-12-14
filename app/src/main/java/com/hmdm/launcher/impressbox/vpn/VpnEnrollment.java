@@ -65,6 +65,22 @@ public final class VpnEnrollment {
         public String serverKey;
         public String allowedIps;
         public String problem;
+        // impressBox P2.1: what happened in this call, for the launcher.vpn.enrolled event
+        /** A registrar request was made in this call. */
+        public boolean attempted;
+        public boolean attemptOk;
+        /** The registrar's HTTP status; 0 when there was none. */
+        public int httpStatus;
+        public String attemptReason;
+    }
+
+    private static final class RegistrarException extends Exception {
+        final int httpStatus;
+
+        RegistrarException(int httpStatus, String message) {
+            super(message);
+            this.httpStatus = httpStatus;
+        }
     }
 
     public static boolean isAvailable() {
@@ -87,7 +103,10 @@ public final class VpnEnrollment {
         } else if (due && allowed) {
             lastAttempt = System.currentTimeMillis();
             try {
+                result.attempted = true;
                 JSONObject answer = register(deviceId, publicKey);
+                result.attemptOk = true;
+                result.httpStatus = 200;
                 answer.put("public_key", publicKey);
                 answer.put("device_id", deviceId);
                 answer.put("time", System.currentTimeMillis());
@@ -100,6 +119,11 @@ public final class VpnEnrollment {
                 usable = true;
                 lastLogged = null;
             } catch (Exception e) {
+                result.attemptOk = false;
+                result.attemptReason = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                if (e instanceof RegistrarException) {
+                    result.httpStatus = ((RegistrarException) e).httpStatus;
+                }
                 String message = "VPN: enrollment failed: " + e.getMessage()
                         + (usable ? " (keeping the address from the last enrollment)" : "");
                 if (!message.equals(lastLogged)) {
@@ -145,11 +169,11 @@ public final class VpnEnrollment {
             String text = in != null ? readAll(in) : "";
             JSONObject answer = text.isEmpty() ? new JSONObject() : new JSONObject(text);
             if (code != 200) {
-                throw new Exception("HTTP " + code + " " + answer.optString("error"));
+                throw new RegistrarException(code, "HTTP " + code + " " + answer.optString("error"));
             }
             for (String key : new String[]{"address", "endpoint", "server_key"}) {
                 if (TextUtils.isEmpty(answer.optString(key))) {
-                    throw new Exception("incomplete answer from the registrar (" + key + ")");
+                    throw new RegistrarException(200, "incomplete answer from the registrar (" + key + ")");
                 }
             }
             return answer;

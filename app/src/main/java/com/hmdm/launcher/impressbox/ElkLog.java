@@ -83,6 +83,29 @@ public final class ElkLog {
         }
     }
 
+    /**
+     * Queues one structured event (docs/launcher-events.json) from any thread of the main process. Same switches
+     * as {@link #onLog}. Never throws.
+     */
+    public static void event(Context context, String type, String severity, String message,
+                             java.util.Map<String, ?> payload) {
+        if (!isConfigured() || context == null || type == null) {
+            return;
+        }
+        try {
+            SettingsHelper settings = SettingsHelper.getInstance(context);
+            if (!ElkFilter.setting(settings.getAppPreference(context.getPackageName(), SETTING_ENABLED), true)) {
+                return;
+            }
+            ElkUploader u = uploader(context);
+            if (u != null) {
+                u.event(type, severity, message, payload);
+            }
+        } catch (RuntimeException ignored) {
+            // events must never break the caller
+        }
+    }
+
     // The first frame outside RemoteLogger and this class is the code that wrote the line
     private static boolean calledFromImpressbox() {
         for (StackTraceElement e : new Throwable().getStackTrace()) {
