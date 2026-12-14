@@ -61,6 +61,7 @@ public final class StatusPayload {
             put(m, "adbMode", x.adbMode);
             m.put("adbEnabled", x.adbEnabled);
             m.put("tcpPort", x.tcpPort);
+            put(m, "tcpPortState", x.tcpPortState);
             put(m, "wirelessDebugging", x.wirelessDebugging);
             m.put("sessionOpen", x.sessionOpen);
             put(m, "expiresAt", x.expiresAt);
@@ -138,7 +139,8 @@ public final class StatusPayload {
         if (s.adb == null) {
             b.append("unknown");
         } else {
-            b.append(s.adb.adbEnabled ? (s.adb.tcpPort > 0 ? "on tcp " + s.adb.tcpPort : "on") : "off");
+            b.append(s.adb.adbEnabled ? (s.adb.tcpPort > 0 ? "on tcp " + s.adb.tcpPort
+                    : "answersUnproven".equals(s.adb.tcpPortState) ? "on, tcp answers unproven" : "on") : "off");
         }
         if (s.storage != null) {
             b.append(String.format(Locale.US, ", %.1f GB free", s.storage.freeBytes / 1073741824.0));

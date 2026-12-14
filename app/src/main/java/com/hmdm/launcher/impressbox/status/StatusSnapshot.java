@@ -67,6 +67,8 @@ public final class StatusSnapshot {
         public String adbMode;
         public boolean adbEnabled;
         public int tcpPort;
+        /** proven | answersUnproven | notListening: tcpPort is 5555 only when proven. */
+        public String tcpPortState;
         public Boolean wirelessDebugging;
         public boolean sessionOpen;
         /** UTC seconds, only while a session is open. */

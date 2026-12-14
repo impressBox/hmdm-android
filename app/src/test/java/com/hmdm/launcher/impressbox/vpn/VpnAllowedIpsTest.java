@@ -18,6 +18,7 @@ package com.hmdm.launcher.impressbox.vpn;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -128,5 +129,58 @@ public class VpnAllowedIpsTest {
             sb.append("10.1.").append(i).append(".0/24,");
         }
         refused(sb.toString(), NONE, "more than");
+    }
+
+    // ---- decide: fail closed while a protected name does not resolve; DNS servers are protected (review N8, X5) ----
+
+    private static final String DEFAULT = "10.66.0.0/24";
+    private static final List<String> RESOLVED = Collections.<String>emptyList();
+
+    @Test
+    public void decideUsesTheListWhenEverythingResolvesAndNothingIsCovered() {
+        VpnAllowedIps.Decision d = VpnAllowedIps.decide("10.67.0.0/16", DEFAULT, Arrays.asList(v4(192, 0, 2, 7)), RESOLVED);
+        assertEquals("10.67.0.0/16", d.routes);
+        assertNull(d.problem);
+    }
+
+    @Test
+    public void decideFallsBackToTheDefaultWhenAServerNameDoesNotResolve() {
+        // the list would cover the (unknown) server address: nothing can be compared, so it is not used
+        List<String> unresolved = Arrays.asList("mdm.example.org", "log.example.org");
+        VpnAllowedIps.Decision d = VpnAllowedIps.decide("10.0.0.0/16", DEFAULT, NONE, unresolved);
+        assertEquals(DEFAULT, d.routes);
+        assertTrue(d.problem, d.problem.contains("mdm.example.org"));
+        assertTrue(d.problem, d.problem.contains("log.example.org"));
+        assertTrue(d.problem, d.problem.contains("build default"));
+        // also with other addresses known
+        d = VpnAllowedIps.decide("10.67.0.0/24", DEFAULT, Arrays.asList(v4(192, 0, 2, 7)), Arrays.asList("mdm.example.org"));
+        assertEquals(DEFAULT, d.routes);
+        assertNotNull(d.problem);
+    }
+
+    @Test
+    public void decideTakesTheBuildDefaultAsItIsEvenWhenNamesDoNotResolve() {
+        VpnAllowedIps.Decision d = VpnAllowedIps.decide(" " + DEFAULT + " ", DEFAULT, NONE, Arrays.asList("mdm.example.org"));
+        assertEquals(DEFAULT, d.routes.trim());
+        assertNull(d.problem);
+    }
+
+    @Test
+    public void decideRefusesARangeOverTheDnsServerOfTheUnderlyingNetwork() {
+        // the caller adds the DNS servers of the non-VPN networks to the protected addresses
+        List<byte[]> guarded = Arrays.asList(v4(192, 0, 2, 7), v4(192, 168, 1, 1));
+        VpnAllowedIps.Decision d = VpnAllowedIps.decide("192.168.0.0/16", DEFAULT, guarded, RESOLVED);
+        assertEquals(DEFAULT, d.routes);
+        assertTrue(d.problem, d.problem.contains("192.168.1.1"));
+        d = VpnAllowedIps.decide("192.168.7.0/24", DEFAULT, guarded, RESOLVED);
+        assertEquals("192.168.7.0/24", d.routes);
+        assertNull(d.problem);
+    }
+
+    @Test
+    public void decideRefusesABadListWithTheDefault() {
+        VpnAllowedIps.Decision d = VpnAllowedIps.decide("0.0.0.0/0", DEFAULT, NONE, RESOLVED);
+        assertEquals(DEFAULT, d.routes);
+        assertTrue(d.problem, d.problem.contains("default route"));
     }
 }

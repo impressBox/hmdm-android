@@ -294,7 +294,8 @@
       },
       "results": {
         "adbEnabled": "boolean",
-        "tcpPort": "int: 5555 when adbd listens on the classic port after the command, 0 when it does not listen on TCP",
+        "tcpPort": "int: 5555 when adbd is proven on the classic port after the command, 0 otherwise",
+        "portState": "String: proven | answersUnproven (something answers on 5555 but the launcher key is not authorised yet, so it is not proved to be adbd; wireless debugging is not switched on for it) | notListening",
         "tcpListening": "boolean: adbd listens on 5555 (read from /proc/net/tcp and tcp6, else a local connect). The jump host runs adb connect only when this is true",
         "portSource": "String: proc | connect, how tcpListening was found; '+unproven' is added when something answers on the port but did not pass the peer proof (then tcpListening is false)",
         "wirelessDebugging": "boolean: Android 11+ wireless debugging is the open way in",

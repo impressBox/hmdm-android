@@ -187,9 +187,78 @@ public class EventQueueTest {
         assertEquals(15, drops.get(0).count);
         assertEquals(1001, drops.get(0).fromTs);
         assertEquals(1015, drops.get(0).toTs);
-        // reported once: a further restart has nothing left to report
+        // handed out, but not acknowledged: a further restart still has them (review N12)
+        assertEquals(15, new EventQueue(dir(), 10, 1 << 20).takeDropped().get(0).count);
+        again.acknowledgeDropped();
+        // reported once: after the acknowledgement a restart has nothing left to report
         assertTrue(new EventQueue(dir(), 10, 1 << 20).takeDropped().isEmpty());
         assertEquals(10, q.size());
+    }
+
+    @Test
+    public void countsHandedOutSurviveARestartUntilAcknowledged() throws IOException {
+        EventQueue q = fill(new EventQueue(dir(), 10, 1 << 20), 1, 25);
+        assertEquals(15, q.takeDropped().get(0).count);
+        EventQueue restarted = new EventQueue(dir(), 10, 1 << 20);
+        assertTrue(restarted.hasDropped());
+        List<DropInfo> again = restarted.takeDropped();
+        assertEquals(15, again.get(0).count);
+        assertEquals(1001, again.get(0).fromTs);
+        assertEquals(1015, again.get(0).toTs);
+        restarted.acknowledgeDropped();
+        assertFalse(new EventQueue(dir(), 10, 1 << 20).hasDropped());
+    }
+
+    @Test
+    public void dropsAddedAfterTheHandOutAreNotAcknowledged() throws IOException {
+        EventQueue q = fill(new EventQueue(dir(), 10, 1 << 20), 1, 25);
+        assertEquals(15, q.takeDropped().get(0).count);
+        fill(q, 26, 28); // 3 more are cut while the report is on its way
+        q.acknowledgeDropped();
+        assertTrue(q.hasDropped());
+        EventQueue restarted = new EventQueue(dir(), 10, 1 << 20);
+        List<DropInfo> left = restarted.takeDropped();
+        assertEquals(1, left.size());
+        assertEquals(3, left.get(0).count);
+        assertEquals(3, q.takeDropped().get(0).count);
+    }
+
+    @Test
+    public void handedOutCountsSurviveARewriteOfTheFile() throws IOException {
+        EventQueue q = fill(new EventQueue(dir(), 10, 1 << 20), 1, 25);
+        assertEquals(15, q.takeDropped().get(0).count);
+        long rewrites = q.rewriteCount();
+        q.remove(q.size()); // an empty queue is rewritten
+        assertTrue(q.rewriteCount() > rewrites);
+        assertEquals(15, new EventQueue(dir(), 10, 1 << 20).takeDropped().get(0).count);
+        q.acknowledgeDropped();
+        assertTrue(new EventQueue(dir(), 10, 1 << 20).takeDropped().isEmpty());
+    }
+
+    @Test
+    public void countsOfDocumentsLostOutsideTheQueueAreKept() throws IOException {
+        EventQueue q = new EventQueue(dir(), 10, 1 << 20);
+        q.recordDropped(7, 500, 600);
+        List<DropInfo> drops = new EventQueue(dir(), 10, 1 << 20).takeDropped();
+        assertEquals(1, drops.size());
+        assertEquals(7, drops.get(0).count);
+        assertEquals(500, drops.get(0).fromTs);
+        assertEquals(600, drops.get(0).toTs);
+    }
+
+    @Test
+    public void zLineWithoutCountClearsTheReason() throws IOException {
+        EventQueue q = fill(new EventQueue(dir(), 10, 1 << 20), 1, 25);
+        assertTrue(q.hasDropped());
+        // the form older builds wrote
+        byte[] body = DropInfo.QUEUE_FULL.getBytes(StandardCharsets.UTF_8);
+        java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        crc.update(body, 0, body.length);
+        String line = "Z " + String.format("%08x", crc.getValue()) + " " + DropInfo.QUEUE_FULL + "\n";
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(queueFile(), true)) {
+            out.write(line.getBytes(StandardCharsets.UTF_8));
+        }
+        assertFalse(new EventQueue(dir(), 10, 1 << 20).hasDropped());
     }
 
     @Test
@@ -265,8 +334,10 @@ public class EventQueueTest {
         long rewrites = q.rewriteCount();
         long length = queueFile().length();
         assertEquals(1, q.takeDropped().size());
+        assertEquals(length, queueFile().length()); // the hand-out writes nothing
+        q.acknowledgeDropped();
         assertEquals(rewrites, q.rewriteCount());
-        assertTrue(queueFile().length() - length < 100); // one short line
+        assertTrue(queueFile().length() - length < 100); // the acknowledgement is one short line
         assertTrue(q.takeDropped().isEmpty());
     }
 

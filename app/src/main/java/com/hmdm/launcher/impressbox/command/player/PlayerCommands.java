@@ -381,8 +381,8 @@ public final class PlayerCommands {
 
     /**
      * Unhides the player when a restartPlayer HIDE was cut off (the launcher died between the hide and the unhide, or
-     * the unhide was refused). Called at launcher start (with retries) and at the kiosk start (one try, no waiting:
-     * main thread). Never throws; skipped while a restart of this process is between hide and unhide.
+     * the unhide was refused). Called at launcher start (with retries) and at the kiosk start (one try, on a thread of its own:
+     * {@link #recoverHiddenPlayerAsync}). Never throws; skipped while a restart of this process is between hide and unhide.
      */
     public static boolean recoverHiddenPlayer(Context context, int attempts) {
         try {
@@ -400,6 +400,26 @@ public final class PlayerCommands {
             return ok;
         } catch (Throwable e) {
             return false;
+        }
+    }
+
+    private static final com.hmdm.launcher.impressbox.command.SingleFlight KIOSK_RECOVERY =
+            new com.hmdm.launcher.impressbox.command.SingleFlight();
+
+    /**
+     * The kiosk start's repair: the marker read, the device policy call and the log line run on a thread of their own,
+     * so the main thread never waits for them (one try, no retries). Does nothing while a repair is already running.
+     */
+    public static void recoverHiddenPlayerAsync(final Context context) {
+        try {
+            KIOSK_RECOVERY.start(new Runnable() {
+                @Override
+                public void run() {
+                    recoverHiddenPlayer(context, 1);
+                }
+            }, "impressbox-unhide-player");
+        } catch (Throwable ignored) {
+            // the repair is a convenience of the kiosk start; it never breaks it
         }
     }
 

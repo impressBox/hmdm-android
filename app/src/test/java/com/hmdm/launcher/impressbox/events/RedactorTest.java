@@ -107,12 +107,16 @@ public class RedactorTest {
     }
 
     private static void assertLinear(String name, String input) {
+        assertLinear(name, input, 200);
+    }
+
+    private static void assertLinear(String name, String input, long maxMs) {
         long[] ms = new long[1];
         long[] steps = new long[1];
         String out = timed(input, ms, steps);
-        assertTrue(name + " took " + ms[0] + " ms", ms[0] < 200);
+        assertTrue(name + " took " + ms[0] + " ms", ms[0] < maxMs);
         assertTrue(name + " steps " + steps[0] + " for " + input.length() + " chars",
-                steps[0] <= 8L * input.length() + 64);
+                steps[0] <= 12L * input.length() + 64);
         assertEquals(name + " output differs from the plain result", Redactor.redactText(input), out);
     }
 
@@ -157,7 +161,7 @@ public class RedactorTest {
     @Test
     public void adversarialInputsStillMask() {
         assertEquals("a=a=a password=*** z", Redactor.redactText("a=a=a password=hunter2 z"));
-        assertEquals("=== token:*** ===", Redactor.redactText("=== token:abc ==="));
+        assertEquals("=== token:***", Redactor.redactText("=== token:abc ==="));
         assertEquals("password=***", Redactor.redactText("password=password=password"));
         assertEquals("a.b.password=*** x", Redactor.redactText("a.b.password=x x"));
         assertEquals("my-long_secret.key = ***", Redactor.redactText("my-long_secret.key = v1"));
@@ -227,12 +231,17 @@ public class RedactorTest {
             String old = oldRedact(in);
             String now = Redactor.redactText(in);
             // the characters the new rules leave are among those the old rules left, in the same order
-            assertTrue("input: [" + in + "] old [" + old + "] new [" + now + "]",
-                    isSubsequence(now.replace("***", ""), old.replace("***", "")));
-            // without a quote, an @ or an authorization name the new rules add nothing in this alphabet
+            // (an @ with no host after it is the exception: the URL rule now wants a host there, review N11)
+            if (in.indexOf('@') < 0) {
+                assertTrue("input: [" + in + "] old [" + old + "] new [" + now + "]",
+                        isSubsequence(now.replace("***", ""), old.replace("***", "")));
+            }
+            // without a quote, an @, a colon or an authorization name the new rules add nothing in this alphabet but
+            // the key-string rules (review N11); a colon after a secret name now masks to the end of the line
             String low = in.toLowerCase(java.util.Locale.ROOT);
-            if (in.indexOf('"') < 0 && in.indexOf('\'') < 0 && in.indexOf('@') < 0 && !low.contains("authorization")) {
-                assertEquals("input: [" + in + "]", old, now);
+            if (in.indexOf('"') < 0 && in.indexOf('\'') < 0 && in.indexOf('@') < 0 && in.indexOf(':') < 0
+                    && !low.contains("authorization")) {
+                assertEquals("input: [" + in + "]", KeyMasks.mask(old, null), now);
                 identical++;
             }
         }
@@ -280,8 +289,12 @@ public class RedactorTest {
         assertEquals("Cookie: ***", Redactor.redactText("Cookie: a=b; c=d e"));
         assertEquals("I/Net: Set-Cookie: ***\nI/Net: ok", Redactor.redactText("I/Net: Set-Cookie: sid=1; Path=/\nI/Net: ok"));
         assertEquals("X-Api-Key: ***", Redactor.redactText("X-Api-Key: abc def"));
-        // other names keep the old rule: the value ends at the first blank
-        assertEquals("password: *** and more", Redactor.redactText("password: abc and more"));
+        // every secret name: the value after a colon runs to the end of the line (review N11)
+        assertEquals("password: ***", Redactor.redactText("password: abc and more"));
+        assertEquals("password: ***", Redactor.redactText("password: my secret phrase"));
+        assertEquals("a\npassword: ***\nb", Redactor.redactText("a\npassword: x y z\nb"));
+        // with = the value still ends at the first blank
+        assertEquals("password=*** and more", Redactor.redactText("password=abc and more"));
     }
 
     @Test
@@ -300,6 +313,110 @@ public class RedactorTest {
         assertEquals("http://host/p?e=a@b", Redactor.redactText("http://host/p?e=a@b"));
         assertEquals("http://user@host/x", Redactor.redactText("http://user@host/x"));
         assertEquals("http://host:8080/x", Redactor.redactText("http://host:8080/x"));
+    }
+
+    @Test
+    public void urlPasswordWithSlashIsMaskedUpToTheHost() {
+        assertEquals("https://u:***@host/x", Redactor.redactText("https://u:ab/cd@host/x"));
+        assertEquals("https://u:***@host:8443/x y", Redactor.redactText("https://u:a/b/c@host:8443/x y"));
+        assertEquals("see https://u:***@[::1]/x", Redactor.redactText("see https://u:a/b@[::1]/x"));
+        // no host after the last @: nothing is taken for a password
+        assertEquals("https://u:ab/cd@ x", Redactor.redactText("https://u:ab/cd@ x"));
+        assertEquals("http://host:80/a b@c", Redactor.redactText("http://host:80/a b@c"));
+        // two URLs in one text, a blank between them
+        assertEquals("http://a:***@h1 http://b:***@h2/p",
+                Redactor.redactText("http://a:x@h1 http://b:y@h2/p"));
+    }
+
+    // ---- JWT, base64 and long keys inside redactText (review N11) ----
+
+    private static final String JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+    private static final String WG_KEY = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
+
+    @Test
+    public void keyStringsAreMaskedInLogTextAndPayloads() {
+        assertEquals("got *** now", Redactor.redactText("got " + JWT + " now"));
+        assertEquals("peer ***", Redactor.redactText("peer " + WG_KEY));
+        assertEquals("peer *** end", Redactor.redactText("peer " + WG_KEY + " end"));
+        assertEquals("k *** end", Redactor.redactText("k Zm9vYmFy+Zm9vYmFyZm9vYmFyZm9vYmFy/Zm9vYmFyAB12 end"));
+        assertEquals("k ***", Redactor.redactText("k Zm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyZm9vYmFyAB12Zm9vYg=="));
+        assertEquals("key *** end", Redactor.redactText("key AbCdEfGh12345678AbCdEfGh12345678AbCdEfGh1234 end"));
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("reason", "rejected " + JWT);
+        m.put("detail", java.util.Arrays.asList("x " + WG_KEY));
+        Redactor.redactTree(m);
+        assertEquals("rejected ***", m.get("reason"));
+        assertEquals("x ***", ((java.util.List<?>) m.get("detail")).get(0));
+    }
+
+    @Test
+    public void digestFieldsOfPayloadsAreKept() {
+        String sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+        m.put("sha256", sha);
+        m.put("envelopeSha256", sha);
+        m.put("note", "digest " + sha);
+        Redactor.redactTree(m);
+        assertEquals(sha, m.get("sha256"));
+        assertEquals(sha, m.get("envelopeSha256"));
+        assertEquals("digest ***", m.get("note"));
+    }
+
+    @Test
+    public void ordinaryLauncherTextIsNotMasked() {
+        String[] lines = {
+                "Start proc 456:com.hmdm.launcher.impressbox/u0a123 for service",
+                "{com.hmdm.launcher/com.hmdm.launcher.impressbox.command.diag.DiagRunner$Inner} started",
+                "uuid 123e4567-e89b-12d3-a456-426614174000 session 7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10",
+                "at 2026-12-14T10:00:00.000Z and 2026-12-14 10:00:00.123+0200 done",
+                "path /data/app/~~Zx3k9A1b2C3d4E5f6G7h8I==/com.hmdm.launcher-1/base.apk",
+                "path /data/user/0/com.hmdm.launcher/files/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6.json",
+                "ids 1234567890abcdef 9f86d081 a1b2c3d4e5f6 deadbeefcafe0123 version 6.39.R-local-lab.0",
+                "com.google.android.apps.nexuslauncher.allapps.AllAppsContainerView$AdapterHolder.onBindViewHolder",
+                "https://example.org/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x/y/z/0/1/2/3/4/5/6/7/8/9/index.html",
+                "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz and 12345678901234567890123456789012345678901234567890",
+                "eyJ short eyJabc.def.ghi and eyJhbGci.short.x",
+        };
+        for (String line : lines) {
+            assertEquals(line, Redactor.redactText(line));
+        }
+    }
+
+    private static void assertKeyLinear(String name, String input) {
+        assertLinear(name, input, 1000);
+    }
+
+    @Test
+    public void keyRulesAreLinear() {
+        int n = 1 << 20;
+        for (int w = 0; w < 3; w++) { // warm-up: the steps are the linear proof, the time only a sanity bound
+            Redactor.redactText(repeat("a1+-eyJabcdefgh.abcdefgh.x/", 20_000));
+        }
+        assertKeyLinear("jwt starts", repeat("-eyJ", n / 4));
+        assertKeyLinear("jwt starts long first part", "eyJ" + repeat("a-eyJ", n / 5) + ".");
+        assertKeyLinear("jwt with dots", repeat("eyJabcdefgh.", n / 12));
+        assertKeyLinear("jwt shaped", repeat("eyJabcdefgh.abcdefgh.", n / 21));
+        assertKeyLinear("jwt dot chain", "eyJabcdefgh" + repeat(".abcdefgh", n / 9));
+        assertKeyLinear("long run letters", repeat("a", n));
+        assertKeyLinear("long run letters and digits", repeat("a1", n / 2));
+        assertKeyLinear("long run with plus", repeat("a1+", n / 3));
+        assertKeyLinear("long run with padding", repeat("a1", n / 2) + "=");
+        assertKeyLinear("slashes", repeat("a1/", n / 3));
+        assertKeyLinear("runs of 39", repeat(repeat("a1", 19) + "a ", n / 40));
+        assertKeyLinear("runs of 40 split by dots", repeat(repeat("a1", 20) + ".", n / 41));
+        assertKeyLinear("equals after runs", repeat(repeat("a1", 20) + "=", n / 41));
+        assertKeyLinear("plus and equals", repeat("+=", n / 2));
+        assertKeyLinear("urls at signs", "http://u:" + repeat("a/@", n / 3));
+        assertKeyLinear("urls many schemes", repeat("a://u:b", n / 7));
+        assertKeyLinear("urls colon slash", repeat("a://u:/@", n / 8) + "h");
+    }
+
+    @Test
+    public void keyRulesStillMaskInsideAdversarialRuns() {
+        assertEquals("***", Redactor.redactText(repeat("a1", 30)));
+        assertEquals("x ***", Redactor.redactText("x " + repeat("a1", 30)));
+        assertEquals("-*** ***", Redactor.redactText("-" + JWT + " " + JWT));
+        assertEquals("*** ***", Redactor.redactText(JWT + " " + JWT));
     }
 
     @Test

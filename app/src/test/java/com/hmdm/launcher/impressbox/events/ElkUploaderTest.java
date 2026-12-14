@@ -546,6 +546,38 @@ public class ElkUploaderTest {
     }
 
     @Test
+    public void dropCountsSurviveARestartBetweenTheFlushAndTheAnswer() throws IOException {
+        java.io.File folder = tmp.newFolder();
+        queue = new EventQueue(folder, 5, 1_000_000);
+        fill(8); // 3 documents dropped
+        ElkUploader u = uploader();
+        status = 503;
+        assertEquals(ElkUploader.Outcome.RETRY, u.flushOnce());
+        // the launcher is restarted before the log server answers 2xx: a new queue from the same file
+        queue = new EventQueue(folder, 5, 1_000_000);
+        assertTrue(queue.hasDropped());
+        ElkUploader after = uploader();
+        status = 200;
+        assertEquals(ElkUploader.Outcome.SENT, after.flushOnce());
+        String first = requests.get(requests.size() - 1).ungzipped().split("\n")[0];
+        assertTrue(first, first.contains("launcher.events.dropped"));
+        assertTrue(first, first.contains("3 oldest documents dropped"));
+        // acknowledged now: another restart does not report them again
+        assertFalse(new EventQueue(folder, 5, 1_000_000).hasDropped());
+    }
+
+    @Test
+    public void dropCountsAreGivenUpWhenTheServerRefusesTheBatchForGood() throws IOException {
+        java.io.File folder = tmp.newFolder();
+        queue = new EventQueue(folder, 5, 1_000_000);
+        fill(8);
+        ElkUploader u = uploader();
+        status = 400;
+        assertEquals(ElkUploader.Outcome.REJECTED, u.flushOnce());
+        assertFalse(new EventQueue(folder, 5, 1_000_000).hasDropped());
+    }
+
+    @Test
     public void manyFailedAttemptsKeepOneCumulativeReportThatIsCountedInTheBatch() throws IOException {
         queue = new EventQueue(tmp.newFolder(), 5, 1_000_000);
         ElkUploader.Timing t = new ElkUploader.Timing();
