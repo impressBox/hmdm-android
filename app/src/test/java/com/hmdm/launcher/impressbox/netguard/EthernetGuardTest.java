@@ -566,4 +566,81 @@ public class EthernetGuardTest {
         assertFalse(store.exists());
         assertEquals(NetworkGuard.EVENT_ROLLED_BACK, events.types.get(events.types.size() - 1));
     }
+
+    // --- review-2 residuals ------------------------------------------------------------------------------
+
+    @Test
+    public void shellRouteIsOfferedOnlyWithAdbModeKeep() throws Exception {
+        for (AdbShell.Level level : new AdbShell.Level[] {AdbShell.Level.SHELL, AdbShell.Level.ROOT}) {
+            EthernetPlan.Prepared off = EthernetPlan.prepare(args(GOOD), shellClass(), 29, level, shellRoutes(), false, null, null);
+            assertNull(off.change);
+            assertEquals(CommandCode.NEEDS_PRIVILEGE, off.refusal.code);
+            assertTrue(off.refusal.message, off.refusal.message.contains("adb_mode=keep"));
+            assertNull(EthernetPlan.prepare(args(GOOD), shellClass(), 29, level, shellRoutes(), true, null, null).refusal);
+        }
+        // a vendor route does not depend on adbd
+        EthernetClasses.Entry vendor = new EthernetClasses.Entry("Lab", "Box", 26, 0, "fake");
+        EthernetRoutes withFake = new EthernetRoutes().add(new FakeRoute());
+        assertNull(EthernetPlan.prepare(args(GOOD), vendor, 29, AdbShell.Level.NONE, withFake, false, null, null).refusal);
+    }
+
+    @Test
+    public void captureRefusesAStateTheRestoreCouldNotWrite() {
+        route.current = EthernetConfig.staticIp("10.0.0.50", 24, "fe80::1", Arrays.asList("10.0.0.2"));
+        Outcome o = guard.run("c-v6", change(wanted()), 30);
+        assertEquals(Verdict.NOT_STARTED, o.verdict);
+        assertEquals(0, route.writes);
+        assertFalse(store.exists());
+
+        route.current = EthernetConfig.staticIp("10.0.0.50", 24, "10.0.0.1", Arrays.asList("2001:db8::1"));
+        assertEquals(Verdict.NOT_STARTED, guard.run("c-v6dns", change(wanted()), 30).verdict);
+        assertEquals(0, route.writes);
+    }
+
+    private static final class FakeLink implements EthernetLinkWait.Probe, EthernetLinkWait.Clock {
+        long now;
+        List<String> addresses = new ArrayList<>();
+        long showAtMs = Long.MAX_VALUE;
+        String shown;
+
+        @Override
+        public List<String> ipv4Addresses(String iface) {
+            return now >= showAtMs ? Arrays.asList(shown) : addresses;
+        }
+
+        @Override
+        public long nowMs() {
+            return now;
+        }
+
+        @Override
+        public void sleep(long ms) {
+            now += ms;
+        }
+    }
+
+    @Test
+    public void applyWaitsForTheLinkToShowTheTargetAndKeeps() throws Exception {
+        route.current = oldStatic();
+        FakeLink link = new FakeLink();
+        link.addresses = Arrays.asList("10.0.0.50");
+        link.showAtMs = 12_000;
+        link.shown = "192.168.1.20";
+        dev.okFromProbe = 1;
+        Outcome o = guard.run("c-wait", new EthernetChange(route, "eth0", wanted(), link, link), 30);
+        assertEquals(Verdict.KEPT, o.verdict);
+        assertEquals(12_000, link.now);
+    }
+
+    @Test
+    public void applyThatTheLinkNeverShowsIsRolledBack() throws Exception {
+        route.current = oldStatic();
+        FakeLink link = new FakeLink();
+        link.addresses = Arrays.asList("10.0.0.50"); // the stored config changed, the live link did not
+        Outcome o = guard.run("c-stale", new EthernetChange(route, "eth0", wanted(), link, link), 30);
+        assertEquals(Verdict.APPLY_FAILED, o.verdict);
+        assertEquals(EthernetLinkWait.TIMEOUT_MS, link.now);
+        assertTrue(oldStatic().sameAs(route.current));
+        assertFalse(store.exists());
+    }
 }
