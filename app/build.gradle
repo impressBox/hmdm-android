@@ -139,6 +139,11 @@ android {
         // Local API for the player (impressbox.localapi, docs/launcher-local-api.json): SHA-256 digests of the signing
         // certificates whose apps may run its commands, comma separated; empty = nobody
         buildConfigField("String", "LOCAL_API_CALLER_CERTS", "\"\"")
+        // Signed remote commands (impressbox.command, docs/launcher-remote-commands.json): public keys as
+        // kid=base64(X.509 SPKI) pairs, comma separated, and the kind of this build (release | lab). Keys whose id the
+        // kind does not allow are never loaded; test- keys are loaded by no build. -PcommandPublicKeys / -PcommandBuildKind
+        buildConfigField("String", "COMMAND_PUBLIC_KEYS", "\"" + (project.findProperty('commandPublicKeys') ?: '') + "\"")
+        buildConfigField("String", "COMMAND_BUILD_KIND", "\"" + (project.findProperty('commandBuildKind') ?: 'release') + "\"")
         // More allowed certificates, in debug builds only (buildTypes.debug)
         buildConfigField("String", "LOCAL_API_EXTRA_CALLER_CERTS", "\"\"")
     }

@@ -6,8 +6,11 @@ the second caller of the same command executor. The Headwind server is not chang
 
 - Contract: [`docs/launcher-remote-commands.json`](launcher-remote-commands.json). The verifier, the executor and
   every signer are checked against it. Change the file first, then the code.
-- Status: contract only. No code implements it yet. The verifier, the push entry and the commands follow in later
-  changes; each must pass the test vectors of the contract.
+- Status: the verifier (steps 1-8) is in `app/src/main/java/com/hmdm/launcher/impressbox/command/` and passes all test
+  vectors (`CommandVerifierVectorsTest`). The push entry, the executor and the commands follow in later changes.
+- Keys: `BuildConfig.COMMAND_PUBLIC_KEYS` (`kid=base64 SPKI`, comma separated) and `COMMAND_BUILD_KIND` (`release` or
+  `lab`, Gradle properties `commandPublicKeys`, `commandBuildKind`). A release build loads only `prod-` keys, a lab build
+  only `lab-` keys; `test-` keys are loaded by no build, only by the unit tests.
 
 ## How a command travels
 
