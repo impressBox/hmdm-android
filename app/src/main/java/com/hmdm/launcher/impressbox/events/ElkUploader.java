@@ -197,6 +197,33 @@ public final class ElkUploader {
     }
 
     /** Documents of the queue delivered (2xx) since this object was made. */
+    /**
+     * Runs {@code task} on the uploader's own thread after {@code initialDelayMs} and then every {@code periodMs} (measured from the
+     * end of the previous run). Used by the heartbeat, so no second always-running thread exists. A task that throws is run again at
+     * the next period.
+     */
+    public void every(long initialDelayMs, long periodMs, final Runnable task) {
+        try {
+            executor.scheduleWithFixedDelay(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        task.run();
+                    } catch (RuntimeException e) {
+                        // keep the schedule alive
+                    }
+                }
+            }, initialDelayMs, periodMs, TimeUnit.MILLISECONDS);
+        } catch (RuntimeException rejected) {
+            // stopped
+        }
+    }
+
+    /** Documents waiting in the queue (for the heartbeat). */
+    public int pendingDocuments() {
+        return queue.size();
+    }
+
     public long sentDocuments() {
         return sentDocuments;
     }
