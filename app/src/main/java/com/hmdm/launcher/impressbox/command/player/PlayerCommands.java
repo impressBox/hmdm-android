@@ -27,6 +27,8 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.Settings;
 
+import java.io.File;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.hmdm.launcher.helper.SettingsHelper;
@@ -64,6 +66,8 @@ public final class PlayerCommands {
     private static final int DEFAULT_WAIT_SECONDS = 60;
 
     private static volatile ForceStopper forceStopper;
+    private static final java.util.concurrent.atomic.AtomicInteger hideInFlight = new java.util.concurrent.atomic.AtomicInteger();
+    private static final HideRestart.Pause SLEEP = Thread::sleep;
 
     private final Context context;
     private final PendingStore pending;
@@ -189,6 +193,7 @@ public final class PlayerCommands {
         data.put("alreadyRunning", false);
         if (plan.unhideFirst) {
             setHidden(pkg, false);
+            hiddenMarker(context).clear();
         }
         launch(pkg);
         startLog.started(CommandRuntime.CLOCK.nowSeconds());
@@ -238,10 +243,24 @@ public final class PlayerCommands {
                 }
                 break;
             case HIDE:
-                // killing by hiding ends the player process and its lock task; the launch below restores the kiosk
-                setHidden(pkg, true);
-                Thread.sleep(1500);
-                setHidden(pkg, false);
+                // killing by hiding ends the player process and its lock task; the launch below restores the kiosk.
+                // The unhide-pending marker is on disk before the hide; a launcher that dies in between unhides at start.
+                HideRestart.Result hr;
+                hideInFlight.incrementAndGet();
+                try {
+                    hr = HideRestart.hideAndUnhide(hiddenMarker(context), hider(), SLEEP, pkg, HideRestart.UNHIDE_ATTEMPTS);
+                } finally {
+                    hideInFlight.decrementAndGet();
+                }
+                if (hr == HideRestart.Result.MARKER_FAILED) {
+                    return fail("could not record the restart step, the player was left alone", data);
+                }
+                if (hr == HideRestart.Result.HIDE_REFUSED) {
+                    return fail("the system refused to hide " + pkg, data);
+                }
+                if (hr == HideRestart.Result.UNHIDE_FAILED) {
+                    return fail("the player " + pkg + " could not be unhidden after the restart step, it is retried at the next launcher start", data);
+                }
                 break;
             default:
                 // KILL_BACKGROUND: bring the launcher to the front so the player is in the background, then kill it
@@ -331,9 +350,47 @@ public final class PlayerCommands {
     }
 
     private void setHidden(String pkg, boolean hidden) {
-        DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
-        if (!dpm.setApplicationHidden(LegacyUtils.getAdminComponentName(context), pkg, hidden)) {
+        if (!hider(context).setHidden(pkg, hidden)) {
             throw new IllegalStateException("setApplicationHidden(" + hidden + ") was refused for " + pkg);
+        }
+    }
+
+    private HideRestart.Hider hider() {
+        return hider(context);
+    }
+
+    private static HideRestart.Hider hider(Context context) {
+        return (pkg, hidden) -> {
+            DevicePolicyManager dpm = (DevicePolicyManager) context.getSystemService(Context.DEVICE_POLICY_SERVICE);
+            return dpm.setApplicationHidden(LegacyUtils.getAdminComponentName(context), pkg, hidden);
+        };
+    }
+
+    private static HiddenPlayerMarker hiddenMarker(Context context) {
+        return new HiddenPlayerMarker(new File(context.getFilesDir(), "impressbox/command/unhide-pending.txt"));
+    }
+
+    /**
+     * Unhides the player when a restartPlayer HIDE was cut off (the launcher died between the hide and the unhide, or
+     * the unhide was refused). Called at launcher start (with retries) and at the kiosk start (one try, no waiting:
+     * main thread). Never throws; skipped while a restart of this process is between hide and unhide.
+     */
+    public static boolean recoverHiddenPlayer(Context context, int attempts) {
+        try {
+            if (hideInFlight.get() > 0) {
+                return true;
+            }
+            Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+            HiddenPlayerMarker marker = hiddenMarker(app);
+            String pkg = marker.read();
+            boolean ok = HideRestart.recover(marker, hider(app), SLEEP, attempts);
+            if (pkg != null) {
+                RemoteLogger.log(app, ok ? Const.LOG_INFO : Const.LOG_WARN, "IBCMD player " + pkg
+                        + (ok ? " unhidden after an interrupted restart" : " is still hidden, unhide refused"));
+            }
+            return ok;
+        } catch (Throwable e) {
+            return false;
         }
     }
 

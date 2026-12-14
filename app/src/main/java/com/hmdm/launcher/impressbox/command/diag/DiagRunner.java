@@ -86,6 +86,8 @@ public final class DiagRunner {
         } catch (SecurityException e) {
             // the system refused although the permission check passed (revoked meanwhile, or a ROM rule)
             return DiagSection.missing(name, "NEEDS_PRIVILEGE", "refused by the system: " + short1(e));
+        } catch (java.util.concurrent.TimeoutException e) {
+            return DiagSection.missing(name, "FAILED", "timed out: " + e.getMessage());
         } catch (Exception e) {
             return DiagSection.missing(name, "FAILED", short1(e));
         }

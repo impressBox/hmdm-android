@@ -40,6 +40,7 @@ import android.provider.Settings;
 
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.command.ProcessGuard;
 import com.hmdm.launcher.impressbox.command.player.PlayerResolver;
 import com.hmdm.launcher.json.ServerConfig;
 import com.hmdm.launcher.util.LegacyUtils;
@@ -411,12 +412,14 @@ final class AndroidDiagSource implements DiagSource {
     private static String runLogcat(List<String> cmd) throws Exception {
         java.lang.Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
         try {
-            InputStream in = p.getInputStream();
-            String text = CappedReader.read(in, LOGCAT_READ_CAP);
-            if (!p.waitFor(LOGCAT_TIMEOUT_S, TimeUnit.SECONDS)) {
-                text += "[logcat did not end in " + LOGCAT_TIMEOUT_S + " s, output may be short]\n";
+            // a wedged logd keeps the pipe open: the watchdog destroys logcat at the timeout, the section reports it
+            String text = ProcessGuard.readText(p, LOGCAT_READ_CAP, LOGCAT_TIMEOUT_S * 1000);
+            if (!p.waitFor(2, TimeUnit.SECONDS)) {
+                text += "[logcat did not exit after its output ended]\n";
             }
             return text;
+        } catch (ProcessGuard.TimedOutException e) {
+            throw new java.util.concurrent.TimeoutException("logcat " + e.getMessage());
         } finally {
             p.destroy();
         }
