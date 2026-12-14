@@ -45,6 +45,20 @@ public final class GuardStore {
         return StateFiles.writeAtomic(file, record.toJson());
     }
 
+    /**
+     * True while the record on disk is an Ethernet change through the shell route: its restore needs the local adbd, so
+     * the ADB keeper keeps ADB open until the record is gone (also at boot, before the recovery has run).
+     */
+    public boolean needsAdb() {
+        return needsAdb(read());
+    }
+
+    /** Pure form of {@link #needsAdb()}. */
+    static boolean needsAdb(GuardRecord record) {
+        return record != null && NetState.ETHERNET.equals(record.kind)
+                && EthernetShellRoute.ID.equals(NetState.parse(record.previous).path("route").asText(""));
+    }
+
     public void clear() {
         if (file.isFile() && !file.delete()) {
             // a file that cannot be removed would make the next start restore again; an empty overwrite is not a record

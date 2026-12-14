@@ -94,4 +94,23 @@ public class WifiRestoreRulesTest {
         Plan p = WifiRestoreRules.plan("garbage", null, false);
         assertNotNull(p.problem);
     }
+
+    @Test
+    public void aTrustedEmptyListStillRemovesTheSavedId() {
+        Plan p = WifiRestoreRules.plan(STATE, new ArrayList<Net>(), true);
+        assertEquals(Arrays.asList(12), p.remove);
+        assertFalse(p.listUnknown);
+        // a list that lacks the id is no reason to skip the call either
+        assertEquals(Arrays.asList(12), WifiRestoreRules.plan(STATE, Collections.singletonList(new Net(4, "\"other\"")), true).remove);
+    }
+
+    @Test
+    public void aRefusedRemovalIsAcceptedOnlyForANonEmptyListWithoutTheId() {
+        List<Net> others = Collections.singletonList(new Net(4, "\"other\""));
+        assertTrue(WifiRestoreRules.removalRefusalAcceptable(false, 12, others));
+        assertFalse(WifiRestoreRules.removalRefusalAcceptable(false, 4, others));
+        assertFalse(WifiRestoreRules.removalRefusalAcceptable(false, 12, new ArrayList<Net>()));
+        assertFalse(WifiRestoreRules.removalRefusalAcceptable(false, 12, null));
+        assertFalse(WifiRestoreRules.removalRefusalAcceptable(true, 12, others));
+    }
 }

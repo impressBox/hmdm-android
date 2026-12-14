@@ -50,6 +50,17 @@ public final class EthernetPlan {
      * (docs/ethernet-static-ip.md 3.1). Null when it can, else why not.
      */
     public static String shellRouteProblem(int sdk, AdbShell.Level level) {
+        return shellRouteProblem(sdk, level, true);
+    }
+
+    /**
+     * As above, and the shell route is offered only with {@code adb_mode=keep}: the restore after a reboot or crash needs
+     * the local adbd, which the other modes close at boot.
+     */
+    public static String shellRouteProblem(int sdk, AdbShell.Level level, boolean adbModeKeep) {
+        if (!adbModeKeep) {
+            return "the Ethernet shell route needs adb_mode=keep: a restore after a reboot needs the local adbd";
+        }
         if (level == null || level == AdbShell.Level.NONE) {
             return "the local adb shell is not reachable";
         }
@@ -61,6 +72,12 @@ public final class EthernetPlan {
 
     public static Prepared prepare(JsonNode args, EthernetClasses.Entry cls, int sdk, AdbShell.Level level,
                                    EthernetRoutes routes) {
+        return prepare(args, cls, sdk, level, routes, true, null, null);
+    }
+
+    public static Prepared prepare(JsonNode args, EthernetClasses.Entry cls, int sdk, AdbShell.Level level,
+                                   EthernetRoutes routes, boolean adbModeKeep, EthernetLinkWait.Probe link,
+                                   EthernetLinkWait.Clock clock) {
         if (cls == null) {
             return refuse(CommandCode.UNSUPPORTED, "ethernetSet is not proven on this device class");
         }
@@ -81,12 +98,12 @@ public final class EthernetPlan {
             return refuse(CommandCode.UNSUPPORTED, "route " + cls.routeId + " is not present on this device");
         }
         if (EthernetShellRoute.ID.equals(cls.routeId)) {
-            String why = shellRouteProblem(sdk, level);
+            String why = shellRouteProblem(sdk, level, adbModeKeep);
             if (why != null) {
                 return refuse(CommandCode.NEEDS_PRIVILEGE, why);
             }
         }
-        return new Prepared(null, new EthernetChange(route, iface, target), args.path("verifySeconds").asInt(0));
+        return new Prepared(null, new EthernetChange(route, iface, target, link, clock), args.path("verifySeconds").asInt(0));
     }
 
     private static Prepared refuse(CommandCode code, String why) {
