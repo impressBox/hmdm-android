@@ -7,7 +7,16 @@ the second caller of the same command executor. The Headwind server is not chang
 - Contract: [`docs/launcher-remote-commands.json`](launcher-remote-commands.json). The verifier, the executor and
   every signer are checked against it. Change the file first, then the code.
 - Status: the verifier (steps 1-8) is in `app/src/main/java/com/hmdm/launcher/impressbox/command/` and passes all test
-  vectors (`CommandVerifierVectorsTest`). The push entry, the executor and the commands follow in later changes.
+  vectors (`CommandVerifierVectorsTest`). The push entry (`CommandPush`, hooked in `PushNotificationProcessor`) and the
+  executor (`CommandExecutor`, also used by the local API service) are in; no command has a handler yet, so every
+  command answers `UNSUPPORTED` until P3.3 and later register theirs in `CommandRuntime.pushHandlers`.
+- Launcher side of step 6, 5 and 9: seen ids in `files/impressbox/command/seen-ids.txt` (last 500, atomic), limit
+  counters in `limits.txt` (table `CommandPolicy`, checked against this JSON by `CommandPolicyTest`), results waiting
+  for a reboot in `pending.json` (sent at the next launcher start). Server time comes from the `Date` header of every
+  HMDM answer (`ServerDateInterceptor` -> `ServerClock`).
+- Events for now: one line per stage through RemoteLogger, `IBCMD <received|started|result> {json}`; a refusal in
+  step 1 or 2 is `IBCMD received {kid, length, sha256, step, code}`, at most 10 per hour. They move to the events queue
+  (`docs/launcher-events.json`) when that is merged; only the `EventSink` changes.
 - Keys: `BuildConfig.COMMAND_PUBLIC_KEYS` (`kid=base64 SPKI`, comma separated) and `COMMAND_BUILD_KIND` (`release` or
   `lab`, Gradle properties `commandPublicKeys`, `commandBuildKind`). A release build loads only `prod-` keys, a lab build
   only `lab-` keys; `test-` keys are loaded by no build, only by the unit tests.

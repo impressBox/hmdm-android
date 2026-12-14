@@ -1,0 +1,340 @@
+/*
+ * Copyright (C) 2026 impressBox
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.hmdm.launcher.impressbox.command;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
+import org.junit.Before;
+import org.junit.Rule;
+import org.junit.Test;
+import org.junit.rules.TemporaryFolder;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+
+public class CommandExecutorTest {
+
+    @Rule
+    public TemporaryFolder tmp = new TemporaryFolder();
+
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final List<String> events = new ArrayList<>();
+    private final List<Integer> levels = new ArrayList<>();
+    private long now = 100_000;
+    private int sdk = 34;
+    private boolean owner = true;
+    private boolean shell = false;
+    private HandlerRegistry handlers;
+    private CommandExecutor executor;
+    private int calls;
+
+    @Before
+    public void setUp() {
+        handlers = new HandlerRegistry();
+        build();
+    }
+
+    private void build() {
+        DeviceEnv env = new DeviceEnv() {
+            @Override
+            public int sdk() {
+                return sdk;
+            }
+
+            @Override
+            public boolean has(CommandPolicy.Level level) {
+                switch (level) {
+                    case NONE:
+                        return true;
+                    case L0:
+                        return owner;
+                    case L2:
+                        return shell;
+                    default:
+                        return false;
+                }
+            }
+
+            @Override
+            public String reached() {
+                return shell ? "shell" : owner ? "owner" : "none";
+            }
+        };
+        executor = new CommandExecutor(env, () -> now, new LimitTracker(new File(tmp.getRoot(), "limits.txt")),
+                new PendingStore(new File(tmp.getRoot(), "pending.json")), (level, line) -> {
+            levels.add(level);
+            events.add(line);
+        });
+    }
+
+    private CommandRequest req(String cmd, CallerType caller) {
+        return new CommandRequest("id-" + (++calls), cmd, mapper.createObjectNode(), "user:1", caller);
+    }
+
+    private CommandRequest push(String cmd) {
+        return req(cmd, CallerType.PUSH);
+    }
+
+    private void ok(String cmd) {
+        handlers.register(cmd, r -> CommandOutcome.done(CommandResult.ok("done " + r.cmd)));
+    }
+
+    @Test
+    public void unknownCommandIsUnknown() {
+        assertEquals(CommandCode.UNKNOWN_COMMAND, executor.execute(push("rm"), handlers).code);
+    }
+
+    @Test
+    public void aPushOnlyCommandIsUnknownThroughTheLocalApi() {
+        ok("startPlayer");
+        assertEquals(CommandCode.UNKNOWN_COMMAND, executor.execute(req("startPlayer", CallerType.LOCAL_API), handlers).code);
+        assertEquals(CommandCode.OK, executor.execute(push("startPlayer"), handlers).code);
+    }
+
+    @Test
+    public void aCommandWithoutHandlerIsUnsupported() {
+        CommandResult r = executor.execute(push("reboot"), handlers);
+        assertEquals(CommandCode.UNSUPPORTED, r.code);
+        assertTrue(r.message.contains("not implemented"));
+    }
+
+    @Test
+    public void everyCommandOfThePolicyIsUnsupportedWithoutHandler() {
+        for (CommandPolicy.Entry e : CommandPolicy.all().values()) {
+            assertEquals(e.name, CommandCode.UNSUPPORTED, executor.execute(push(e.name), handlers).code);
+        }
+    }
+
+    @Test
+    public void oldAndroidIsUnsupported() {
+        ok("setTime");
+        sdk = 27;
+        assertEquals(CommandCode.UNSUPPORTED, executor.execute(push("setTime"), handlers).code);
+        sdk = 28;
+        assertEquals(CommandCode.OK, executor.execute(push("setTime"), handlers).code);
+    }
+
+    @Test
+    public void notOwnerIsNotDeviceOwner() {
+        ok("reboot");
+        owner = false;
+        assertEquals(CommandCode.NOT_DEVICE_OWNER, executor.execute(push("reboot"), handlers).code);
+    }
+
+    @Test
+    public void missingShellNeedsPrivilegeWithTheLevels() {
+        ok("exec");
+        CommandResult r = executor.execute(push("exec"), handlers);
+        assertEquals(CommandCode.NEEDS_PRIVILEGE, r.code);
+        assertEquals("L2", r.data.get("needs").asText());
+        assertEquals("owner", r.data.get("has").asText());
+        shell = true;
+        assertEquals(CommandCode.OK, executor.execute(push("exec"), handlers).code);
+    }
+
+    @Test
+    public void limitIsEnforcedAndSaysWhenItFrees() {
+        ok("reboot");
+        for (int i = 0; i < 3; i++) {
+            assertEquals(CommandCode.OK, executor.execute(push("reboot"), handlers).code);
+        }
+        now += 10;
+        CommandResult r = executor.execute(push("reboot"), handlers);
+        assertEquals(CommandCode.RATE_LIMITED, r.code);
+        assertEquals(86400 - 10, r.data.get("retryAfterSeconds").asLong());
+        assertEquals(3, calls - 1);
+    }
+
+    @Test
+    public void localApiAndPushShareOneCounter() {
+        ok("setTimeZone");
+        for (int i = 0; i < 6; i++) {
+            assertEquals(CommandCode.OK, executor.execute(req("setTimeZone", CallerType.LOCAL_API), handlers).code);
+            assertEquals(CommandCode.OK, executor.execute(push("setTimeZone"), handlers).code);
+        }
+        assertEquals(CommandCode.RATE_LIMITED, executor.execute(push("setTimeZone"), handlers).code);
+        assertEquals(CommandCode.RATE_LIMITED, executor.execute(req("setTimeZone", CallerType.LOCAL_API), handlers).code);
+    }
+
+    @Test
+    public void limitSurvivesARestart() {
+        ok("reboot");
+        for (int i = 0; i < 3; i++) {
+            executor.execute(push("reboot"), handlers);
+        }
+        build(); // new process: new tracker over the same file
+        assertEquals(CommandCode.RATE_LIMITED, executor.execute(push("reboot"), handlers).code);
+    }
+
+    @Test
+    public void refusalsDoNotUseALimit() {
+        handlers.register("setTimeZone", r -> CommandOutcome.done(CommandResult.of(CommandCode.MANAGED_BY_CONFIG, "fixed")));
+        for (int i = 0; i < 40; i++) {
+            assertEquals(CommandCode.MANAGED_BY_CONFIG, executor.execute(push("setTimeZone"), handlers).code);
+        }
+        owner = false;
+        for (int i = 0; i < 40; i++) {
+            assertEquals(CommandCode.NOT_DEVICE_OWNER, executor.execute(push("setTimeZone"), handlers).code);
+        }
+    }
+
+    @Test
+    public void failureUsesTheLimit() {
+        handlers.register("reboot", r -> CommandOutcome.done(CommandResult.of(CommandCode.FAILED, "x")));
+        for (int i = 0; i < 3; i++) {
+            assertEquals(CommandCode.FAILED, executor.execute(push("reboot"), handlers).code);
+        }
+        assertEquals(CommandCode.RATE_LIMITED, executor.execute(push("reboot"), handlers).code);
+    }
+
+    @Test
+    public void minIntervalOfRestartPlayer() {
+        ok("restartPlayer");
+        assertEquals(CommandCode.OK, executor.execute(push("restartPlayer"), handlers).code);
+        now += 60;
+        CommandResult r = executor.execute(push("restartPlayer"), handlers);
+        assertEquals(CommandCode.RATE_LIMITED, r.code);
+        assertEquals(60, r.data.get("retryAfterSeconds").asLong());
+    }
+
+    @Test
+    public void exceptionsBecomeCodes() {
+        handlers.register("setTime", r -> {
+            throw new SecurityException("no");
+        });
+        handlers.register("setAutoTime", r -> {
+            throw new IllegalStateException("boom");
+        });
+        assertEquals(CommandCode.REFUSED, executor.execute(push("setTime"), handlers).code);
+        CommandResult f = executor.execute(push("setAutoTime"), handlers);
+        assertEquals(CommandCode.FAILED, f.code);
+        assertTrue(f.message.contains("IllegalStateException"));
+    }
+
+    @Test
+    public void eventsAreStartedThenResultWithIdAndActor() throws Exception {
+        ok("reboot");
+        executor.execute(push("reboot"), handlers);
+        assertEquals(2, events.size());
+        assertTrue(events.get(0).startsWith("IBCMD started {"));
+        assertTrue(events.get(1).startsWith("IBCMD result {"));
+        assertEquals("id-1", mapper.readTree(events.get(1).substring("IBCMD result ".length())).get("id").asText());
+        assertEquals("user:1", mapper.readTree(events.get(1).substring("IBCMD result ".length())).get("actor").asText());
+        assertEquals(0, mapper.readTree(events.get(1).substring("IBCMD result ".length())).get("code").asInt());
+    }
+
+    @Test
+    public void aRefusalHasOnlyAResultEvent() {
+        owner = false;
+        ok("reboot");
+        executor.execute(push("reboot"), handlers);
+        assertEquals(1, events.size());
+        assertTrue(events.get(0).startsWith("IBCMD result {"));
+        assertEquals(Integer.valueOf(EventSink.WARN), levels.get(0));
+    }
+
+    @Test
+    public void readOnlyCommandThatWorkedStaysInLogcat() {
+        ok("getStatus");
+        executor.execute(req("getStatus", CallerType.LOCAL_API), handlers);
+        assertEquals(2, events.size());
+        assertEquals(Integer.valueOf(EventSink.DEBUG), levels.get(0));
+        assertEquals(Integer.valueOf(EventSink.DEBUG), levels.get(1));
+    }
+
+    @Test
+    public void startedEventCarriesArgumentsWithSecretsHidden() throws Exception {
+        ok("wifiAdd");
+        ObjectNode args = mapper.createObjectNode();
+        args.put("ssid", "lab");
+        args.put("passphrase", "hunter2");
+        executor.execute(new CommandRequest("id-x", "wifiAdd", args, "user:1", CallerType.PUSH), handlers);
+        assertTrue(events.get(0).contains("\"ssid\":\"lab\""));
+        assertFalse(events.get(0).contains("hunter2"));
+        assertTrue(events.get(0).contains("\"passphrase\":\"***\""));
+    }
+
+    @Test
+    public void aPendingCommandSendsNoResultNowAndOneAfterTheBoot() throws Exception {
+        handlers.register("reboot", r -> CommandOutcome.awaitingReboot(41, now + 300));
+        CommandResult first = executor.execute(push("reboot"), handlers);
+        assertEquals(CommandCode.OK, first.code);
+        assertEquals("only started", 1, events.size());
+        assertTrue(events.get(0).startsWith("IBCMD started"));
+
+        build(); // the device rebooted: new process, same disk
+        now += 120;
+        assertEquals(0, executor.resolvePending(41));
+        assertEquals(1, executor.resolvePending(42));
+        assertEquals(2, events.size());
+        String line = events.get(1);
+        assertTrue(line.startsWith("IBCMD result {"));
+        assertEquals("id-1", mapper.readTree(line.substring("IBCMD result ".length())).get("id").asText());
+        assertEquals(42, mapper.readTree(line.substring("IBCMD result ".length())).get("data").get("bootCount").asInt());
+        assertEquals("not sent twice", 0, executor.resolvePending(43));
+    }
+
+    @Test
+    public void aPendingCommandThatCannotBeKeptFailsNow() throws Exception {
+        File blocker = tmp.newFile("blocker");
+        executor = new CommandExecutor(new DeviceEnv() {
+            public int sdk() {
+                return 34;
+            }
+
+            public boolean has(CommandPolicy.Level l) {
+                return true;
+            }
+
+            public String reached() {
+                return "owner";
+            }
+        }, () -> now, new LimitTracker(new File(tmp.getRoot(), "l.txt")),
+                new PendingStore(new File(blocker, "pending.json")), (level, line) -> events.add(line));
+        handlers.register("reboot", r -> CommandOutcome.awaitingReboot(1, now + 300));
+        assertEquals(CommandCode.FAILED, executor.execute(push("reboot"), handlers).code);
+    }
+
+    @Test
+    public void fallbackRegistryIsUsedAndOwnHandlerWins() {
+        HandlerRegistry shared = new HandlerRegistry();
+        shared.register("getStatus", r -> CommandOutcome.done(CommandResult.ok("shared")));
+        HandlerRegistry own = new HandlerRegistry(shared);
+        assertEquals("shared", executor.execute(push("getStatus"), own).message);
+        own.register("getStatus", r -> CommandOutcome.done(CommandResult.ok("own")));
+        assertEquals("own", executor.execute(push("getStatus"), own).message);
+    }
+
+    @Test
+    public void resultMessageAndDataAreBounded() {
+        StringBuilder big = new StringBuilder();
+        for (int i = 0; i < 3000; i++) {
+            big.append("x");
+        }
+        ObjectNode data = mapper.createObjectNode();
+        data.put("blob", big.toString() + big + big + big + big + big + big);
+        CommandResult r = new CommandResult(CommandCode.OK, big.toString(), data);
+        assertEquals(CommandResult.MAX_MESSAGE, r.message.length());
+        assertTrue(r.data.get("truncated").asBoolean());
+    }
+}
