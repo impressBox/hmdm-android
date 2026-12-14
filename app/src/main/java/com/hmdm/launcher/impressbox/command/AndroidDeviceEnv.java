@@ -16,6 +16,7 @@
 
 package com.hmdm.launcher.impressbox.command;
 
+import com.hmdm.launcher.impressbox.ServerSettings;
 import android.content.Context;
 import android.os.Build;
 
@@ -72,7 +73,6 @@ final class AndroidDeviceEnv implements DeviceEnv {
     @Override
     public CommandResult gate(String cmd) {
         // P3.7: exec needs remote_shell on in the HMDM configuration
-        return ShellRules.gate(cmd, SettingsHelper.getInstance(context)
-                .getAppPreference(context.getPackageName(), ShellRules.SETTING_REMOTE_SHELL));
+        return ShellRules.gate(cmd, ServerSettings.get(context, ShellRules.SETTING_REMOTE_SHELL));
     }
 }

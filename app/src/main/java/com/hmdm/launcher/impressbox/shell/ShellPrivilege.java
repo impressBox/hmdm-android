@@ -39,23 +39,33 @@ import java.util.List;
  */
 public final class ShellPrivilege implements ForceStopper {
 
-    private static final String KEY_FILE = "impressbox/adb/adbkey";
+    // an earlier build wrote the private key to this file; the key now lives in AndroidKeyStore and the file is removed
+    private static final String LEGACY_KEY_FILE = "impressbox/adb/adbkey";
+    private static final String GRANT_FILE = "impressbox/adb/grant-attempt";
     private static final String[] SELF_GRANT = {Manifest.permission.DUMP, Manifest.permission.READ_LOGS};
-    private static final long GRANT_RETRY_MS = 10 * 60 * 1000;
-
+    
     private static ShellPrivilege instance;
 
     private final Context context;
-    private final AdbKeys.Store keys;
+    private final AdbKeyHolder keys;
     private final AdbShell shell;
-    private long lastGrantAttemptMs;
+    private final GrantRetry grantRetry;
 
     private ShellPrivilege(Context context) {
         this.context = context;
         String name = "impressbox-launcher@" + context.getPackageName();
-        this.keys = new AdbKeys.Store(new File(context.getFilesDir(), KEY_FILE), name);
+        File legacy = new File(context.getFilesDir(), LEGACY_KEY_FILE);
+        if (legacy.exists()) {
+            legacy.delete();
+        }
+        new File(legacy.getPath() + ".tmp").delete();
+        this.keys = new AdbKeyHolder(new AndroidKeyStoreBackend(), name, System::currentTimeMillis);
+        this.grantRetry = new GrantRetry(new GrantRetry.FileStore(new File(context.getFilesDir(), GRANT_FILE)),
+                GrantRetry.RETRY_MS);
+        final android.content.ContentResolver resolver = context.getContentResolver();
         this.shell = new AdbShell("127.0.0.1", () -> ShellRules.ports(systemProperty("service.adb.tcp.port")),
-                () -> keys.pair().getPrivate(), System::currentTimeMillis);
+                keys::privateKey, System::currentTimeMillis,
+                key -> android.provider.Settings.Global.getString(resolver, key));
     }
 
     public static synchronized ShellPrivilege get(Context context) {
@@ -121,17 +131,16 @@ public final class ShellPrivilege implements ForceStopper {
     }
 
     private synchronized void selfGrant() {
-        long now = System.currentTimeMillis();
         List<String> missing = new ArrayList<>();
         for (String perm : SELF_GRANT) {
             if (!granted(perm)) {
                 missing.add(perm);
             }
         }
-        if (missing.isEmpty() || now - lastGrantAttemptMs < GRANT_RETRY_MS) {
+        // the time is stored before the grant: a grant that restarts the process does not start again at once
+        if (missing.isEmpty() || !grantRetry.begin(System.currentTimeMillis())) {
             return;
         }
-        lastGrantAttemptMs = now;
         for (String perm : missing) {
             String short1 = perm.substring("android.permission.".length());
             try {

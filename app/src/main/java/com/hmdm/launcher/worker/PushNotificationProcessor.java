@@ -36,6 +36,7 @@ import com.hmdm.launcher.Const;
 import com.hmdm.launcher.db.DatabaseHelper;
 import com.hmdm.launcher.db.DownloadTable;
 import com.hmdm.launcher.helper.ConfigUpdater;
+import com.hmdm.launcher.impressbox.guard.StoragePathRule;
 import com.hmdm.launcher.helper.SettingsHelper;
 import com.hmdm.launcher.json.Application;
 import com.hmdm.launcher.json.Download;
@@ -108,7 +109,7 @@ public class PushNotificationProcessor {
             return;
         } else if (message.getMessageType().equals(PushMessage.TYPE_RUN_COMMAND)) {
             // Run a command-line script
-            // impressBox F-06: build flag ALLOW_PUSH_RUN_COMMAND (default true); false refuses and logs the push
+            // impressBox F-06: build flag ALLOW_PUSH_RUN_COMMAND (default false); false refuses and logs the push
             if (!BuildConfig.ALLOW_PUSH_RUN_COMMAND) {
                 RemoteLogger.log(context, Const.LOG_WARN, "push_runCommand refused: disabled in this build");
                 return;
@@ -288,7 +289,10 @@ public class PushNotificationProcessor {
 
         try {
             String path = payload.getString("path");
-            File file = new File(Environment.getExternalStorageDirectory(), path);
+            File file = resolveStoragePath(context, path);
+            if (file == null) {
+                return;
+            }
             file.delete();
             RemoteLogger.log(context, Const.LOG_INFO, "Deleted file: " + path);
         } catch (Exception e) {
@@ -297,11 +301,24 @@ public class PushNotificationProcessor {
         }
     }
 
+    /** impressBox: the push path, resolved; null (and a log line) when it would leave external storage. */
+    private static File resolveStoragePath(Context context, String path) {
+        File file = StoragePathRule.resolveUnder(Environment.getExternalStorageDirectory(), path);
+        if (file == null) {
+            RemoteLogger.log(context, Const.LOG_WARN, "File push refused: path is outside external storage");
+        }
+        return file;
+    }
+
     private static void deleteRecursive(File fileOrDirectory) {
-        if (fileOrDirectory.isDirectory()) {
+        // impressBox: a link that leads out of the tree is removed itself, its target is not entered
+        if (fileOrDirectory.isDirectory()
+                && StoragePathRule.isStrictlyInside(Environment.getExternalStorageDirectory(), fileOrDirectory)) {
             File[] childFiles = fileOrDirectory.listFiles();
-            for (File child : childFiles) {
-                deleteRecursive(child);
+            if (childFiles != null) {
+                for (File child : childFiles) {
+                    deleteRecursive(child);
+                }
             }
         }
         fileOrDirectory.delete();
@@ -315,7 +332,10 @@ public class PushNotificationProcessor {
 
         try {
             String path = payload.getString("path");
-            File file = new File(Environment.getExternalStorageDirectory(), path);
+            File file = resolveStoragePath(context, path);
+            if (file == null) {
+                return;
+            }
             deleteRecursive(file);
             RemoteLogger.log(context, Const.LOG_INFO, "Deleted directory: " + path);
         } catch (Exception e) {
@@ -332,13 +352,19 @@ public class PushNotificationProcessor {
 
         try {
             String path = payload.getString("path");
-            File file = new File(Environment.getExternalStorageDirectory(), path);
+            File file = resolveStoragePath(context, path);
+            if (file == null) {
+                return;
+            }
             if (!file.isDirectory()) {
                 RemoteLogger.log(context, Const.LOG_WARN, "Directory purge failed: not a directory: " + path);
                 return;
             }
             String recursive = payload.optString("recursive");
             File[] childFiles = file.listFiles();
+            if (childFiles == null) {
+                return;
+            }
             for (File child : childFiles) {
                 if (recursive == null || !recursive.equals("1")) {
                     if (!child.isDirectory()) {

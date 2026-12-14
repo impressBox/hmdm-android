@@ -74,10 +74,10 @@ public final class ElkLog {
         try {
             SettingsHelper settings = SettingsHelper.getInstance(context);
             String pkg = context.getPackageName();
-            if (!ElkFilter.setting(settings.getAppPreference(pkg, SETTING_ENABLED), true)) {
+            if (!ElkFilter.setting(ServerSettings.get(settings, context, SETTING_ENABLED), true)) {
                 return;
             }
-            boolean debugOn = ElkFilter.setting(settings.getAppPreference(pkg, SETTING_DEBUG), false);
+            boolean debugOn = ElkFilter.setting(ServerSettings.get(settings, context, SETTING_DEBUG), false);
             boolean mine = ElkFilter.needsCaller(level) && calledFromImpressbox();
             if (!ElkFilter.accept(level, mine, debugOn)) {
                 return;
@@ -102,7 +102,7 @@ public final class ElkLog {
         }
         try {
             SettingsHelper settings = SettingsHelper.getInstance(context);
-            if (!ElkFilter.setting(settings.getAppPreference(context.getPackageName(), SETTING_ENABLED), true)) {
+            if (!ElkFilter.setting(ServerSettings.get(settings, context, SETTING_ENABLED), true)) {
                 return;
             }
             ElkUploader u = uploader(context);
@@ -127,7 +127,7 @@ public final class ElkLog {
         }
         try {
             SettingsHelper settings = SettingsHelper.getInstance(context);
-            if (!ElkFilter.setting(settings.getAppPreference(context.getPackageName(), SETTING_ENABLED), true)) {
+            if (!ElkFilter.setting(ServerSettings.get(settings, context, SETTING_ENABLED), true)) {
                 return null;
             }
             ElkUploader u = uploader(context);
@@ -181,8 +181,7 @@ public final class ElkLog {
         }, new ElkHttpTransport(BuildConfig.ELK_URL, 10_000, 30_000), new ElkUploader.Conditions() {
             @Override
             public boolean enabled() {
-                return ElkFilter.setting(SettingsHelper.getInstance(appContext)
-                        .getAppPreference(appContext.getPackageName(), SETTING_ENABLED), true);
+                return ElkFilter.setting(ServerSettings.get(appContext, SETTING_ENABLED), true);
             }
 
             @Override

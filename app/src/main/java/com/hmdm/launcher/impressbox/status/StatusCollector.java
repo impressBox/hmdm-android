@@ -15,6 +15,7 @@
  */
 package com.hmdm.launcher.impressbox.status;
 
+import com.hmdm.launcher.impressbox.ServerSettings;
 import android.app.ActivityManager;
 import android.app.AppOpsManager;
 import android.app.usage.UsageEvents;
@@ -220,8 +221,7 @@ final class StatusCollector {
     private static StatusSnapshot.Adb adb(Context context) {
         try {
             StatusSnapshot.Adb a = new StatusSnapshot.Adb();
-            a.adbMode = AdbPolicy.parseMode(SettingsHelper.getInstance(context)
-                    .getAppPreference(context.getPackageName(), AdbPolicy.SETTING_MODE)).value;
+            a.adbMode = AdbPolicy.parseMode(ServerSettings.get(context, AdbPolicy.SETTING_MODE)).value;
             a.adbEnabled = Settings.Global.getInt(context.getContentResolver(), Settings.Global.ADB_ENABLED, 0) == 1;
             a.tcpPort = AdbKeeper.listeningTcpPort();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
