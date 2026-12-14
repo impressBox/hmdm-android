@@ -19,6 +19,8 @@ import android.content.Context;
 
 import com.hmdm.launcher.impressbox.ElkLog;
 import com.hmdm.launcher.impressbox.LauncherTicker;
+import com.hmdm.launcher.impressbox.adb.AdbExposure;
+import com.hmdm.launcher.impressbox.adb.AdbExposureMonitor;
 import com.hmdm.launcher.impressbox.events.ElkUploader;
 import com.hmdm.launcher.impressbox.events.EventDocuments;
 
@@ -41,6 +43,13 @@ public final class StatusHeartbeat {
             @Override
             public void run() {
                 sendNow(context, uploader);
+            }
+        });
+        // ADB exposure self-report: measures every 30 minutes and sends an event when the answer changed
+        LauncherTicker.shared().register("adbExposure", FIRST_DELAY_MS, AdbExposure.PERIOD_MS, new Runnable() {
+            @Override
+            public void run() {
+                AdbExposureMonitor.tick(context);
             }
         });
     }

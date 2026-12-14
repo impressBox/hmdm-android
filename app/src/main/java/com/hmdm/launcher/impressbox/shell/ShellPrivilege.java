@@ -174,7 +174,7 @@ public final class ShellPrivilege implements ForceStopper {
         return Integer.valueOf(0).equals(r.exitCode);
     }
 
-    static String systemProperty(String name) {
+    public static String systemProperty(String name) {
         try {
             Class<?> c = Class.forName("android.os.SystemProperties");
             Method m = c.getMethod("get", String.class, String.class);

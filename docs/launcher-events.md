@@ -96,13 +96,14 @@ without the MDM server's log rules. DEBUG goes out only while `elk_debug` is on.
 | `launcher.app.removed` | Application uninstalled | `pkg`, `version` |
 | `launcher.app.failed` | Each failed attempt | `pkg`, `operation`, `stage`, `targetVersion`, `reason`, `attempt` |
 | `launcher.push.received` | Every push message | `messageType`, `payloadBytes`, `handled`; never the payload |
-| `launcher.status` | Every 15 minutes and after boot | `bootEpoch`, `buildKind`, `deviceIdSource`, `player`, `vpn`, `adb`, `storage`, `memory`, `level`, `permissions`, `homePackage`, `foregroundPackage`, `mdm`, `firstAid`, `queue` |
+| `launcher.status` | Every 15 minutes and after boot | `bootEpoch`, `buildKind`, `deviceIdSource`, `player`, `vpn`, `adb` (with `adb.exposure`), `storage`, `memory`, `level`, `permissions`, `homePackage`, `foregroundPackage`, `mdm`, `firstAid`, `queue` |
 | `launcher.vpn.enrolled` | Each enrolment result | `ok`, `address`, `publicKey`, `reason`, `attempt` |
 | `launcher.vpn.up` | Tunnel down → up | `address`, `alwaysOn`, `trigger`, `downForSec` |
 | `launcher.vpn.down` | Tunnel up → down | `reason`, `upForSec` |
 | `launcher.vpn.handshake` | Handshake state changed | `state` (`fresh`, `stale`, `never`), `handshakeAgeSec` |
 | `launcher.vpn.alwaysOn` | Always-on VPN set or cleared | `enabled`, `ok` |
 | `launcher.adb.state` | ADB changed, whoever did it; once after boot | `adbEnabled`, `tcpPort`, `wirelessDebugging`, `adbMode`, `previous`, `reason`, `actor`, `silentSec` |
+| `launcher.adb.exposure` | The ADB exposure report changed (answer of port 5555 on loopback and each own address: `closed` / `key` / `none` / `unknown`; interfaces; build type; `su` presence); first measurement after start | `loopback`, `addresses`, `interfaces`, `buildType`, `debuggable`, `adbEnabled`, `suPresent`, `previous` |
 | `launcher.adb.session.opened` | `adbSession` opened ADB or moved the expiry | `cmdId`, `actor`, `minutes`, `expiresAt`, `extended` |
 | `launcher.adb.session.closed` | The session ended | `cmdId`, `actor`, `reason`, `closedBy`, `durationSec` |
 | `launcher.cmd.rejected` | A command envelope with an unknown key or a bad signature | `codeName`, `keyId`, `envelopeBytes`, `envelopeSha256`; nothing of the payload |

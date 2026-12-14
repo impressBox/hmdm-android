@@ -237,6 +237,13 @@ final class StatusCollector {
                 a.expiresAt = expires / 1000;
             }
             a.publicKey = ShellPrivilege.get(context).publicKeyLine();
+            // measured at most every 30 minutes (the exposure task shares the result); a probe never sends the key
+            com.hmdm.launcher.impressbox.adb.AdbExposure.Report exposure =
+                    com.hmdm.launcher.impressbox.adb.AdbExposureMonitor.get(context,
+                            com.hmdm.launcher.impressbox.adb.AdbExposure.PERIOD_MS);
+            if (exposure != null) {
+                a.exposure = com.hmdm.launcher.impressbox.adb.AdbExposure.toMap(exposure);
+            }
             return a;
         } catch (RuntimeException e) {
             warn("adb", e);

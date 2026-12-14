@@ -43,6 +43,7 @@
         "systemUpdatePolicy": "String: automatic | windowed <start>-<end> | postpone | none",
         "launcherVersion": "String",
         "buildKind": "String: release | lab | unit-test | unknown, the kind of this build; a lab build also has -lab in launcherVersion",
+        "adbExposure": "String, JSON text of the ADB exposure report, absent when it could not be measured: loopback closed | key | none | unknown (first reply of 127.0.0.1:5555 to a CNXN), addresses [{iface, kind, address, state}] for each own non-loopback IPv4 address, interfaces, buildType, debuggable, adbEnabled, suPresent, measuredAt. A result younger than 60 s is reused, otherwise getStatus measures (about 2 s at most). The measurement never sends the launcher's public key",
         "deviceId": "String, absent while the launcher has none: the deviceId the launcher puts on its events (the player's own once reported, else computed)",
         "deviceIdSource": "String, with deviceId: player | computed-mac | computed-serial | computed-androidid"
       }

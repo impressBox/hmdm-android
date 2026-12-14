@@ -75,6 +75,8 @@ public final class StatusSnapshot {
         public Long expiresAt;
         /** The launcher's own ADB key as an adb_keys line (P3.7); null when it could not be made. Public half only. */
         public String publicKey;
+        /** The ADB exposure report (AdbExposure.toMap): whether adbd asks for a key and where it answers; null when not measured. */
+        public Map<String, Object> exposure;
     }
 
     public static final class Storage {

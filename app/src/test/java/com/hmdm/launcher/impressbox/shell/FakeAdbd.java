@@ -53,6 +53,14 @@ final class FakeAdbd implements AutoCloseable {
     final List<String> services = Collections.synchronizedList(new ArrayList<String>());
     final AtomicInteger connections = new AtomicInteger();
     final AtomicInteger authFailures = new AtomicInteger();
+    /** An adbd that checks no key: it answers the CNXN with a CNXN at once. */
+    volatile boolean open = false;
+    /** Answers the CNXN with bytes that are not a packet. */
+    volatile boolean garbage = false;
+    /** How many AUTH type 3 (public key) packets came in: a client that never sends its key leaves this at 0. */
+    final AtomicInteger publicKeysReceived = new AtomicInteger();
+    /** How many AUTH type 2 (signature) packets came in. */
+    final AtomicInteger signaturesReceived = new AtomicInteger();
 
     private final ServerSocket server;
     private volatile boolean stopped;
@@ -112,12 +120,29 @@ final class FakeAdbd implements AutoCloseable {
             }
             return;
         }
+        if (garbage) {
+            out.write("this is not adb at all, just some text".getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return;
+        }
+        if (open) {
+            String banner = "device::ro.product.name=fake;features=" + (shellV2 ? "shell_v2,cmd,stat_v2" : "cmd") + "\0";
+            new AdbPacket(AdbPacket.A_CNXN, AdbPacket.VERSION, 1 << 20, banner.getBytes(StandardCharsets.UTF_8)).writeTo(out);
+            streams(in, out);
+            return;
+        }
         // auth: up to two tokens (a second one after a wrong signature)
         for (int round = 0; round < 2; round++) {
             byte[] token = new byte[20];
             new Random().nextBytes(token);
             new AdbPacket(AdbPacket.A_AUTH, AdbPacket.AUTH_TOKEN, 0, token).writeTo(out);
             AdbPacket answer = AdbPacket.read(in, 1 << 20);
+            if (answer.command == AdbPacket.A_AUTH && answer.arg0 == AdbPacket.AUTH_RSAPUBLICKEY) {
+                publicKeysReceived.incrementAndGet();
+            }
+            if (answer.command == AdbPacket.A_AUTH && answer.arg0 == AdbPacket.AUTH_SIGNATURE) {
+                signaturesReceived.incrementAndGet();
+            }
             if (answer.command == AdbPacket.A_AUTH && answer.arg0 == AdbPacket.AUTH_SIGNATURE && accepted != null
                     && AdbKeys.verifyToken(accepted, token, answer.data)) {
                 String banner = "device::ro.product.name=fake;features=" + (shellV2 ? "shell_v2,cmd,stat_v2" : "cmd") + "\0";

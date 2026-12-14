@@ -397,7 +397,7 @@
         "kiosk": "boolean: kiosk (lock task) mode is on",
         "player": "Object: pkg String; installed boolean; enabled boolean; version String; running boolean (absent when unknown)",
         "vpn": "Object: enabled boolean; state String down | up | connecting | notEnrolled; address String (absent before enrolment); handshakeAgeSec long (absent when there never was one); alwaysOn boolean",
-        "adb": "Object: adbMode String keep | on_demand | off; adbEnabled boolean; tcpPort int (5555 only when adbd is proven on TCP, else 0); tcpPortState String proven | answersUnproven | notListening (answersUnproven: something answers on 5555 but the launcher key is not yet authorised, so it is not proved to be adbd); wirelessDebugging boolean; sessionOpen boolean; expiresAt long UTC seconds (present while a session is open); publicKey String, the launcher's own ADB public key as an adb_keys line (public half only; absent when it could not be made)",
+        "adb": "Object: adbMode String keep | on_demand | off; adbEnabled boolean; tcpPort int (5555 only when adbd is proven on TCP, else 0); tcpPortState String proven | answersUnproven | notListening (answersUnproven: something answers on 5555 but the launcher key is not yet authorised, so it is not proved to be adbd); wirelessDebugging boolean; sessionOpen boolean; expiresAt long UTC seconds (present while a session is open); publicKey String, the launcher's own ADB public key as an adb_keys line (public half only; absent when it could not be made); exposure Object (ADB exposure self-report, measured at most every 30 minutes, see launcher.adb.exposure): loopback String closed | key | none | unknown (the first reply of 127.0.0.1:5555 to a CNXN: closed = refused, key = adbd asks for a key, none = adbd answers without a key, unknown = no answer in time or not ADB); addresses Array of {iface, kind, address, state} for every own non-loopback IPv4 address that is up (same states); interfaces Array of {name, kind ethernet | wifi | ap | usb | vpn | cellular | bluetooth | wifi-direct | other, up, ipv4}; buildType String; debuggable boolean (ro.debuggable, absent when not readable); adbEnabled boolean; suPresent boolean (a su binary in the usual places; never run); measuredAt long UTC seconds; port int",
         "storage": "Object: freeBytes long; totalBytes long (the data partition)",
         "memory": "Object: availBytes long; totalBytes long; low boolean",
         "network": "Object: type String ethernet | wifi | cellular | none; validated boolean",
@@ -593,6 +593,39 @@
         },
         "timestamp": "12-14 10:00:20.500",
         "ts": 1797235220500
+      }
+    },
+    "launcher.adb.exposure": {
+      "when": "The ADB exposure self-report changed (the answer of port 5555 on loopback or on an own address, the interfaces, build type, debuggable flag, adb_enabled or su presence), and once after the first measurement since the launcher started. Measured every 30 minutes and on getStatus (a result younger than 60 s is reused). The measurement connects, sends the CNXN banner, reads the first reply and closes: it never sends the launcher's public key and never signs a token.",
+      "severity": "info, warn when adbd answers on any address without asking for a key",
+      "payload": {
+        "measuredAt": "long: UTC seconds",
+        "port": "int: 5555",
+        "loopback": "String: closed | key | none | unknown for 127.0.0.1",
+        "addresses": "Array of {iface String, kind String, address String, state String closed | key | none | unknown}: every own non-loopback IPv4 address of an interface that is up, at most 8",
+        "interfaces": "Array of {name, kind ethernet | wifi | ap | usb | vpn | cellular | bluetooth | wifi-direct | other, up boolean, ipv4 Array}: interfaces that have an IPv4 address, tethering and access-point interfaces included",
+        "buildType": "String: android.os.Build.TYPE",
+        "debuggable": "boolean: ro.debuggable; absent when not readable",
+        "adbEnabled": "boolean: adb_enabled",
+        "suPresent": "boolean: a su binary exists in a usual place (only looked for, never run)",
+        "previous": "Object: loopback String and addresses (address to state); absent on the first measurement"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 117,
+        "severity": "info",
+        "message": "ADB exposure: loopback key, eth0 key",
+        "action": {
+          "type": "launcher.adb.exposure",
+          "payload": "{\"v\":1,\"measuredAt\":1797235300,\"port\":5555,\"loopback\":\"key\",\"addresses\":[{\"iface\":\"eth0\",\"kind\":\"ethernet\",\"address\":\"192.0.2.10\",\"state\":\"key\"}],\"interfaces\":[{\"name\":\"eth0\",\"kind\":\"ethernet\",\"up\":true,\"ipv4\":[\"192.0.2.10\"]}],\"buildType\":\"user\",\"debuggable\":false,\"adbEnabled\":true,\"suPresent\":false}"
+        },
+        "timestamp": "12-14 10:01:40.000",
+        "ts": 1797235300000
       }
     },
     "launcher.adb.session.opened": {

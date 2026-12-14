@@ -157,7 +157,7 @@ asks (push, local API, first aid), and survive a reboot. A refused command does 
 | Command | Arguments | Level | Android | Limit | Notes |
 |---|---|---|---|---|---|
 | `getCapabilities` | – | none | 8+ | 30 / h | What this device can really do: level, permissions, each command available or the reason why not |
-| `getStatus` | – | none | 8+ | 60 / h | As in the local API |
+| `getStatus` | – | none | 8+ | 60 / h | As in the local API (includes `adbExposure`) |
 | `reboot` | `reason` (optional, ≤ 200) | L0 | 8+ | 3 / 24 h | Result after boot with the new boot count and boot reason; no boot in 300 s is `FAILED` |
 | `startPlayer` | `waitSeconds` (5-120, default 60) | L0 | 8+ | 12 / h | Starts the configuration's player, never a package from the arguments. Never installs |
 | `restartPlayer` | `method` = `auto`, `hide`, `killBackground`, `forceStop`; `waitSeconds` | L0 (`forceStop`: L2) | 8+ | 6 / h, 120 s apart | `OK` only when a new player process is healthy or in front within `waitSeconds` |
