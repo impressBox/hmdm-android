@@ -174,11 +174,11 @@ public final class ElkUploader {
     }
 
     /**
-     * Queues one structured event (action.type and payload as in docs/launcher-events.json). Returns at once; the
-     * file write happens on the worker thread. The time is taken now.
+     * Queues one structured event (docs/launcher-events.json). Same rules as {@link #log}: returns at once, the
+     * time is taken now, the file write is on the worker thread.
      */
     public void event(final String type, final String severity, final String message,
-                      final java.util.Map<String, Object> payload) {
+                      final java.util.Map<String, ?> payload) {
         final long ts = clock.nowMs();
         try {
             executor.execute(new Runnable() {

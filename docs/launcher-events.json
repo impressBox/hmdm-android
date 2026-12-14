@@ -452,7 +452,8 @@
         "address": "String: the tunnel address",
         "alwaysOn": "boolean: the launcher is set as the always-on VPN",
         "trigger": "String: boot | config | keeper | command",
-        "downForSec": "long: how long the tunnel was down; absent on the first up since boot"
+        "downForSec": "long: how long the tunnel was down; absent on the first up since boot",
+        "suppressed": "int: how many launcher.vpn.up/down/handshake events were dropped by the flap limit (6 per 10 minutes) before this one; absent when none"
       },
       "example": {
         "source": "hmdm-launcher",
@@ -478,7 +479,8 @@
       "payload": {
         "reason": "String: config | revoked | error | processDied | noNetwork | command | unknown",
         "detail": "String: the error text when there is one, at most 300 characters",
-        "upForSec": "long: how long the tunnel was up"
+        "upForSec": "long: how long the tunnel was up",
+        "suppressed": "int: how many launcher.vpn.up/down/handshake events were dropped by the flap limit (6 per 10 minutes) before this one; absent when none"
       },
       "example": {
         "source": "hmdm-launcher",
@@ -506,7 +508,8 @@
         "handshakeAgeSec": "long: absent for never",
         "previousState": "String: fresh | stale | never; absent for the first event after up",
         "rxBytes": "long: received through the tunnel since up",
-        "txBytes": "long: sent through the tunnel since up"
+        "txBytes": "long: sent through the tunnel since up",
+        "suppressed": "int: how many launcher.vpn.up/down/handshake events were dropped by the flap limit (6 per 10 minutes) before this one; absent when none"
       },
       "example": {
         "source": "hmdm-launcher",

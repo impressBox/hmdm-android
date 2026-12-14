@@ -59,29 +59,6 @@ public final class ElkLog {
         return !BuildConfig.ELK_URL.isEmpty();
     }
 
-    /**
-     * Queues one structured event (docs/launcher-events.json). Never throws and never blocks on a file or the
-     * network; a no-op while the build has no address or elk_enabled is off.
-     */
-    public static void event(Context context, String type, String severity, String message,
-                             java.util.Map<String, Object> payload) {
-        if (!isConfigured() || context == null || type == null) {
-            return;
-        }
-        try {
-            SettingsHelper settings = SettingsHelper.getInstance(context);
-            if (!ElkFilter.setting(settings.getAppPreference(context.getPackageName(), SETTING_ENABLED), true)) {
-                return;
-            }
-            ElkUploader u = uploader(context);
-            if (u != null) {
-                u.event(type, severity, message, payload);
-            }
-        } catch (RuntimeException ignored) {
-            // logging must never break the caller
-        }
-    }
-
     /** Called by RemoteLogger.log for every line. Never throws and never blocks on a file or the network. */
     public static void onLog(Context context, int level, String message) {
         if (!isConfigured() || context == null || message == null) {
@@ -108,6 +85,29 @@ public final class ElkLog {
             }
         } catch (RuntimeException ignored) {
             // logging must never break the caller
+        }
+    }
+
+    /**
+     * Queues one structured event (docs/launcher-events.json) from any thread of the main process. Same switches
+     * as {@link #onLog}. Never throws.
+     */
+    public static void event(Context context, String type, String severity, String message,
+                             java.util.Map<String, ?> payload) {
+        if (!isConfigured() || context == null || type == null) {
+            return;
+        }
+        try {
+            SettingsHelper settings = SettingsHelper.getInstance(context);
+            if (!ElkFilter.setting(settings.getAppPreference(context.getPackageName(), SETTING_ENABLED), true)) {
+                return;
+            }
+            ElkUploader u = uploader(context);
+            if (u != null) {
+                u.event(type, severity, message, payload);
+            }
+        } catch (RuntimeException ignored) {
+            // events must never break the caller
         }
     }
 

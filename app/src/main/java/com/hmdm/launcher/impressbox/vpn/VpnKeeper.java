@@ -34,10 +34,13 @@ import com.hmdm.launcher.util.Utils;
 import com.wireguard.config.Config;
 import com.wireguard.crypto.KeyPair;
 
+import com.hmdm.launcher.impressbox.ElkLog;
+
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.StringReader;
+import java.util.List;
 
 /**
  * impressBox remote-access VPN, launcher side (main process).
@@ -74,6 +77,8 @@ import java.io.StringReader;
 public class VpnKeeper {
 
     private static final long CHECK_INTERVAL_MS = 5 * 60 * 1000;
+    // impressBox P2.1: how often the tunnel state and handshake age are looked at for the vpn events
+    private static final long OBSERVE_INTERVAL_MS = 60 * 1000;
     // Read the tunnel status this long after asking it to apply
     private static final long STATUS_DELAY_MS = 20 * 1000;
     // With a 25 s keepalive WireGuard re-handshakes every ~2 minutes; older than this = hub unreachable
@@ -94,6 +99,9 @@ public class VpnKeeper {
     private static Context appContext;
     private static String lastReported;
     private static String loggedPublicKey;
+    // impressBox P2.1: structured events (launcher.vpn.*); used on the handler thread only
+    private static final VpnEventRules rules = new VpnEventRules();
+    private static String nextTrigger = "keeper";
 
     private VpnKeeper() {}
 
@@ -113,6 +121,13 @@ public class VpnKeeper {
                 handler.postDelayed(this, CHECK_INTERVAL_MS);
             }
         });
+        handler.post(new Runnable() {
+            @Override
+            public void run() {
+                observe(appContext);
+                handler.postDelayed(this, OBSERVE_INTERVAL_MS);
+            }
+        });
     }
 
     /** Called after the server configuration was updated: re-check soon (settings may have changed). */
@@ -123,9 +138,51 @@ public class VpnKeeper {
         handler.post(new Runnable() {
             @Override
             public void run() {
+                nextTrigger = "config";
                 ensure(appContext);
             }
         });
+    }
+
+    /** Emits the events for what the tunnel did since the last look, then asks the tunnel for a fresh status. */
+    private static void observe(Context context) {
+        try {
+            VpnEventRules.Observation o = new VpnEventRules.Observation();
+            o.nowMs = System.currentTimeMillis();
+            o.wanted = VpnStatusSnapshot.isWanted();
+            String config = VpnFiles.readConfig(context);
+            o.configured = config != null;
+            o.address = VpnStatusSnapshot.addressOf(config);
+            if (o.address != null) {
+                o.address = o.address.replaceFirst("/\\d+$", "");
+            }
+            JSONObject status = VpnFiles.readStatus(context);
+            if (status != null) {
+                o.statusPresent = true;
+                o.statusTimeMs = status.optLong("time", 0);
+                o.tunnelState = status.optString("state");
+                o.error = status.has("error") ? status.optString("error") : null;
+                o.handshakeMs = status.optLong("handshake", 0);
+                o.rxBytes = status.optLong("rx", 0);
+                o.txBytes = status.optLong("tx", 0);
+            }
+            o.alwaysOnHeld = VpnStatusSnapshot.isAlwaysOnHeld(context);
+            o.trigger = nextTrigger;
+            emit(context, rules.observe(o));
+            nextTrigger = "keeper";
+            if (o.configured) {
+                // the tunnel process rewrites status.json (handshake age) for the next look
+                VpnControlReceiver.sendStatusRequest(context);
+            }
+        } catch (RuntimeException e) {
+            Log.w(Const.LOG_TAG, "VPN observe failed: " + e.getMessage());
+        }
+    }
+
+    private static void emit(Context context, List<VpnEventRules.Event> events) {
+        for (VpnEventRules.Event e : events) {
+            ElkLog.event(context, e.type, e.severity, e.message, e.payload);
+        }
     }
 
     private static void ensure(final Context context) {
@@ -153,6 +210,7 @@ public class VpnKeeper {
             boolean autoEnroll = VpnEnrollment.isAvailable();
             // On by default where the build can enroll by itself; the setting still switches it off (or on)
             boolean on = TextUtils.isEmpty(enabled) ? autoEnroll : "true".equalsIgnoreCase(enabled);
+            VpnStatusSnapshot.noteWanted(on);
             if (on) {
                 String address = setting(settings, context, SETTING_ADDRESS);
                 String endpoint = setting(settings, context, SETTING_ENDPOINT);
@@ -168,6 +226,11 @@ public class VpnKeeper {
                                 publicKey, handshakeLost(context));
                         if (enrollment.problem != null) {
                             problem = enrollment.problem;
+                        }
+                        if (enrollment.attempted) {
+                            emit(context, rules.enrollment(System.currentTimeMillis(), enrollment.attemptOk,
+                                    enrollment.attemptOk ? enrollment.address : null, publicKey,
+                                    enrollment.httpStatus, enrollment.attemptReason));
                         }
                         if (enrollment.address != null) {
                             address = enrollment.address;
@@ -250,6 +313,9 @@ public class VpnKeeper {
      */
     private static String updateAlwaysOn(Context context, boolean wanted) {
         if (!Utils.isDeviceOwner(context)) {
+            if (wanted) {
+                emit(context, rules.alwaysOnAsked(System.currentTimeMillis(), true, false, "not device owner"));
+            }
             return wanted ? "not device owner: always-on VPN not set" : null;
         }
         try {
@@ -261,12 +327,15 @@ public class VpnKeeper {
                 dpm.setAlwaysOnVpnPackage(admin, own, false);
                 RemoteLogger.log(context, Const.LOG_INFO, "VPN: launcher set as always-on VPN"
                         + (current != null ? " (was " + current + ")" : ""));
+                emit(context, rules.alwaysOnAsked(System.currentTimeMillis(), true, true, null));
             } else if (!wanted && own.equals(current)) {
                 dpm.setAlwaysOnVpnPackage(admin, null, false);
                 RemoteLogger.log(context, Const.LOG_INFO, "VPN: always-on VPN cleared");
+                emit(context, rules.alwaysOnAsked(System.currentTimeMillis(), false, true, null));
             }
             return null;
         } catch (Exception e) {
+            emit(context, rules.alwaysOnAsked(System.currentTimeMillis(), wanted, false, String.valueOf(e.getMessage())));
             return "always-on VPN failed: " + e.getMessage();
         }
     }
