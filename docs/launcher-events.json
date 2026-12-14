@@ -63,7 +63,7 @@
       "serial": "EXAMPLE0001",
       "deviceId": "3f9c1e0b7a6d4c52",
       "launcherVersion": "6.39.2",
-      "seq": 125,
+      "seq": 126,
       "severity": "info",
       "message": "VPN: tunnel is up, address 192.0.2.12",
       "timestamp": "12-14 10:00:11.050",
@@ -75,7 +75,7 @@
       "hmdmNumber": "LAB_EXAMPLE0001",
       "serial": "EXAMPLE0001",
       "launcherVersion": "6.39.2",
-      "seq": 126,
+      "seq": 127,
       "severity": "info",
       "message": "Local API: com.impressplayer setTimeZone {zone=Europe/Vilnius}: OK",
       "timestamp": "12-14 10:01:00.000",
@@ -93,39 +93,41 @@
     "logServerTruncatesPayloadAtBytes": 204800,
     "note": "The log server cuts action.payload at 204 800 bytes (200 KB). A cut payload is broken JSON, so the launcher never sends one that long.",
     "maxMessageChars": 4096,
-    "maxPayloadBytes": 8192,
+    "maxPayloadBytes": 32768,
     "maxDiagPayloadBytes": 180000,
-    "maxDiagDataBytes": 150000,
-    "maxDiagCollectionBytes": 2000000,
+    "maxDiagDataBytes": 102400,
+    "maxDiagCollectionBytes": 2097152,
     "maxDocumentBytes": 200000,
     "maxBatchDocuments": 50,
     "maxBatchBytes": 524288,
     "queueMaxDocuments": 2000,
     "queueMaxBytes": 4194304,
     "sizes": "Bytes are UTF-8 bytes. maxPayloadBytes and maxDiagPayloadBytes count the payload string as it is in the document after the line is parsed (the JSON text of the object). maxBatchBytes counts the NDJSON body before gzip. A batch is closed when the next document would pass maxBatchDocuments or maxBatchBytes; one document always fits.",
-    "oversize": "An ordinary event whose payload would pass maxPayloadBytes: string values are cut longest first (each ends with …), arrays are cut from the end, until it fits; the payload then carries truncated: true. Only launcher.diag.chunk may use maxDiagPayloadBytes.",
+    "oversize": "An ordinary event whose payload would pass maxPayloadBytes: string values are cut longest first (each ends with …), arrays are cut from the end, until it fits; the payload then carries truncated: true. Only launcher.diag.chunk may use maxDiagPayloadBytes. maxPayloadBytes leaves room for the 16384 bytes of result data that the remote commands contract allows.",
     "queue": "The queue is a file on the device. When it is full the oldest documents are deleted and one launcher.events.dropped is sent ahead of the next batch. It survives reboots and launcher updates."
   },
   "chunking": {
     "applies": "launcher.diag.chunk only. No other event is split.",
     "rules": [
-      "A collection has one diagId. It is made of parts; each part is one text (logcat, exitReasons, ...).",
-      "A part's text is redacted first, then split into chunks whose data is at most maxDiagDataBytes.",
+      "The long output of one command has one diagId, equal to the command id. It is made of sections; each section is one text. collectDiag has the sections its arguments name; exec has the one section output.",
+      "A section's text is redacted first, then split into chunks whose data is at most maxDiagDataBytes (maxChunkBytes of the remote commands contract).",
       "After building, the payload string is measured; if it passes maxDiagPayloadBytes (text with many escaped characters), the chunk is halved and measured again.",
       "A chunk ends at a line end (\\n) whenever a line fits. A single line longer than a chunk is split between characters, never inside a UTF-8 sequence or a surrogate pair.",
-      "index runs from 0 to count-1 inside the part. Every chunk of a part carries the same count.",
-      "A reader takes all chunks with one diagId and part, sorts by index and joins data with nothing in between. Fewer than count chunks means the part is incomplete.",
-      "An empty part is one chunk with index 0, count 1 and data \"\".",
-      "A collection is at most maxDiagCollectionBytes of data. When it would be more, logcat is cut first, oldest lines first, and its chunks carry partTruncated: true.",
-      "Chunks are queued in order part by part, index by index, and the command's launcher.cmd.result follows last. Its data holds diagId and parts: {<part>: <count>}, so a reader knows what to expect.",
-      "Chunks go through the same queue and batches as every other document: at most three fit in one batch."
+      "index runs from 0 to count-1 inside the section. Every chunk of a section carries the same count.",
+      "A reader takes all chunks with one diagId and section, sorts by index and joins data with nothing in between. Fewer than count chunks means the section is incomplete.",
+      "An empty section is one chunk with index 0, count 1 and data \"\".",
+      "One command sends at most maxDiagCollectionBytes of data (maxTotalBytes of collectDiag; exec has its own maxOutputBytes below that). When there would be more, the log sections are cut first, oldest lines first, and their chunks carry sectionTruncated: true.",
+      "Chunks are queued section by section, index by index, and the command's launcher.cmd.result follows last. For collectDiag its data.sections gives the chunks and bytes of every section, so a reader knows what to expect.",
+      "Chunks go through the same queue and batches as every other document."
     ]
   },
   "redaction": {
-    "keys": "In args and data objects the value of every key whose name contains password, passwd, psk, secret, token, key, pin or authorization (any case) is replaced by [REDACTED]. publicKey is the one exception.",
-    "text": "In message and in diag data: name=value and name: value pairs with such a name, Bearer and Basic credentials, and the password of a URL are replaced the same way.",
+    "secretArgs": "An argument that the remote commands contract marks secret is carried as *** in args, whatever its value.",
+    "keys": "In args and data objects the value of every other key whose name contains password, passphrase, passwd, psk, secret, token, pin or authorization (any case) is replaced by *** too.",
+    "text": "In message and in chunk data: name=value and name: value pairs with such a name, Bearer and Basic credentials, and the password of a URL are replaced the same way. The command line of exec is logged as sent: no secret belongs in it.",
     "never": "Private keys, enrolment secrets, Wi-Fi passwords and push payloads are never written to a document, redacted or not."
   },
+  "times": "ts is in milliseconds. Every other moment in a payload (iat, exp, expiresAt, openedAt) is in UTC seconds, as in the remote commands contract; fromTs and toTs are ts values. Lengths of time say their unit in the name (Ms, Sec).",
   "clock": {
     "rule": "A device without a battery clock boots with a wrong date. When the clock is earlier than the launcher's build time, the document is queued with the time since boot instead; once the clock is right, ts is worked out as now minus the time passed, and the document carries tsEstimated: true. Documents of an earlier boot that never got a right clock are sent with ts as recorded and tsEstimated: true.",
     "hold": "Documents are not sent while the clock is wrong, at most 10 minutes; then they go out as they are."
@@ -145,7 +147,7 @@
         "manufacturer": "String: Build.MANUFACTURER",
         "model": "String: Build.MODEL",
         "deviceOwner": "boolean: the launcher is device owner",
-        "lastCmdId": "String: present when the boot follows a reboot command; that command's id"
+        "lastCmdId": "String: present when the boot follows a reboot command; that command's id. The command's own launcher.cmd.result is sent after this event"
       },
       "example": {
         "source": "hmdm-launcher",
@@ -350,11 +352,10 @@
       "when": "Every push message the launcher receives from the MDM server, before it is handled.",
       "severity": "info",
       "payload": {
-        "messageType": "String: the push message type, for example configUpdated, reboot, runCommand, impressbox.cmd",
+        "messageType": "String: the push message type, for example configUpdated, reboot, runCommand, impressbox.cmd. For a command push the launcher.cmd.* events follow; nothing of the unverified payload is logged here",
         "payloadBytes": "int: size of the push payload; the payload itself is never logged here",
         "transport": "String: polling | mqtt",
-        "handled": "boolean: false when this build ignores or refuses the type",
-        "cmdId": "String: present for impressbox.cmd when the payload could be read"
+        "handled": "boolean: false when this build ignores or refuses the type"
       },
       "example": {
         "source": "hmdm-launcher",
@@ -381,14 +382,15 @@
         "uptimeMs": "long",
         "bootCount": "long: absent when the device has none",
         "deviceOwner": "boolean",
-        "privilege": "String: L0 | L1 | L2 | L3, the highest level the launcher has now (see the remote commands contract)",
-        "vendorAdapter": "String: name of the vendor adapter in use; absent when none",
+        "level": "String: owner | shell | root | none, the privilege level reached, as getCapabilities reports it",
+        "permissions": "String[]: the L1 permissions held, short names, for example READ_LOGS",
+        "vendorAdapters": "String[]: the vendor adapters present on this device; empty when none",
         "homePackage": "String: the package that holds HOME",
         "foregroundPackage": "String: absent when the launcher cannot read it",
         "kiosk": "boolean: kiosk (lock task) mode is on",
         "player": "Object: pkg String; installed boolean; enabled boolean; version String; running boolean (absent when unknown)",
         "vpn": "Object: enabled boolean; state String down | up | connecting | notEnrolled; address String (absent before enrolment); handshakeAgeSec long (absent when there never was one); alwaysOn boolean",
-        "adb": "Object: mode String keep | on_demand | off; enabled boolean; tcpPort int (absent when adbd does not listen on TCP); sessionOpen boolean; sessionExpiresAt long epoch ms (present while a session is open)",
+        "adb": "Object: adbMode String keep | on_demand | off; adbEnabled boolean; tcpPort int (0 when adbd does not listen on TCP); wirelessDebugging boolean; sessionOpen boolean; expiresAt long UTC seconds (present while a session is open)",
         "storage": "Object: freeBytes long; totalBytes long (the data partition)",
         "memory": "Object: availBytes long; totalBytes long; low boolean",
         "network": "Object: type String ethernet | wifi | cellular | none; validated boolean",
@@ -408,7 +410,7 @@
         "message": "Status: player 2.1.21 running, VPN up (handshake 48 s), ADB off, 5.1 GB free",
         "action": {
           "type": "launcher.status",
-          "payload": "{\"v\":1,\"uptimeMs\":941250,\"bootCount\":212,\"deviceOwner\":true,\"privilege\":\"L1\",\"homePackage\":\"com.hmdm.launcher\",\"foregroundPackage\":\"com.impressplayer\",\"kiosk\":false,\"player\":{\"pkg\":\"com.impressplayer\",\"installed\":true,\"enabled\":true,\"version\":\"2.1.21\",\"running\":true},\"vpn\":{\"enabled\":true,\"state\":\"up\",\"address\":\"192.0.2.12\",\"handshakeAgeSec\":48,\"alwaysOn\":true},\"adb\":{\"mode\":\"on_demand\",\"enabled\":false,\"sessionOpen\":false},\"storage\":{\"freeBytes\":5476083302,\"totalBytes\":12884901888},\"memory\":{\"availBytes\":812646400,\"totalBytes\":2064424960,\"low\":false},\"network\":{\"type\":\"ethernet\",\"validated\":true},\"mdm\":{\"lastSyncAgeSec\":312,\"failuresInRow\":0},\"firstAid\":{\"mode\":\"observe\",\"restartsLastHour\":0},\"queue\":{\"pending\":3,\"droppedSinceBoot\":0}}"
+          "payload": "{\"v\":1,\"uptimeMs\":941250,\"bootCount\":212,\"deviceOwner\":true,\"level\":\"owner\",\"permissions\":[\"READ_LOGS\",\"DUMP\"],\"vendorAdapters\":[],\"homePackage\":\"com.hmdm.launcher\",\"foregroundPackage\":\"com.impressplayer\",\"kiosk\":false,\"player\":{\"pkg\":\"com.impressplayer\",\"installed\":true,\"enabled\":true,\"version\":\"2.1.21\",\"running\":true},\"vpn\":{\"enabled\":true,\"state\":\"up\",\"address\":\"192.0.2.12\",\"handshakeAgeSec\":48,\"alwaysOn\":true},\"adb\":{\"adbMode\":\"on_demand\",\"adbEnabled\":false,\"tcpPort\":0,\"wirelessDebugging\":false,\"sessionOpen\":false},\"storage\":{\"freeBytes\":5476083302,\"totalBytes\":12884901888},\"memory\":{\"availBytes\":812646400,\"totalBytes\":2064424960,\"low\":false},\"network\":{\"type\":\"ethernet\",\"validated\":true},\"mdm\":{\"lastSyncAgeSec\":312,\"failuresInRow\":0},\"firstAid\":{\"mode\":\"observe\",\"restartsLastHour\":0},\"queue\":{\"pending\":3,\"droppedSinceBoot\":0}}"
         },
         "timestamp": "12-14 10:15:00.000",
         "ts": 1797236100000
@@ -555,13 +557,12 @@
       "when": "ADB on the device changed state (USB debugging setting, TCP port or wireless debugging), whoever changed it, and once after boot with reason boot.",
       "severity": "info, warn when reason is external or deadman",
       "payload": {
-        "enabled": "boolean: USB debugging setting (adb_enabled)",
-        "tcpPort": "int: the port adbd listens on; absent when it does not listen on TCP",
-        "wireless": "boolean: wireless debugging (Android 11+) is on",
-        "mode": "String: keep | on_demand | off, the adb_mode setting in force",
-        "previous": "Object: enabled boolean; tcpPort int (absent when none); absent on the boot event",
+        "adbEnabled": "boolean: USB debugging setting (adb_enabled)",
+        "tcpPort": "int: the port adbd listens on, 0 when it does not listen on TCP",
+        "wirelessDebugging": "boolean: wireless debugging (Android 11+) is on",
+        "adbMode": "String: keep | on_demand | off, the adb_mode setting in force",
+        "previous": "Object: adbEnabled boolean; tcpPort int; absent on the boot event",
         "reason": "String: boot | config | keeper | sessionOpen | sessionClose | deadman | deadmanEnd | external",
-        "sessionId": "String: present for sessionOpen and sessionClose",
         "cmdId": "String: present when a command caused the change",
         "actor": "String: present when a command caused the change"
       },
@@ -574,26 +575,27 @@
         "launcherVersion": "6.39.2",
         "seq": 115,
         "severity": "info",
-        "message": "ADB on, TCP 5555: session opened for jonas@example.com",
+        "message": "ADB on, TCP 5555: session opened for user:42",
         "action": {
           "type": "launcher.adb.state",
-          "payload": "{\"v\":1,\"enabled\":true,\"tcpPort\":5555,\"wireless\":false,\"mode\":\"on_demand\",\"previous\":{\"enabled\":false},\"reason\":\"sessionOpen\",\"sessionId\":\"a41c\",\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"actor\":\"jonas@example.com\"}"
+          "payload": "{\"v\":1,\"adbEnabled\":true,\"tcpPort\":5555,\"wirelessDebugging\":false,\"adbMode\":\"on_demand\",\"previous\":{\"adbEnabled\":false,\"tcpPort\":0},\"reason\":\"sessionOpen\",\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"actor\":\"user:42\"}"
         },
         "timestamp": "12-14 10:00:20.500",
         "ts": 1797235220500
       }
     },
     "launcher.adb.session.opened": {
-      "when": "An adbSession command opened ADB for a limited time.",
+      "when": "An adbSession command opened ADB for a limited time, or moved the expiry of the session that is open (one session per device).",
       "severity": "info",
       "payload": {
-        "sessionId": "String: made by the launcher, unique on the device",
-        "cmdId": "String: the command that opened it",
+        "cmdId": "String: the command that opened or prolonged it",
         "actor": "String: who asked",
-        "minutes": "int: the granted length, 1-120",
-        "expiresAt": "long: epoch ms",
-        "tcpPort": "int: the port opened; absent when ADB is reachable another way",
-        "extended": "boolean: true when the command prolonged a session that was already open (same sessionId)"
+        "minutes": "int: the granted length from now, 1-120",
+        "expiresAt": "long: UTC seconds, as in the command's result",
+        "tcpPort": "int: the port opened, 0 when adbd does not listen on TCP",
+        "wirelessDebugging": "boolean: wireless debugging is the open way in",
+        "extended": "boolean: true when a session was already open and only its expiry moved",
+        "openedBy": "String: actor of the command that first opened the session; present when extended"
       },
       "example": {
         "source": "hmdm-launcher",
@@ -604,25 +606,25 @@
         "launcherVersion": "6.39.2",
         "seq": 116,
         "severity": "info",
-        "message": "ADB session a41c opened for jonas@example.com, 30 min",
+        "message": "ADB session opened for user:42, 30 min",
         "action": {
           "type": "launcher.adb.session.opened",
-          "payload": "{\"v\":1,\"sessionId\":\"a41c\",\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"actor\":\"jonas@example.com\",\"minutes\":30,\"expiresAt\":1797237020400,\"tcpPort\":5555,\"extended\":false}"
+          "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"actor\":\"user:42\",\"minutes\":30,\"expiresAt\":1797237020,\"tcpPort\":5555,\"wirelessDebugging\":false,\"extended\":false}"
         },
         "timestamp": "12-14 10:00:20.400",
         "ts": 1797235220400
       }
     },
     "launcher.adb.session.closed": {
-      "when": "An ADB session ended. Always sent, also when the end is found at the next boot.",
+      "when": "The ADB session ended. Always sent, also when the end is found at the next boot.",
       "severity": "info",
       "payload": {
-        "sessionId": "String",
+        "cmdId": "String: the command that opened the session",
         "actor": "String: who opened it",
-        "reason": "String: expired | command | boot | modeChanged",
+        "reason": "String: expired | command (adbSession with minutes 0) | boot | modeChanged",
         "closedBy": "String: actor of the closing command; present for reason command",
-        "cmdId": "String: the closing command; present for reason command",
-        "openedAt": "long: epoch ms",
+        "closeCmdId": "String: the closing command; present for reason command",
+        "openedAt": "long: UTC seconds",
         "durationSec": "long: absent when the end was found at boot and the real end time is unknown"
       },
       "example": {
@@ -634,27 +636,25 @@
         "launcherVersion": "6.39.2",
         "seq": 117,
         "severity": "info",
-        "message": "ADB session a41c closed: expired after 1800 s",
+        "message": "ADB session of user:42 closed: expired after 1800 s",
         "action": {
           "type": "launcher.adb.session.closed",
-          "payload": "{\"v\":1,\"sessionId\":\"a41c\",\"actor\":\"jonas@example.com\",\"reason\":\"expired\",\"openedAt\":1797235220400,\"durationSec\":1800}"
+          "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"actor\":\"user:42\",\"reason\":\"expired\",\"openedAt\":1797235220,\"durationSec\":1800}"
         },
         "timestamp": "12-14 10:30:20.400",
         "ts": 1797237020400
       }
     },
-    "launcher.cmd.received": {
-      "when": "A command reached the executor, before any check. Sent for every command, also one that is then refused.",
-      "severity": "info",
+    "launcher.cmd.rejected": {
+      "when": "A pushed command envelope failed verification step 1 or 2 of the remote commands contract (unknown key, bad signature). Nothing of the payload is trusted, so nothing of it is logged. At most 10 per hour leave the device.",
+      "severity": "warn",
       "payload": {
-        "cmdId": "String: the command's id, exactly as sent (a UUID)",
-        "cmd": "String: command name",
-        "actor": "String: person or rule that asked, exactly as sent; unknown when the command could not be read",
-        "via": "String: push | localApi",
-        "args": "Object: the arguments as sent, after redaction (see redaction)",
-        "iat": "long: epoch seconds, as sent",
-        "exp": "long: epoch seconds, as sent",
-        "caller": "String: the calling package; present for via localApi"
+        "code": "int: the result code",
+        "codeName": "String: BAD_SIGNATURE",
+        "keyId": "String: the key id named by the envelope, at most 64 characters; absent when it could not be read",
+        "envelopeBytes": "int: length of the envelope",
+        "envelopeSha256": "String: SHA-256 of the envelope, lower-case hex",
+        "suppressed": "int: rejected envelopes not reported since the last report because of the hourly limit; absent when 0"
       },
       "example": {
         "source": "hmdm-launcher",
@@ -664,25 +664,31 @@
         "deviceId": "3f9c1e0b7a6d4c52",
         "launcherVersion": "6.39.2",
         "seq": 118,
-        "severity": "info",
-        "message": "Command adbSession from jonas@example.com received (push)",
+        "severity": "warn",
+        "message": "Command envelope rejected: BAD_SIGNATURE (key lab-1, 412 bytes)",
         "action": {
-          "type": "launcher.cmd.received",
-          "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"cmd\":\"adbSession\",\"actor\":\"jonas@example.com\",\"via\":\"push\",\"args\":{\"minutes\":30},\"iat\":1797235218,\"exp\":1797235818}"
+          "type": "launcher.cmd.rejected",
+          "payload": "{\"v\":1,\"code\":11,\"codeName\":\"BAD_SIGNATURE\",\"keyId\":\"lab-1\",\"envelopeBytes\":412,\"envelopeSha256\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}"
         },
-        "timestamp": "12-14 10:00:20.000",
-        "ts": 1797235220000
+        "timestamp": "12-14 10:00:19.000",
+        "ts": 1797235219000
       }
     },
-    "launcher.cmd.started": {
-      "when": "The command passed every check (signature, expiry, duplicate, limits, privilege) and execution began. A refused command has no started event.",
-      "severity": "info",
+    "launcher.cmd.received": {
+      "when": "A command whose signature verified (push), or that an allowed caller sent (local API). When one of the checks that follow refuses it (verification steps 3-8: form, device, expiry, duplicate, unknown command, arguments), this event carries the refusal's code and is the last event of the command.",
+      "severity": "info, warn when it carries a refusal",
       "payload": {
         "cmdId": "String: the command's id, exactly as sent (a UUID)",
         "cmd": "String: command name",
-        "actor": "String: person or rule that asked, exactly as sent; unknown when the command could not be read",
+        "actor": "String: the person or rule that asked, exactly as sent, for example user:42 or rule:player-down",
         "via": "String: push | localApi",
-        "privilege": "String: L0 | L1 | L2 | L3 | vendor, the level the command runs at"
+        "args": "Object: the arguments as sent, after redaction (see redaction)",
+        "iat": "long: UTC seconds, as sent; absent for localApi",
+        "exp": "long: UTC seconds, as sent; absent for localApi",
+        "caller": "String: the calling package; present for via localApi",
+        "code": "int: present only when the command is refused here",
+        "codeName": "String: present only when the command is refused here, for example EXPIRED, DUPLICATE, WRONG_DEVICE",
+        "reason": "String: one sentence about the refusal, at most 500 characters; present with code"
       },
       "example": {
         "source": "hmdm-launcher",
@@ -693,28 +699,23 @@
         "launcherVersion": "6.39.2",
         "seq": 119,
         "severity": "info",
-        "message": "Command adbSession started",
+        "message": "Command adbSession from user:42 received (push)",
         "action": {
-          "type": "launcher.cmd.started",
-          "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"cmd\":\"adbSession\",\"actor\":\"jonas@example.com\",\"via\":\"push\",\"privilege\":\"L0\"}"
+          "type": "launcher.cmd.received",
+          "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"cmd\":\"adbSession\",\"actor\":\"user:42\",\"via\":\"push\",\"args\":{\"minutes\":30},\"iat\":1797235218,\"exp\":1797235818}"
         },
-        "timestamp": "12-14 10:00:20.200",
-        "ts": 1797235220200
+        "timestamp": "12-14 10:00:20.000",
+        "ts": 1797235220000
       }
     },
-    "launcher.cmd.result": {
-      "when": "Exactly one per received command: the final answer, also for a refusal. For commands confirmed by effect (reboot, restartPlayer) it is sent when the effect was seen, which may be after the next boot.",
-      "severity": "info for OK, warn for a refusal, error for FAILED and ROLLED_BACK",
+    "launcher.cmd.started": {
+      "when": "The executor took the command: it passed the checks above. Every started command gets one result.",
+      "severity": "info",
       "payload": {
         "cmdId": "String: the command's id, exactly as sent (a UUID)",
         "cmd": "String: command name",
-        "actor": "String: person or rule that asked, exactly as sent; unknown when the command could not be read",
-        "via": "String: push | localApi",
-        "code": "String: the result code name of the remote commands contract (OK, BAD_ARGUMENT, EXPIRED, DUPLICATE, BAD_SIGNATURE, NEEDS_PRIVILEGE, RATE_LIMITED, ROLLED_BACK, FAILED, ...)",
-        "resultMessage": "String: one sentence for a person, at most 300 characters",
-        "data": "Object: the command's results, after redaction; cut to fit the ordinary payload limit; absent when empty",
-        "durationMs": "long: from received to this event",
-        "confirmedByEffect": "boolean: present and true when the result was proven by its effect"
+        "actor": "String: the person or rule that asked, exactly as sent, for example user:42 or rule:player-down",
+        "via": "String: push | localApi"
       },
       "example": {
         "source": "hmdm-launcher",
@@ -725,10 +726,43 @@
         "launcherVersion": "6.39.2",
         "seq": 120,
         "severity": "info",
-        "message": "Command adbSession: OK, session a41c for 30 min",
+        "message": "Command adbSession started",
+        "action": {
+          "type": "launcher.cmd.started",
+          "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"cmd\":\"adbSession\",\"actor\":\"user:42\",\"via\":\"push\"}"
+        },
+        "timestamp": "12-14 10:00:20.200",
+        "ts": 1797235220200
+      }
+    },
+    "launcher.cmd.result": {
+      "when": "Exactly one per started command: the final code, also when the executor refuses (UNSUPPORTED, NEEDS_PRIVILEGE, MANAGED_BY_CONFIG, RATE_LIMITED, REFUSED). For commands confirmed by effect (reboot, restartPlayer) it is sent when the effect was seen, which may be after the next boot.",
+      "severity": "info for OK, warn for a refusal, error for FAILED and ROLLED_BACK",
+      "payload": {
+        "cmdId": "String: the command's id, exactly as sent (a UUID)",
+        "cmd": "String: command name",
+        "actor": "String: the person or rule that asked, exactly as sent, for example user:42 or rule:player-down",
+        "via": "String: push | localApi",
+        "code": "int: one of the codes of the remote commands contract",
+        "codeName": "String: the name of the code",
+        "message": "String: the result's message, at most 500 characters",
+        "data": "Object: the command's results as the remote commands contract defines them (at most 16384 bytes), after redaction; absent when empty",
+        "durationMs": "long: from received to this event",
+        "confirmedByEffect": "boolean: present and true when the result was proven by its effect"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 121,
+        "severity": "info",
+        "message": "Command adbSession: OK, ADB open for 30 minutes",
         "action": {
           "type": "launcher.cmd.result",
-          "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"cmd\":\"adbSession\",\"actor\":\"jonas@example.com\",\"via\":\"push\",\"code\":\"OK\",\"resultMessage\":\"ADB session a41c open for 30 minutes\",\"data\":{\"sessionId\":\"a41c\",\"expiresAt\":1797237020400,\"tcpPort\":5555},\"durationMs\":640}"
+          "payload": "{\"v\":1,\"cmdId\":\"7b1d6f0e-3c1a-4e55-9a51-0c9d2f6f4a10\",\"cmd\":\"adbSession\",\"actor\":\"user:42\",\"via\":\"push\",\"code\":0,\"codeName\":\"OK\",\"message\":\"ADB open for 30 minutes\",\"data\":{\"adbEnabled\":true,\"tcpPort\":5555,\"wirelessDebugging\":false,\"expiresAt\":1797237020,\"adbMode\":\"on_demand\"},\"durationMs\":640}"
         },
         "timestamp": "12-14 10:00:20.640",
         "ts": 1797235220640
@@ -756,7 +790,7 @@
         "serial": "EXAMPLE0001",
         "deviceId": "3f9c1e0b7a6d4c52",
         "launcherVersion": "6.39.2",
-        "seq": 121,
+        "seq": 122,
         "severity": "warn",
         "message": "First aid (observe): player gone for 95 s, would restart",
         "action": {
@@ -786,7 +820,7 @@
         "serial": "EXAMPLE0001",
         "deviceId": "3f9c1e0b7a6d4c52",
         "launcherVersion": "6.39.2",
-        "seq": 122,
+        "seq": 123,
         "severity": "info",
         "message": "First aid: player restarted, healthy after 21 s",
         "action": {
@@ -798,16 +832,16 @@
       }
     },
     "launcher.diag.chunk": {
-      "when": "One piece of a diagnostics collection (collectDiag). See chunking.",
+      "when": "One piece of the long output of a command: a section of collectDiag, or the full output of exec. See chunking.",
       "severity": "info",
       "payload": {
-        "diagId": "String: one id per collection, made by the launcher",
-        "cmdId": "String: the collectDiag command",
+        "diagId": "String: equals the id of the command that produced the output",
+        "cmd": "String: collectDiag | exec",
         "actor": "String: who asked",
-        "part": "String: logcat | exitReasons | packages | storage | network | permissions | dumpsys.<service>",
-        "index": "int: position of this chunk inside the part, from 0",
-        "count": "int: number of chunks of this part",
-        "partTruncated": "boolean: present and true when the part was cut to fit the collection limit (the oldest lines go first)",
+        "section": "String: for collectDiag one of status | packages | storage | network | permissions | logcatOwn | logcatAll | exitReasons; for exec always output",
+        "index": "int: position of this chunk inside the section, from 0",
+        "count": "int: number of chunks of this section",
+        "sectionTruncated": "boolean: present and true when the section was cut to fit the limit of the command (the oldest lines go first)",
         "bytes": "int: UTF-8 size of data",
         "data": "String: plain text, redacted"
       },
@@ -818,12 +852,12 @@
         "serial": "EXAMPLE0001",
         "deviceId": "3f9c1e0b7a6d4c52",
         "launcherVersion": "6.39.2",
-        "seq": 123,
+        "seq": 124,
         "severity": "info",
-        "message": "Diag 5d2e logcat 1/2",
+        "message": "Diag c2f0a9d4 logcatAll 1/2",
         "action": {
           "type": "launcher.diag.chunk",
-          "payload": "{\"v\":1,\"diagId\":\"5d2e\",\"cmdId\":\"c2f0a9d4-88b1-4f0e-b6a3-1f2f5e7d9c01\",\"actor\":\"jonas@example.com\",\"part\":\"logcat\",\"index\":0,\"count\":2,\"bytes\":148,\"data\":\"12-14 10:00:12.102  1200  1200 I ActivityManager: Start proc 4312:com.impressplayer/u0a91\\n12-14 10:00:13.870  4312  4312 I ReactNativeJS: App start\\n\"}"
+          "payload": "{\"v\":1,\"diagId\":\"c2f0a9d4-88b1-4f0e-b6a3-1f2f5e7d9c01\",\"cmd\":\"collectDiag\",\"actor\":\"user:42\",\"section\":\"logcatAll\",\"index\":0,\"count\":2,\"bytes\":148,\"data\":\"12-14 10:00:12.102  1200  1200 I ActivityManager: Start proc 4312:com.impressplayer/u0a91\\n12-14 10:00:13.870  4312  4312 I ReactNativeJS: App start\\n\"}"
         },
         "timestamp": "12-14 10:00:40.000",
         "ts": 1797235240000
@@ -845,7 +879,7 @@
         "serial": "EXAMPLE0001",
         "deviceId": "3f9c1e0b7a6d4c52",
         "launcherVersion": "6.39.2",
-        "seq": 124,
+        "seq": 125,
         "severity": "warn",
         "message": "Event queue full: 137 oldest documents dropped",
         "action": {
