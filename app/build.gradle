@@ -17,12 +17,17 @@
  * limitations under the License.
  */
 
+import com.impressbox.build.ImpressboxVersion
+
 buildscript {
     repositories {
         mavenCentral()
     }
 }
 apply plugin: 'com.android.application'
+
+def impressboxVersionProps = new Properties()
+file('impressbox-version.properties').withInputStream { impressboxVersionProps.load(it) }
 
 repositories {
     mavenCentral()
@@ -190,6 +195,11 @@ android {
         exclude 'META-INF/LGPL2.1'
     }
 
+    // The version scheme class lives in buildSrc; the unit test compiles the same file.
+    sourceSets {
+        test.java.srcDir '../buildSrc/src/main/java'
+    }
+
     flavorDimensions "all"
 
     productFlavors {
@@ -199,9 +209,18 @@ android {
         // Secrets are read from Gradle properties (-P or ~/.gradle/gradle.properties), never committed:
         //   impressboxRequestSignature, impressboxLibraryApiKey, impressboxVpnSecret
         impressbox {
-            // Higher than the 6.24 "master" build (16240) so it installs over it; 6.39.1 adds the local API
-            versionCode 16391
-            versionName "6.39.1"
+            // Version scheme: buildSrc ImpressboxVersion (one source of truth, unit-tested), inputs in
+            // app/impressbox-version.properties and the CI environment (GITHUB_RUN_NUMBER, GITHUB_REF_*).
+            //  versionCode: CI = 1,000,000 + run number (always grows, far above shipped 16390 and earlier CI 16391);
+            //               local build = 16392 (installs over shipped 6.39, below every CI build).
+            //  versionName: tag 6.39.N | branch 6.39.R-<name>.<run> (R = last release, name has no digits,
+            //               Headwind ranks by the digits) | local 6.39.R-local.0.
+            def ver = ImpressboxVersion.compute(impressboxVersionProps.getProperty('line'),
+                    impressboxVersionProps.getProperty('lastRelease') as int,
+                    System.getenv('GITHUB_RUN_NUMBER'), System.getenv('GITHUB_REF_TYPE'),
+                    System.getenv('GITHUB_REF_NAME'))
+            versionCode ver.code
+            versionName ver.name
             // Device ID = the hardware serial number (as Android returns it); never ask on the device.
             // The launcher passes it to the player (managed config "serial_number"), which reports the same ID
             buildConfigField("String", "DEVICE_ID_CHOICE", "\"impressbox_serial\"")
