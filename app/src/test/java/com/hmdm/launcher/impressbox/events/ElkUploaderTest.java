@@ -19,10 +19,6 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpHandler;
-import com.sun.net.httpserver.HttpServer;
-
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -34,7 +30,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.InetSocketAddress;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -44,13 +42,17 @@ import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.GZIPInputStream;
 
-/** ElkUploader against a real HTTP server on the loopback interface (JDK com.sun.net.httpserver). */
+/**
+ * ElkUploader against a real HTTP server on the loopback interface. The server is a few lines on a ServerSocket:
+ * the Android Gradle plugin does not put the JDK's com.sun.net.httpserver on the unit-test compile path.
+ */
 public class ElkUploaderTest {
 
     @Rule
     public TemporaryFolder tmp = new TemporaryFolder();
 
-    private HttpServer server;
+    private ServerSocket server;
+    private volatile boolean serverStopped;
     private String url;
     private final List<Request> requests = Collections.synchronizedList(new ArrayList<Request>());
     private volatile int status = 200;
@@ -85,43 +87,32 @@ public class ElkUploaderTest {
 
     @Before
     public void setUp() throws IOException {
-        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/", new HttpHandler() {
+        server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
+        serverStopped = false;
+        final ServerSocket listening = server;
+        Thread t = new Thread(new Runnable() {
             @Override
-            public void handle(HttpExchange ex) throws IOException {
-                Request r = new Request();
-                r.method = ex.getRequestMethod();
-                r.path = ex.getRequestURI().getPath();
-                r.contentType = ex.getRequestHeaders().getFirst("Content-Type");
-                r.contentEncoding = ex.getRequestHeaders().getFirst("Content-Encoding");
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                byte[] b = new byte[4096];
-                int n;
-                while ((n = ex.getRequestBody().read(b)) >= 0) {
-                    bos.write(b, 0, n);
-                }
-                r.body = bos.toByteArray();
-                requests.add(r);
-                if (delayMs > 0) {
+            public void run() {
+                while (!serverStopped) {
                     try {
-                        Thread.sleep(delayMs);
-                    } catch (InterruptedException ignored) {
-                        Thread.currentThread().interrupt();
+                        final Socket client = listening.accept();
+                        Thread h = new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                handle(client);
+                            }
+                        });
+                        h.setDaemon(true);
+                        h.start();
+                    } catch (IOException closed) {
+                        return;
                     }
-                }
-                byte[] answer = "ok".getBytes(StandardCharsets.UTF_8);
-                try {
-                    ex.sendResponseHeaders(status, answer.length);
-                    ex.getResponseBody().write(answer);
-                } catch (IOException clientGone) {
-                    // the client timed out
-                } finally {
-                    ex.close();
                 }
             }
         });
-        server.start();
-        url = "http://127.0.0.1:" + server.getAddress().getPort() + "/lb";
+        t.setDaemon(true);
+        t.start();
+        url = "http://127.0.0.1:" + server.getLocalPort() + "/lb";
         queue = new EventQueue(tmp.newFolder(), 1000, 1_000_000);
         docs = new EventDocuments("LAB_T1", "SER1", "6.39.2", new Sequence() {
             long n;
@@ -139,8 +130,67 @@ public class ElkUploaderTest {
     }
 
     @After
-    public void tearDown() {
-        server.stop(0);
+    public void tearDown() throws IOException {
+        stopServer();
+    }
+
+    private void stopServer() throws IOException {
+        serverStopped = true;
+        server.close();
+    }
+
+    private static String readLine(InputStream in) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        int c;
+        while ((c = in.read()) >= 0 && c != '\n') {
+            if (c != '\r') {
+                sb.append((char) c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private void handle(Socket client) {
+        try (Socket s = client) {
+            InputStream in = s.getInputStream();
+            String[] first = readLine(in).split(" ");
+            Request r = new Request();
+            r.method = first[0];
+            r.path = first.length > 1 ? first[1] : "";
+            int length = 0;
+            String line;
+            while (!(line = readLine(in)).isEmpty()) {
+                int i = line.indexOf(':');
+                String name = line.substring(0, i).trim().toLowerCase(java.util.Locale.ROOT);
+                String value = line.substring(i + 1).trim();
+                if (name.equals("content-length")) {
+                    length = Integer.parseInt(value);
+                } else if (name.equals("content-type")) {
+                    r.contentType = value;
+                } else if (name.equals("content-encoding")) {
+                    r.contentEncoding = value;
+                }
+            }
+            byte[] body = new byte[length];
+            int off = 0;
+            while (off < length) {
+                int n = in.read(body, off, length - off);
+                if (n < 0) {
+                    break;
+                }
+                off += n;
+            }
+            r.body = body;
+            requests.add(r);
+            if (delayMs > 0) {
+                Thread.sleep(delayMs);
+            }
+            String head = "HTTP/1.1 " + status + " X\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+            s.getOutputStream().write(head.getBytes(StandardCharsets.US_ASCII));
+            s.getOutputStream().flush();
+        } catch (IOException | InterruptedException clientGone) {
+            // the client timed out or the test ended
+        }
     }
 
     private ElkUploader uploader(ElkUploader.Timing timing, int readTimeoutMs) {
@@ -330,8 +380,8 @@ public class ElkUploaderTest {
     @Test
     public void refusedConnectionKeepsTheBatch() throws IOException {
         fill(2);
-        int port = server.getAddress().getPort();
-        server.stop(0);
+        int port = server.getLocalPort();
+        stopServer();
         url = "http://127.0.0.1:" + port + "/lb";
         ElkUploader u = uploader();
         assertEquals(ElkUploader.Outcome.RETRY, u.flushOnce());
