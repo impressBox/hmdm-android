@@ -87,7 +87,7 @@ public class EnrollmentIntentPolicyTest {
         assertTrue(EnrollmentIntentPolicy.isTrustedCaller(EnrollmentIntentPolicy.UID_SHELL, OWN));
         assertTrue(EnrollmentIntentPolicy.isTrustedCaller(EnrollmentIntentPolicy.UID_ROOT, OWN));
         assertTrue(EnrollmentIntentPolicy.isTrustedCaller(OWN, OWN));
-        assertFalse(EnrollmentIntentPolicy.isTrustedCaller(10123, OWN));
+        assertFalse(EnrollmentIntentPolicy.isTrustedCaller(10124, OWN));
         assertFalse(EnrollmentIntentPolicy.isTrustedCaller(EnrollmentIntentPolicy.UID_UNKNOWN, OWN));
     }
 }
