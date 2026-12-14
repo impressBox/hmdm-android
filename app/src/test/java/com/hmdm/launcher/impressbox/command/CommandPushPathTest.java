@@ -74,7 +74,7 @@ public class CommandPushPathTest {
                 return "owner";
             }
         }, () -> now, new LimitTracker(new File(tmp.getRoot(), "limits.txt")),
-                new PendingStore(new File(tmp.getRoot(), "pending.json")), (level, line) -> { });
+                new PendingStore(new File(tmp.getRoot(), "pending.json")), e -> { });
     }
 
     @Test

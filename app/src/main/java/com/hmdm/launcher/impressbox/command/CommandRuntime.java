@@ -56,7 +56,7 @@ public final class CommandRuntime {
             // a malformed key list is a build error: no key, so no command is accepted
             keys = CommandKeyRing.fromConfig("", kind);
         }
-        sink = new RemoteLoggerSink(context);
+        sink = CommandEventSink.create(context);
         verifier = new CommandVerifier(keys, CLOCK, new FileSeenIdStore(new File(dir, "seen-ids.txt")));
         PendingStore pending = new PendingStore(new File(dir, "pending.json"));
         executor = new CommandExecutor(new AndroidDeviceEnv(context), CLOCK,

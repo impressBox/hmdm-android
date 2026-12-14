@@ -55,6 +55,10 @@ final class TestSupport {
         return new ObjectMapper().readTree(new File(repositoryRoot(), "docs/launcher-remote-commands.json"));
     }
 
+    static JsonNode eventsContract() throws IOException {
+        return new ObjectMapper().readTree(new File(repositoryRoot(), "docs/launcher-events.json"));
+    }
+
     static PublicKey spki(String base64) throws Exception {
         return KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(base64)));
     }

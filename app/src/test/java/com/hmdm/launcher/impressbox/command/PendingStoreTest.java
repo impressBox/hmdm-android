@@ -196,4 +196,13 @@ public class PendingStoreTest {
         assertEquals(600_000, r.markerElapsedMs);
         assertEquals(1_700_000_000_000L, r.markerWallMs);
     }
+
+    @Test
+    public void viaSurvivesARestartAndOldRecordsAreFromAPush() {
+        new PendingStore(file()).put(new PendingStore.Record("id-1", "reboot", "a", PendingStore.AWAIT_REBOOT, 1, 1000,
+                1300, -1, 0, "localApi"));
+        assertEquals("localApi", new PendingStore(file()).all().get(0).via);
+        assertEquals("push", reboot("id-2", 1, 1000).via);
+        assertEquals("push", new PendingStore.Record("i", "reboot", "a", "x", 0, 0, 1, -1, 0, null).via);
+    }
 }
