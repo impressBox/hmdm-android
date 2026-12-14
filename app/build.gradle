@@ -30,6 +30,14 @@ apply plugin: 'com.android.application'
 def impressboxVersionProps = new Properties()
 file('impressbox-version.properties').withInputStream { impressboxVersionProps.load(it) }
 
+// impressBox: address of the log server the launcher posts its events to (impressbox.ElkLog). Not kept in this
+// public repository: CI passes it from the repository variable IMPRESSBOX_ELK_URL (ORG_GRADLE_PROJECT_impressboxElkUrl).
+// Empty = the uploader is off.
+def impressboxElkUrl = (project.findProperty('impressboxElkUrl') ?: '').toString().trim()
+if (!impressboxElkUrl.matches('(https?://[^\\s"\\\\]+)?')) {
+    throw new GradleException('impressboxElkUrl must be empty or an http(s) URL without spaces or quotes')
+}
+
 repositories {
     mavenCentral()
 }
@@ -148,6 +156,8 @@ android {
         // kind does not allow are never loaded; test- keys are loaded by no build. -PcommandPublicKeys / -PcommandBuildKind
         buildConfigField("String", "COMMAND_PUBLIC_KEYS", "\"" + (project.findProperty('commandPublicKeys') ?: '') + "\"")
         buildConfigField("String", "COMMAND_BUILD_KIND", "\"" + (project.findProperty('commandBuildKind') ?: 'release') + "\"")
+        // Log server for launcher events (impressbox.ElkLog, docs/launcher-events.md); empty = off. -PimpressboxElkUrl
+        buildConfigField("String", "ELK_URL", "\"" + impressboxElkUrl + "\"")
         // More allowed certificates, in debug builds only (buildTypes.debug)
         buildConfigField("String", "LOCAL_API_EXTRA_CALLER_CERTS", "\"\"")
     }

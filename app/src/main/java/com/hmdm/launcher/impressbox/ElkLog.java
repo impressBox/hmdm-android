@@ -1,0 +1,163 @@
+/*
+ * Copyright (C) 2026 impressBox
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.hmdm.launcher.impressbox;
+
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
+
+import com.hmdm.launcher.BuildConfig;
+import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.events.ElkFilter;
+import com.hmdm.launcher.impressbox.events.ElkHttpTransport;
+import com.hmdm.launcher.impressbox.events.ElkUploader;
+import com.hmdm.launcher.impressbox.events.EventDocuments;
+import com.hmdm.launcher.impressbox.events.EventQueue;
+import com.hmdm.launcher.impressbox.events.FileSequence;
+
+import java.io.File;
+import java.util.Random;
+import java.util.TimeZone;
+
+/**
+ * impressBox: sends the launcher's log lines to the log server the player uses (docs/launcher-events.md).
+ *
+ * RemoteLogger.log calls {@link #onLog} for every line. The lines are queued in a file and uploaded by
+ * {@link ElkUploader} on a thread of its own. Everything here is a no-op while BuildConfig.ELK_URL is empty.
+ *
+ * Launcher app settings (server: Applications > launcher settings):
+ * - elk_enabled: "false" or "off" stops queuing and uploading (default on when the build has an address)
+ * - elk_debug: "true" also sends DEBUG and VERBOSE lines
+ */
+public final class ElkLog {
+    private static final String SETTING_ENABLED = "elk_enabled";
+    private static final String SETTING_DEBUG = "elk_debug";
+
+    private static ElkUploader uploader;
+    private static EventDocuments documents;
+    private static String documentsNumber;
+    private static Context appContext;
+
+    private ElkLog() {
+    }
+
+    public static boolean isConfigured() {
+        return !BuildConfig.ELK_URL.isEmpty();
+    }
+
+    /** Called by RemoteLogger.log for every line. Never throws and never blocks on a file or the network. */
+    public static void onLog(Context context, int level, String message) {
+        if (!isConfigured() || context == null || message == null) {
+            return;
+        }
+        try {
+            SettingsHelper settings = SettingsHelper.getInstance(context);
+            String pkg = context.getPackageName();
+            if (!ElkFilter.setting(settings.getAppPreference(pkg, SETTING_ENABLED), true)) {
+                return;
+            }
+            boolean debugOn = ElkFilter.setting(settings.getAppPreference(pkg, SETTING_DEBUG), false);
+            boolean mine = ElkFilter.needsCaller(level) && calledFromImpressbox();
+            if (!ElkFilter.accept(level, mine, debugOn)) {
+                return;
+            }
+            ElkUploader u = uploader(context);
+            if (u != null) {
+                u.log(ElkFilter.severity(level), message);
+            }
+        } catch (RuntimeException ignored) {
+            // logging must never break the caller
+        }
+    }
+
+    // The first frame outside RemoteLogger and this class is the code that wrote the line
+    private static boolean calledFromImpressbox() {
+        for (StackTraceElement e : new Throwable().getStackTrace()) {
+            String c = e.getClassName();
+            if (c.equals(ElkLog.class.getName()) || c.equals("com.hmdm.launcher.util.RemoteLogger")) {
+                continue;
+            }
+            return ElkFilter.isImpressboxClass(c);
+        }
+        return false;
+    }
+
+    private static synchronized ElkUploader uploader(Context context) {
+        if (uploader != null) {
+            return uploader;
+        }
+        appContext = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+        File dir = new File(appContext.getFilesDir(), "elk");
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            return null;
+        }
+        final EventQueue queue = new EventQueue(dir, EventQueue.DEFAULT_MAX_RECORDS, EventQueue.DEFAULT_MAX_BYTES);
+        final FileSequence sequence = new FileSequence(new File(dir, "events.seq"));
+        final EventDocuments.Clock clock = new EventDocuments.Clock() {
+            @Override
+            public long nowMs() {
+                return System.currentTimeMillis();
+            }
+        };
+        ElkUploader u = new ElkUploader(queue, new ElkUploader.Documents() {
+            @Override
+            public EventDocuments current() {
+                return currentDocuments(sequence, clock);
+            }
+        }, new ElkHttpTransport(BuildConfig.ELK_URL, 10_000, 30_000), new ElkUploader.Conditions() {
+            @Override
+            public boolean enabled() {
+                return ElkFilter.setting(SettingsHelper.getInstance(appContext)
+                        .getAppPreference(appContext.getPackageName(), SETTING_ENABLED), true);
+            }
+
+            @Override
+            public ElkUploader.Network network() {
+                return networkState(appContext);
+            }
+        }, clock, new Random(), new ElkUploader.Timing());
+        u.start();
+        uploader = u;
+        return u;
+    }
+
+    // Worker thread only. Built again when the device number changes (first sync).
+    private static EventDocuments currentDocuments(FileSequence sequence, EventDocuments.Clock clock) {
+        String number = SettingsHelper.getInstance(appContext).getDeviceId();
+        if (documents == null || !number.equals(documentsNumber)) {
+            documents = new EventDocuments(number, DeviceSetup.getSerialNumber(), BuildConfig.VERSION_NAME, sequence,
+                    clock, TimeZone.getDefault());
+            documentsNumber = number;
+        }
+        return documents;
+    }
+
+    static ElkUploader.Network networkState(Context context) {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null || cm.getActiveNetwork() == null) {
+                return ElkUploader.Network.OFFLINE;
+            }
+            NetworkCapabilities caps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                return ElkUploader.Network.OFFLINE;
+            }
+            return cm.isActiveNetworkMetered() ? ElkUploader.Network.METERED : ElkUploader.Network.UNMETERED;
+        } catch (RuntimeException e) {
+            return ElkUploader.Network.OFFLINE;
+        }
+    }
+}

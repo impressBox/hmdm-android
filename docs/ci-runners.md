@@ -93,6 +93,18 @@ The keystore is written to the job's temporary directory, handed to Gradle throu
 `ORG_GRADLE_PROJECT_*` environment variables (never a command line), deleted at the end of the
 job, and gone with the container anyway.
 
+### Log server address (variable `IMPRESSBOX_ELK_URL`)
+
+The launcher posts its log lines and events (`docs/launcher-events.md`) to the same batch log endpoint as the
+player. The address is a build-config value (`BuildConfig.ELK_URL`, Gradle property `impressboxElkUrl`) and is not
+kept in this public repository. The workflow passes the repository **variable** `IMPRESSBOX_ELK_URL`
+(Settings → Secrets and variables → Actions → Variables, not a secret) as `ORG_GRADLE_PROJECT_impressboxElkUrl`.
+
+**Oleh must add this variable**: the full `https://…` URL of the player's batch log endpoint (the one the
+player's `logstashBatchUrl` setting holds). While it is unset the build is valid and the launcher's uploader is off.
+The build accepts only an empty value or an `http(s)` URL without spaces or quotes. The address is in the APK, as it
+is in the player's.
+
 ### This repository is public
 
 - **Anyone can download the APKs** (workflow artifacts and releases of a public repository are
