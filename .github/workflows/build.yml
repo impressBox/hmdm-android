@@ -49,8 +49,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # setup-gradle writes its dependency cache only on the default branch unless told otherwise; our
+      # work happens on zilvaras/* branches, so every run started cold and hit Maven Central (HTTP 429).
+      # Write the cache from every branch (a branch reads its own cache and the default branch's).
       - name: Gradle
         uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-read-only: false
 
       # apksigner and aapt2 are not on PATH on GitHub-hosted images; use the newest build-tools.
       - name: Android build-tools
@@ -245,8 +250,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      # setup-gradle writes its dependency cache only on the default branch unless told otherwise; our
+      # work happens on zilvaras/* branches, so every run started cold and hit Maven Central (HTTP 429).
+      # Write the cache from every branch (a branch reads its own cache and the default branch's).
       - name: Gradle
         uses: gradle/actions/setup-gradle@v5
+        with:
+          cache-read-only: false
 
       # apksigner and aapt2 are not on PATH on GitHub-hosted images; use the newest build-tools.
       - name: Android build-tools
