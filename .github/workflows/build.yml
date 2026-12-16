@@ -6,7 +6,8 @@ name: Build APK
 # on the build server (ci/runner/, docs/ci-runners.md) takes over when the repository variables
 # HMDM_BUILD_RUNNER=hmdm-build and HMDM_CI_RUNNER=hmdm-ci are set, with no change to this file.
 #
-#   push to any branch, workflow_dispatch  signed APK, kept as a workflow artifact for 30 days
+#   push to any branch, workflow_dispatch  signed APK, encrypted to ci/artifact-cert.pem (....apk.cms) and
+#                                          kept as a workflow artifact for 30 days
 #                                          (unsigned, named ...-UNSIGNED, while the secrets are not set)
 #   tag v*                                 the same, also attached to a GitHub Release for the tag
 #   pull request from a fork               unsigned build without secrets (a compile check)
@@ -199,8 +200,20 @@ jobs:
           ref=$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')
           name="hmdm-${version}-impressbox-${ref}-${GITHUB_SHA::7}${suffix}"
           mkdir -p out
-          cp "$apk" "out/$name.apk"
-          sha256sum "out/$name.apk" | tee "out/$name.apk.sha256"
+          printf '%s  %s\n' "$(sha256sum "$apk" | cut -d' ' -f1)" "$name.apk" | tee "out/$name.apk.sha256"
+          if [ "$SIGNED" = true ]; then
+            # Artifacts of this repository can be downloaded by anyone, so a signed APK leaves the job only
+            # encrypted. Only the holder of the private key of ci/artifact-cert.pem can open it:
+            #   openssl cms -decrypt -binary -inform DER -in X.apk.cms -inkey private.key -recip cert.pem -out X.apk
+            openssl cms -encrypt -binary -stream -aes-256-cbc -in "$apk" -outform DER -out "out/$name.apk.cms" ci/artifact-cert.pem
+            [ -s "out/$name.apk.cms" ] || { echo "::error::The encrypted APK is empty"; exit 1; }
+          else
+            cp "$apk" "out/$name.apk"
+          fi
+          if [ "$SIGNED" = true ] && find out -type f ! -name '*.apk.cms' ! -name '*.apk.sha256' | grep -q .; then
+            echo "::error::out/ holds a file that is neither the encrypted APK nor its checksum; nothing is uploaded"
+            exit 1
+          fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
           {
             echo "### $name.apk"
@@ -214,7 +227,7 @@ jobs:
             echo "| runner | \`$RUNNER_NAME\` |"
             echo
             if [ "$SIGNED" = true ]; then
-              echo "Install over the current launcher: \`adb install -r $name.apk\`"
+              echo "Encrypted to \`ci/artifact-cert.pem\`. After decrypting, install over the current launcher: \`adb install -r $name.apk\`"
             else
               echo "**Unsigned**: a panel will not install this. Set the IMPRESSBOX_* secrets (docs/ci-runners.md, Signing)."
             fi
@@ -233,7 +246,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            out/${{ steps.apk.outputs.name }}.apk
+            out/${{ steps.apk.outputs.name }}.apk.cms
             out/${{ steps.apk.outputs.name }}.apk.sha256
           fail_on_unmatched_files: true
 
