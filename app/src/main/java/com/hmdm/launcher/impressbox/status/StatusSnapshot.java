@@ -77,6 +77,8 @@ public final class StatusSnapshot {
         public String publicKey;
         /** The ADB exposure report (AdbExposure.toMap): whether adbd asks for a key and where it answers; null when not measured. */
         public Map<String, Object> exposure;
+        /** The adbd port restriction (FenceReport map); null while adb_firewall is off and no rules were ever loaded. */
+        public Map<String, Object> fence;
     }
 
     public static final class Storage {

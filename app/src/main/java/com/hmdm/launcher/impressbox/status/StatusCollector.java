@@ -244,6 +244,7 @@ final class StatusCollector {
             if (exposure != null) {
                 a.exposure = com.hmdm.launcher.impressbox.adb.AdbExposure.toMap(exposure);
             }
+            a.fence = com.hmdm.launcher.impressbox.adb.fence.AndroidFence.get(context).snapshot();
             return a;
         } catch (RuntimeException e) {
             warn("adb", e);

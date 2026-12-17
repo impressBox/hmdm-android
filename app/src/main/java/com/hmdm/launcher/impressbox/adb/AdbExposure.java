@@ -51,12 +51,19 @@ public final class AdbExposure {
         public final String kind;
         public final boolean up;
         public final List<String> ipv4;
+        /** Global and unique-local IPv6 addresses, without a zone; link-local and loopback are left out by the caller. */
+        public final List<String> ipv6;
 
         public Iface(String name, boolean up, List<String> ipv4) {
+            this(name, up, ipv4, null);
+        }
+
+        public Iface(String name, boolean up, List<String> ipv4, List<String> ipv6) {
             this.name = name;
             this.kind = kindOf(name);
             this.up = up;
             this.ipv4 = ipv4 == null ? Collections.<String>emptyList() : ipv4;
+            this.ipv6 = ipv6 == null ? Collections.<String>emptyList() : ipv6;
         }
     }
 
@@ -114,7 +121,11 @@ public final class AdbExposure {
         }
     }
 
-    /** The own addresses to probe: every IPv4 address of an interface that is up, in interface order, at most {@link #MAX_ADDRESSES}. */
+    /**
+     * The own addresses to probe: every IPv4 address of an interface that is up, in interface order, then every IPv6
+     * address (global or unique-local; the adbd port may be open on IPv6 even where IPv4 is fenced), at most
+     * {@link #MAX_ADDRESSES} together.
+     */
     public static List<String[]> targets(List<Iface> interfaces) {
         List<String[]> out = new ArrayList<>();
         for (Iface i : interfaces) {
@@ -127,7 +138,29 @@ public final class AdbExposure {
                 }
             }
         }
+        for (Iface i : interfaces) {
+            if (!i.up) {
+                continue;
+            }
+            for (String a : i.ipv6) {
+                if (out.size() < MAX_ADDRESSES && usableIpv6(a)) {
+                    out.add(new String[]{i.name, a});
+                }
+            }
+        }
         return out;
+    }
+
+    /** An IPv6 literal worth probing: not loopback, not link-local (fe80::/10), no zone, not empty. */
+    public static boolean usableIpv6(String a) {
+        if (a == null || a.isEmpty() || a.indexOf(':') < 0 || a.indexOf('%') >= 0) {
+            return false;
+        }
+        String l = a.toLowerCase(Locale.ROOT);
+        if (l.equals("::1") || l.equals("::") || l.startsWith("::ffff:")) {
+            return false;
+        }
+        return !(l.startsWith("fe8") || l.startsWith("fe9") || l.startsWith("fea") || l.startsWith("feb"));
     }
 
     /** A coarse kind from the interface name; names differ between ROMs, so "other" is a normal answer. */
@@ -175,6 +208,9 @@ public final class AdbExposure {
         b.append("|if");
         for (Iface i : r.interfaces) {
             b.append(',').append(i.name).append(i.up ? '+' : '-').append(i.ipv4);
+            if (!i.ipv6.isEmpty()) {
+                b.append("+v6").append(i.ipv6);
+            }
         }
         Facts f = r.facts;
         b.append("|bt=").append(f.buildType).append(",dbg=").append(f.debuggable).append(",adb=").append(f.adbEnabled)
@@ -221,6 +257,9 @@ public final class AdbExposure {
             x.put("kind", i.kind);
             x.put("up", i.up);
             x.put("ipv4", new ArrayList<Object>(i.ipv4));
+            if (!i.ipv6.isEmpty()) {
+                x.put("ipv6", new ArrayList<Object>(i.ipv6));
+            }
             ifs.add(x);
         }
         m.put("interfaces", ifs);

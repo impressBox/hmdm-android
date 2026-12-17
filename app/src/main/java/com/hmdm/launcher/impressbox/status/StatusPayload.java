@@ -67,6 +67,7 @@ public final class StatusPayload {
             put(m, "expiresAt", x.expiresAt);
             put(m, "publicKey", x.publicKey);
             put(m, "exposure", x.exposure);
+            put(m, "fence", x.fence);
             p.put("adb", m);
         }
         if (s.storage != null) {

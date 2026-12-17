@@ -16,6 +16,7 @@
 
 package com.hmdm.launcher.impressbox.adb;
 
+import java.util.List;
 import java.util.Locale;
 
 /** Reads the text of /proc/net/tcp and /proc/net/tcp6 to find a listening port (state 0A). Pure Java. */
@@ -47,6 +48,95 @@ public final class ProcNetTcp {
                     return true;
                 }
             }
+        }
+        return false;
+    }
+
+    /**
+     * True when the tables show an ESTABLISHED connection to one of the adbd ports that does not belong to the
+     * launcher. Two kinds of line count:
+     * <ul>
+     *   <li>the client end (remote port is an adbd port): its owner uid is the app that connected; foreign when the
+     *       uid is not {@code launcherUid};</li>
+     *   <li>the adbd end (local port is an adbd port): its owner is adbd, so the peer decides: foreign when the
+     *       remote address is not loopback (a LAN or VPN peer). A loopback peer is judged by its client-end line.</li>
+     * </ul>
+     * Unreadable (null) tables are skipped. Where the app may not read /proc/net/tcp the tables are empty and the
+     * answer is false; the caller treats that as "no foreign session seen", never as proof of none.
+     */
+    public static boolean foreignSession(int launcherUid, List<Integer> adbPorts, String... tables) {
+        // first pass: the launcher's own client ends, as "address:port" of their local side
+        java.util.Set<String> own = new java.util.HashSet<>();
+        for (String table : tables) {
+            for (String[] f : established(table)) {
+                if (adbPorts.contains(portOf(f[2])) && parseUid(f[7]) == launcherUid) {
+                    own.add(f[1].toUpperCase(Locale.ROOT));
+                }
+            }
+        }
+        for (String table : tables) {
+            for (String[] f : established(table)) {
+                if (adbPorts.contains(portOf(f[2]))) {
+                    if (parseUid(f[7]) != launcherUid) {
+                        return true;
+                    }
+                } else if (adbPorts.contains(portOf(f[1])) && !loopback(f[2])
+                        && !own.contains(f[2].toUpperCase(Locale.ROOT))) {
+                    // the adbd end of a connection that is not one of the launcher's own (the launcher also
+                    // connects to its own LAN address when it measures the exposure)
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static List<String[]> established(String table) {
+        List<String[]> out = new java.util.ArrayList<>();
+        if (table == null) {
+            return out;
+        }
+        for (String line : table.split("\n")) {
+            String[] f = line.trim().split("\\s+");
+            if (f.length >= 8 && f[0].endsWith(":") && f[3].equals("01")) {
+                out.add(f);
+            }
+        }
+        return out;
+    }
+
+    private static int portOf(String addr) {
+        int colon = addr.lastIndexOf(':');
+        if (colon < 0) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(addr.substring(colon + 1), 16);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    private static int parseUid(String s) {
+        try {
+            return Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** The address part of a table entry (hex, host order words) is loopback: 127.0.0.0/8, ::1 or ::ffff:127.x. */
+    static boolean loopback(String entry) {
+        int colon = entry.lastIndexOf(':');
+        String a = (colon < 0 ? entry : entry.substring(0, colon)).toUpperCase(Locale.ROOT);
+        if (a.length() == 8) {
+            return a.endsWith("7F"); // little-endian word: the first octet is the last byte
+        }
+        if (a.length() == 32) {
+            if (a.equals("00000000000000000000000001000000")) {
+                return true;
+            }
+            return a.startsWith("0000000000000000FFFF0000") && a.endsWith("7F");
         }
         return false;
     }

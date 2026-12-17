@@ -69,6 +69,24 @@ public final class FenceSettings {
                 net != null ? net : DEFAULT_VPN_NET, deny);
     }
 
+    /**
+     * Reads the four settings from the HMDM configuration through {@code source} (setting name to the server's value,
+     * null when the server did not set it). A source that throws is read as "not set", so a broken read leaves the
+     * fence off (the compiled default).
+     */
+    public static FenceSettings read(java.util.function.Function<String, String> source) {
+        return parse(get(source, SETTING_FIREWALL), get(source, SETTING_ROOT_ROUTE), get(source, SETTING_VPN_NET),
+                get(source, SETTING_DENY_SRC));
+    }
+
+    private static String get(java.util.function.Function<String, String> source, String name) {
+        try {
+            return source.apply(name);
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
     public static FenceSettings defaults() {
         return parse(null, null, null, null);
     }

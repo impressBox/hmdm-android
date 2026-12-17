@@ -190,4 +190,58 @@ public class AdbExposureTest {
         assertEquals("adbd answers: loopback closed, no network address",
                 AdbExposure.message(new AdbExposure.Report(1, "closed", Collections.<AdbExposure.Address>emptyList(), null, null)));
     }
+
+    @Test
+    public void ipv6AddressesAreTargetsAfterTheIpv4OnesButLinkLocalAndLoopbackAreNot() {
+        List<AdbExposure.Iface> ifs = new ArrayList<>();
+        ifs.add(new AdbExposure.Iface("eth0", true, Arrays.asList("192.0.2.10"),
+                Arrays.asList("2001:db8::10", "fe80::1", "::1", "fd00::5", "2001:db8::10%eth0", "::ffff:192.0.2.1")));
+        ifs.add(new AdbExposure.Iface("wlan0", false, Arrays.asList(), Arrays.asList("2001:db8::20")));
+        List<String[]> t = AdbExposure.targets(ifs);
+        assertEquals(3, t.size());
+        assertEquals("192.0.2.10", t.get(0)[1]);
+        assertEquals("2001:db8::10", t.get(1)[1]);
+        assertEquals("fd00::5", t.get(2)[1]);
+    }
+
+    @Test
+    public void ipv6AddressesCountAgainstTheCap() {
+        List<String> v4 = new ArrayList<>();
+        for (int i = 1; i <= 7; i++) {
+            v4.add("198.51.100." + i);
+        }
+        List<AdbExposure.Iface> ifs = Arrays.asList(new AdbExposure.Iface("eth0", true, v4,
+                Arrays.asList("2001:db8::1", "2001:db8::2", "2001:db8::3")));
+        List<String[]> t = AdbExposure.targets(ifs);
+        assertEquals(AdbExposure.MAX_ADDRESSES, t.size());
+        assertEquals("2001:db8::1", t.get(7)[1]);
+    }
+
+    @Test
+    public void ipv6IsInTheMapAndTheSignatureOnlyWhenThereIsOne() {
+        List<AdbExposure.Iface> plain = Arrays.asList(new AdbExposure.Iface("eth0", true, Arrays.asList("192.0.2.10")));
+        List<AdbExposure.Iface> dual = Arrays.asList(new AdbExposure.Iface("eth0", true, Arrays.asList("192.0.2.10"),
+                Arrays.asList("2001:db8::10")));
+        AdbExposure.Report a = new AdbExposure.Report(1000, "key", Arrays.asList(), plain, facts());
+        AdbExposure.Report b = new AdbExposure.Report(1000, "key", Arrays.asList(), dual, facts());
+        String jsonA = AdbExposure.toJson(AdbExposure.toMap(a));
+        String jsonB = AdbExposure.toJson(AdbExposure.toMap(b));
+        assertFalse(jsonA.contains("ipv6"));
+        assertTrue(jsonB.contains("\"ipv6\":[\"2001:db8::10\"]"));
+        assertFalse(AdbExposure.signature(a).equals(AdbExposure.signature(b)));
+    }
+
+    @Test
+    public void usableIpv6() {
+        assertTrue(AdbExposure.usableIpv6("2001:db8::1"));
+        assertTrue(AdbExposure.usableIpv6("fc00::1"));
+        assertFalse(AdbExposure.usableIpv6("fe80::1"));
+        assertFalse(AdbExposure.usableIpv6("febf::1"));
+        assertFalse(AdbExposure.usableIpv6("::1"));
+        assertFalse(AdbExposure.usableIpv6("::"));
+        assertFalse(AdbExposure.usableIpv6("192.0.2.1"));
+        assertFalse(AdbExposure.usableIpv6(null));
+        assertFalse(AdbExposure.usableIpv6(""));
+        assertFalse(AdbExposure.usableIpv6("2001:db8::1%wlan0"));
+    }
 }

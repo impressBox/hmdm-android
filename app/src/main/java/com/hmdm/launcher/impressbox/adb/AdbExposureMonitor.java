@@ -27,6 +27,7 @@ import com.hmdm.launcher.impressbox.shell.ShellPrivilege;
 
 import java.io.File;
 import java.net.Inet4Address;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.util.ArrayList;
@@ -140,13 +141,23 @@ public final class AdbExposureMonitor {
                     continue;
                 }
                 List<String> v4 = new ArrayList<>();
+                List<String> v6 = new ArrayList<>();
                 for (InetAddress a : Collections.list(ni.getInetAddresses())) {
                     if (a instanceof Inet4Address) {
                         v4.add(a.getHostAddress());
+                    } else if (a instanceof Inet6Address) {
+                        String h = a.getHostAddress();
+                        int zone = h.indexOf('%');
+                        if (zone >= 0) {
+                            h = h.substring(0, zone);
+                        }
+                        if (AdbExposure.usableIpv6(h)) {
+                            v6.add(h);
+                        }
                     }
                 }
-                if (!v4.isEmpty()) {
-                    out.add(new AdbExposure.Iface(ni.getName(), ni.isUp(), v4));
+                if (!v4.isEmpty() || !v6.isEmpty()) {
+                    out.add(new AdbExposure.Iface(ni.getName(), ni.isUp(), v4, v6));
                 }
             }
         } catch (Exception e) {

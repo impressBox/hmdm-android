@@ -313,6 +313,14 @@
                 android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
                 android:value="true" />
         </service>
+        <!-- impressBox adbd port restriction: the ":vpn" process asks the main process to look at it (no effect while adb_firewall is off) -->
+        <receiver
+            android:name=".impressbox.adb.fence.FenceTriggerReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.hmdm.launcher.impressbox.adb.fence.POKE" />
+            </intent-filter>
+        </receiver>
         <receiver
             android:name=".impressbox.vpn.VpnControlReceiver"
             android:process=":vpn"
