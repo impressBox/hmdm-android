@@ -267,7 +267,11 @@ public class InstallUtils {
                 // Ignoring files with no path
                 continue;
             }
-            File file = getFileByPath(remoteFile.getPath());
+            // impressBox: a path outside the external storage or inside the launcher's own data is refused and logged
+            File file = com.hmdm.launcher.impressbox.guard.RemoteFilePaths.resolve(context, remoteFile.getPath());
+            if (file == null) {
+                continue;
+            }
             if (remoteFile.isRemove()) {
                 if (file.exists()) {
                     filesForInstall.add(remoteFile);

@@ -19,7 +19,25 @@
 
 package com.hmdm.launcher;
 
+import android.app.Activity;
 import android.app.Application;
+import android.os.Build;
+import android.os.Bundle;
+
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
+import java.io.FileInputStream;
+
+import com.hmdm.launcher.impressbox.AdbKeeper;
+import com.hmdm.launcher.impressbox.WakeOnLanKeeper;
+import com.hmdm.launcher.impressbox.command.CommandRuntime;
+import com.hmdm.launcher.impressbox.DeviceSetup;
+import com.hmdm.launcher.impressbox.LauncherTicker;
+import com.hmdm.launcher.impressbox.firstaid.FirstAidKeeper;
+import com.hmdm.launcher.impressbox.vpn.VpnKeeper;
+import com.hmdm.launcher.impressbox.vpn.VpnTunnel;
+import com.hmdm.launcher.ui.MainActivity;
 
 import com.jakewharton.picasso.OkHttp3Downloader;
 import com.squareup.picasso.Picasso;
@@ -30,12 +48,115 @@ public class App extends Application {
     public void onCreate() {
         super.onCreate();
 
+        // impressBox: the ":vpn" process only runs the WireGuard tunnel (see VpnTunnel)
+        if (isVpnProcess()) {
+            VpnTunnel.initProcess(this);
+            // impressBox: the adbd port restriction lives in the main process; ask it to look (no effect while adb_firewall is off)
+            com.hmdm.launcher.impressbox.adb.fence.AndroidFence.pokeFromVpnProcess(this);
+            return;
+        }
+
+        // impressBox: the server clock of the signed commands never goes back (state file, before the first HMDM answer)
+        CommandRuntime.attachClock(this);
+
         Picasso.Builder builder = new Picasso.Builder(this);
         builder.downloader(new OkHttp3Downloader(this,Integer.MAX_VALUE));
         Picasso built = builder.build();
         //built.setIndicatorsEnabled(true);
         //built.setLoggingEnabled(true);
         Picasso.setSingletonInstance(built);
+
+        registerActivityLifecycleCallbacks(new ProvisioningHook());
+
+        // impressBox: keep USB / network ADB on (checked now and every few minutes)
+        AdbKeeper.start(this);
+
+        // impressBox: find the vendor's Wake-on-LAN switch and keep it on (checked now and every 30 minutes)
+        WakeOnLanKeeper.start(this);
+
+        // impressBox: first-aid reflexes and the other periodic checks run on one launcher-wide ticker, started here once
+        // (not tied to the log pipeline: first aid works with ELK off)
+        FirstAidKeeper.start(this);
+        // a task that dies on an Error is reported once per task and error class, and keeps its schedule
+        LauncherTicker.shared().setErrorListener((task, error) -> com.hmdm.launcher.util.RemoteLogger.log(this,
+                com.hmdm.launcher.Const.LOG_WARN, "IBTICKER task " + task + " failed: " + error));
+        // impressBox: adbd port restriction (setting adb_firewall, default off): one-minute tick and connectivity trigger
+        com.hmdm.launcher.impressbox.adb.fence.AndroidFence.startIn(this);
+        LauncherTicker.shared().start();
+
+        // impressBox: send the results of remote commands that were waiting for a reboot or a restart
+        new Thread(() -> CommandRuntime.resolvePending(this), "impressbox-cmd-pending").start();
+
+        // impressBox: launcher.boot event, once per device boot (P1.3); waits for the device number if needed
+        new Thread(() -> com.hmdm.launcher.impressbox.LauncherEvents.boot(this), "impressbox-boot-event").start();
+
+        // impressBox: remote-access WireGuard VPN (always-on, runs in the ":vpn" process)
+        VpnKeeper.start(this);
     }
 
+    /**
+     * impressBox: picks up the provisioning extras the Writer passes with
+     * "am start -n com.hmdm.launcher/.ui.MainActivity --es com.hmdm.DEVICE_ID ... --ez com.impressbox.LOCK_ROTATION ..."
+     * and applies the device setup. onActivityCreated runs inside MainActivity's super.onCreate(),
+     * i.e. before MainActivity decides whether it needs to ask for a device ID.
+     */
+    private static class ProvisioningHook implements ActivityLifecycleCallbacks {
+        @Override
+        public void onActivityCreated(@NonNull Activity activity, @Nullable Bundle savedInstanceState) {
+            if (activity instanceof MainActivity) {
+                // Signage: the launcher wakes the screen itself and is never hidden behind the lock screen,
+                // so nobody has to press a key (the Writer no longer sends KEYCODE_WAKEUP)
+                DeviceSetup.wakeUp(activity);
+                if (savedInstanceState == null) {
+                    DeviceSetup.consumeProvisioningExtras(activity, activity.getIntent());
+                    DeviceSetup.apply(activity);
+                }
+            }
+        }
+        @Override public void onActivityStarted(@NonNull Activity activity) {}
+        // impressBox: any launcher screen other than the main one counts as an admin screen (first aid keeps out of the way)
+        @Override public void onActivityResumed(@NonNull Activity activity) {
+            com.hmdm.launcher.impressbox.AdminScreens.shared().resumed(activity, !(activity instanceof MainActivity));
+        }
+        @Override public void onActivityPaused(@NonNull Activity activity) {
+            com.hmdm.launcher.impressbox.AdminScreens.shared().gone(activity);
+        }
+        @Override public void onActivityStopped(@NonNull Activity activity) {}
+        @Override public void onActivitySaveInstanceState(@NonNull Activity activity, @NonNull Bundle outState) {}
+        @Override public void onActivityDestroyed(@NonNull Activity activity) {
+            com.hmdm.launcher.impressbox.AdminScreens.shared().gone(activity);
+        }
+    }
+
+    private static final String VPN_PROCESS_SUFFIX = ":vpn";
+
+    private static boolean isVpnProcess() {
+        String name = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            name = Application.getProcessName();
+        } else {
+            FileInputStream in = null;
+            try {
+                in = new FileInputStream("/proc/self/cmdline");
+                byte[] buffer = new byte[256];
+                int length = in.read(buffer);
+                int end = 0;
+                while (end < length && buffer[end] != 0) {
+                    end++;
+                }
+                name = new String(buffer, 0, end);
+            } catch (Exception e) {
+                // Assume the main process
+            } finally {
+                if (in != null) {
+                    try {
+                        in.close();
+                    } catch (Exception e) {
+                        // Ignore
+                    }
+                }
+            }
+        }
+        return name != null && name.endsWith(VPN_PROCESS_SUFFIX);
+    }
 }

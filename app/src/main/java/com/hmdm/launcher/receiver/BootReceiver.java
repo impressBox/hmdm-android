@@ -23,6 +23,9 @@ public class BootReceiver extends BroadcastReceiver {
             return;
         }
 
+        // impressBox: adbd port restriction, run after boot (does nothing while adb_firewall is off)
+        com.hmdm.launcher.impressbox.adb.fence.AndroidFence.onBootCompleted(context);
+
         long lastAppStartTime = settingsHelper.getAppStartTime();
         long bootTime = System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime();
         Log.d(Const.LOG_TAG, "appStartTime=" + lastAppStartTime + ", bootTime=" + bootTime);
