@@ -16,6 +16,8 @@
 package com.hmdm.launcher.impressbox.adb.fence;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 
 import org.junit.Test;
@@ -81,5 +83,18 @@ public class FenceSettingsTest {
         assertNull(FenceSettings.normalizeAddress("192.0.2.-1"));
         assertNull(FenceSettings.normalizeAddress(null));
         assertNull(FenceSettings.normalizeCidr(null));
+    }
+
+    @Test
+    public void anUnknownFirewallValueIsFlaggedNotFoldedIntoOff() {
+        for (String v : new String[]{"observe", "true", "yes please", "1", "onn"}) {
+            FenceSettings s = FenceSettings.parse(v, "su", null, null);
+            assertEquals(v, FenceMode.OFF, s.mode);
+            assertTrue(v, s.badSetting);
+        }
+        for (String v : new String[]{null, "", "  ", "off", "OFF", "watch", " On "}) {
+            assertFalse(String.valueOf(v), FenceSettings.parse(v, null, null, null).badSetting);
+        }
+        assertFalse(FenceSettings.defaults().badSetting);
     }
 }

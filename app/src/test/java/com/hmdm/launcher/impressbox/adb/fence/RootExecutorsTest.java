@@ -111,4 +111,32 @@ public class RootExecutorsTest {
         assertTrue(RootRoutes.forRoute(RootRoute.SU, f) instanceof SuRootExecutor);
         assertEquals("su", RootRoutes.forRoute(RootRoute.SU, f).route());
     }
+
+    @Test
+    public void ipv6FailureAfterTheV4MarkerIsHardV6Failed() {
+        RootOutcome o = su(1, "ibx_v4_done\nip6tables-restore v1.8: can't initialize ip6tables table `filter'", false);
+        assertEquals(RootOutcome.Kind.HARD, o.kind);
+        assertEquals("v6_failed", o.reason);
+        // without the marker the same text is the ordinary classification
+        assertEquals("root_command_failed", su(1, "can't initialize ip6tables table", false).reason);
+        // a good run that printed the marker is simply good
+        assertEquals(RootOutcome.Kind.OK, su(0, "ibx_v4_done\n", false).kind);
+        // a busy lock after the marker is still a retry, not a hard failure
+        assertEquals("lock_busy", su(4, "ibx_v4_done\nAnother app is currently holding the xtables lock", false).reason);
+    }
+
+    @Test
+    public void aRemoveThatLeftSomethingBehindIsASoftFailure() {
+        RootOutcome o = su(1, "ibx_remove_incomplete\n", false);
+        assertEquals(RootOutcome.Kind.SOFT, o.kind);
+        assertEquals("remove_failed", o.reason);
+    }
+
+    @Test
+    public void noLocalAdbdIsSoftAdbdAway() {
+        RootOutcome o = su(255, "local adb: UNREACHABLE", false);
+        assertEquals(RootOutcome.Kind.SOFT, o.kind);
+        assertEquals("adbd_away", o.reason);
+        assertEquals("root_command_failed", su(255, "local adb: UNAUTHORIZED", false).reason);
+    }
 }

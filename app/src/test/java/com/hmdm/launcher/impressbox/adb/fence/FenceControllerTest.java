@@ -29,7 +29,7 @@ public class FenceControllerTest {
 
     private static final long MIN = 60_000L;
 
-    private static final class CountingRoot implements RootExecutor {
+    private static class CountingRoot implements RootExecutor {
         final List<String> scripts = new ArrayList<>();
         RootOutcome next = RootOutcome.ok();
 
@@ -137,5 +137,74 @@ public class FenceControllerTest {
             assertEquals("hard", d.failure);
         }
         assertEquals(0, runs[0]);
+    }
+
+    @Test
+    public void thePersistHookSeesTheFlagBeforeRootRuns() {
+        final List<Boolean> seen = new ArrayList<>();
+        final List<FenceMachine.Persisted> saved = new ArrayList<>();
+        FenceMachine machine = new FenceMachine();
+        FenceController ctl = new FenceController(machine, saved::add);
+        RootExecutor root = new RootExecutor() {
+            @Override
+            public String route() {
+                return "su";
+            }
+
+            @Override
+            public RootOutcome run(String script, long timeoutMs) {
+                seen.add(!saved.isEmpty() && saved.get(saved.size() - 1).rulesApplied);
+                return RootOutcome.ok();
+            }
+        };
+        ctl.step(in(FenceSettings.parse("on", "su", null, null), null, 1), 0, ENV, root);
+        assertEquals(1, seen.size());
+        assertTrue(seen.get(0));
+        // nothing is saved for a tick that does not ask for root
+        int n = saved.size();
+        ctl.step(in(FenceSettings.parse("on", "su", null, null), Canaries.allRefused(), 1), MIN, ENV, root);
+        assertEquals(n, saved.size());
+    }
+
+    @Test
+    public void watchRetriesWithoutLogAndOnlyTheSecondResultCounts() {
+        CountingRoot root = new CountingRoot() {
+            @Override
+            public RootOutcome run(String script, long timeoutMs) {
+                scripts.add(script);
+                return script.contains("LOG") ? RootOutcome.hard("no_match") : RootOutcome.ok();
+            }
+        };
+        FenceMachine machine = new FenceMachine();
+        FenceController ctl = new FenceController(machine);
+        FenceMachine.Decision d = ctl.step(in(FenceSettings.parse("watch", "su", null, null), null, 1), 0, ENV, root);
+        assertEquals(2, root.scripts.size());
+        assertTrue(root.scripts.get(0).contains("LOG"));
+        assertFalse(root.scripts.get(1).contains("LOG"));
+        assertEquals(FenceState.WATCHING, d.state);
+        assertEquals(0, machine.hardFailureBoots());
+        assertTrue(machine.fencePossible());
+    }
+
+    @Test
+    public void v6FailureInWatchAlsoRetriesWithoutLogButOtherFailuresDoNot() {
+        CountingRoot root = new CountingRoot();
+        root.next = RootOutcome.hard("v6_failed");
+        FenceController ctl = new FenceController(new FenceMachine());
+        FenceMachine.Decision d = ctl.step(in(FenceSettings.parse("watch", "su", null, null), null, 1), 0, ENV, root);
+        assertEquals(2, root.scripts.size());
+        assertEquals("v6_failed", d.reason);
+
+        CountingRoot other = new CountingRoot();
+        other.next = RootOutcome.hard("no_su");
+        new FenceController(new FenceMachine()).step(in(FenceSettings.parse("watch", "su", null, null), null, 1), 0, ENV,
+                other);
+        assertEquals(1, other.scripts.size());
+
+        CountingRoot soft = new CountingRoot();
+        soft.next = RootOutcome.soft("lock_busy");
+        new FenceController(new FenceMachine()).step(in(FenceSettings.parse("watch", "su", null, null), null, 1), 0, ENV,
+                soft);
+        assertEquals(1, soft.scripts.size());
     }
 }

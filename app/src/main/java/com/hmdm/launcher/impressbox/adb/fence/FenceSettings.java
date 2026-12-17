@@ -24,7 +24,8 @@ import java.util.List;
  * HMDM configuration. Pure Java.
  *
  * <ul>
- *   <li>{@code adb_firewall} = off | watch | on, default off (nothing is ever loaded or removed while it is off)</li>
+ *   <li>{@code adb_firewall} = off | watch | on, default off (nothing is ever loaded or removed while it is off); any
+ *       other value sets {@link #badSetting} and changes nothing</li>
  *   <li>{@code adb_root_route} = none | su | adbd_root, default none</li>
  *   <li>{@code adb_vpn_net} = IPv4 CIDR, default {@value #DEFAULT_VPN_NET}; a bad value falls back to the default</li>
  *   <li>{@code adb_deny_src} = optional comma-separated IPv4 addresses that never get in, even inside the VPN net</li>
@@ -45,12 +46,22 @@ public final class FenceSettings {
     public final String vpnNet;
     /** Dotted IPv4 addresses, at most four, possibly empty. */
     public final List<String> denySrc;
+    /**
+     * {@code adb_firewall} holds a value this build does not know (for example a typo). The mode then reads as off, but
+     * the machine must not act on it: it keeps the applied state, removes nothing and reports {@code bad_setting}.
+     */
+    public final boolean badSetting;
 
     public FenceSettings(FenceMode mode, RootRoute route, String vpnNet, List<String> denySrc) {
+        this(mode, route, vpnNet, denySrc, false);
+    }
+
+    public FenceSettings(FenceMode mode, RootRoute route, String vpnNet, List<String> denySrc, boolean badSetting) {
         this.mode = mode;
         this.route = route;
         this.vpnNet = vpnNet;
         this.denySrc = Collections.unmodifiableList(new ArrayList<>(denySrc));
+        this.badSetting = badSetting;
     }
 
     /** Every argument may be null (setting absent). */
@@ -66,7 +77,7 @@ public final class FenceSettings {
             }
         }
         return new FenceSettings(FenceMode.parse(firewall), RootRoute.parse(rootRoute),
-                net != null ? net : DEFAULT_VPN_NET, deny);
+                net != null ? net : DEFAULT_VPN_NET, deny, !FenceMode.isKnown(firewall));
     }
 
     /**

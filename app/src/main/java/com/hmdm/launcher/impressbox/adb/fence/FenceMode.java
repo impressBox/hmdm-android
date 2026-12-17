@@ -19,6 +19,24 @@ package com.hmdm.launcher.impressbox.adb.fence;
 public enum FenceMode {
     OFF, WATCH, ON;
 
+    /**
+     * True for a blank value (setting not set) and for off, watch and on. Anything else (for example a value this
+     * build does not know) is not "off": {@link FenceSettings#badSetting} is set for it and the applied state is kept.
+     */
+    public static boolean isKnown(String value) {
+        if (value == null || value.trim().isEmpty()) {
+            return true;
+        }
+        switch (value.trim().toLowerCase(java.util.Locale.ROOT)) {
+            case "off":
+            case "watch":
+            case "on":
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public static FenceMode parse(String value) {
         if (value == null) {
             return OFF;

@@ -41,31 +41,59 @@ public final class FenceController {
     }
 
     private final FenceMachine machine;
+    private final java.util.function.Consumer<FenceMachine.Persisted> persist;
 
     public FenceController(FenceMachine machine) {
+        this(machine, null);
+    }
+
+    /**
+     * {@code persist} is told the machine's persisted part after the decision and BEFORE root runs, so "the rules may be
+     * loaded" is on disk when a run starts (a launcher killed in the middle still knows it has to remove them).
+     */
+    public FenceController(FenceMachine machine, java.util.function.Consumer<FenceMachine.Persisted> persist) {
         this.machine = machine;
+        this.persist = persist;
     }
 
     public FenceMachine machine() {
         return machine;
     }
 
+    /** The rule parameters of these settings on this box; throws IllegalArgumentException when the builder refuses them. */
+    public static FenceRules.Params params(FenceSettings s, Env env) {
+        return new FenceRules.Params(s.mode, env.adbPorts, env.canaryIn, env.canaryLocal, env.launcherUid, s.vpnNet,
+                s.denySrc);
+    }
+
     /**
      * One decision and, if it asked for root, the root run. {@code route} is built from the same settings
      * ({@link RootRoutes#forRoute}); it is only used for APPLY and REMOVE.
+     *
+     * <p>In watch mode an apply that fails because a match or target is missing (the LOG target or the limit match are not
+     * on every kernel) is tried once more without the log rules; only the result of that second run reaches the machine,
+     * so the first failure does not count toward {@code fencePossible}.
      */
     public FenceMachine.Decision step(FenceMachine.Inputs in, long now, Env env, RootExecutor route) {
         FenceMachine.Decision d = machine.tick(in, now);
+        if (d.action == FenceMachine.Action.APPLY || d.action == FenceMachine.Action.REMOVE) {
+            if (persist != null) {
+                persist.accept(machine.persisted());
+            }
+        }
         if (d.action == FenceMachine.Action.APPLY) {
-            String script = FenceRules.applyScript(new FenceRules.Params(in.settings.mode, env.adbPorts,
-                    env.canaryIn, env.canaryLocal, env.launcherUid, in.settings.vpnNet, in.settings.denySrc));
-            FenceMachine.Decision after = machine.onRootResult(FenceMachine.Action.APPLY,
-                    route.run(script, ROOT_TIMEOUT_MS), now);
+            FenceRules.Params p = params(in.settings, env);
+            RootOutcome out = route.run(FenceRules.applyScript(p), ROOT_TIMEOUT_MS);
+            if (in.settings.mode == FenceMode.WATCH && out.kind == RootOutcome.Kind.HARD
+                    && ("no_match".equals(out.reason) || "v6_failed".equals(out.reason))) {
+                out = route.run(FenceRules.applyScript(p.withoutLog()), ROOT_TIMEOUT_MS);
+            }
+            FenceMachine.Decision after = machine.onRootResult(FenceMachine.Action.APPLY, out, now, in.adbdListening);
             return merge(d, after);
         }
         if (d.action == FenceMachine.Action.REMOVE) {
             FenceMachine.Decision after = machine.onRootResult(FenceMachine.Action.REMOVE,
-                    route.run(FenceRules.removeScript(), ROOT_TIMEOUT_MS), now);
+                    route.run(FenceRules.removeScript(), ROOT_TIMEOUT_MS), now, in.adbdListening);
             return merge(d, after);
         }
         return d;

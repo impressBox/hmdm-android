@@ -60,6 +60,17 @@ public final class SuRootExecutor implements RootExecutor {
                 || o.contains("another app is currently holding")) {
             return RootOutcome.soft("lock_busy");
         }
+        if (o.contains(FenceRules.V4_DONE)) {
+            // the IPv4 half is in place; the script stopped in the IPv6 half
+            return RootOutcome.hard("v6_failed");
+        }
+        if (o.contains(FenceRules.REMOVE_INCOMPLETE)) {
+            return RootOutcome.soft("remove_failed");
+        }
+        if (o.contains("local adb: unreachable")) {
+            // the launcher's own ADB client found no adbd: ADB is closed right now (an adbSession opens it)
+            return RootOutcome.soft("adbd_away");
+        }
         if (o.contains("no chain/target/match") || o.contains("couldn't load match")
                 || o.contains("couldn't load target") || o.contains("unknown option")) {
             return RootOutcome.hard("no_match");

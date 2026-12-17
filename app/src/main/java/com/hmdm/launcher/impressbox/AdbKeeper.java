@@ -168,11 +168,12 @@ public class AdbKeeper {
         if (KEEPER.onKeeperThread()) {
             return;
         }
-        if (expiresAtMs > System.currentTimeMillis()) {
-            // the session opens adbd: the adbd port restriction is looked at first (returns at once while adb_firewall is off)
-            com.hmdm.launcher.impressbox.adb.fence.AndroidFence.get(context).beforeAdbd();
-        }
         ensure(context);
+        if (expiresAtMs > System.currentTimeMillis()) {
+            // adbd is open now (the route su needs it): the adbd port restriction is applied before the session is
+            // reported open (returns at once while adb_firewall is off)
+            com.hmdm.launcher.impressbox.adb.fence.AndroidFence.get(context).afterAdbd();
+        }
     }
 
     /**

@@ -19,6 +19,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -35,9 +36,9 @@ import com.hmdm.launcher.impressbox.shell.ShellResult;
 import com.hmdm.launcher.impressbox.shell.ShellRules;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -50,7 +51,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * a run reads the setting and returns.
  *
  * <p>Triggers: BOOT_COMPLETED, the {@code :vpn} process start, a one-minute tick (no root unless a canary shows a
- * half gone), a connectivity change, and before an adbSession opens adbd ({@link #beforeAdbd}).
+ * half gone), a connectivity change (including a VPN coming or going), and after an adbSession has opened adbd, before
+ * the session is reported open ({@link #afterAdbd}). Every run is on the fence's own thread ({@link FenceWorker}), never
+ * on the shared ticker thread or the main thread.
  */
 public final class AndroidFence implements FenceRunner.Host {
 
@@ -58,20 +61,24 @@ public final class AndroidFence implements FenceRunner.Host {
     private static final String STATE_FILE = "impressbox/adb/fence-state.txt";
     public static final String ACTION_POKE = "com.hmdm.launcher.impressbox.adb.fence.POKE";
     public static final long TICK_MS = 60_000L;
-    /** The longest a session open waits for the fence (one root run is at most 30 s). */
-    public static final long BEFORE_ADBD_WAIT_MS = 35_000L;
+    /**
+     * The longest a session open waits for the fence. A run already on the worker (at most 30 s of root) can be ahead of
+     * the session's own run (at most 30 s more), so the wait is two runs and a little. A session that opens later than that
+     * is reported open without the fence; the next tick or the session's own run catches up.
+     */
+    public static final long AFTER_ADBD_WAIT_MS = 65_000L;
+    /** A run on the worker thread that takes longer than this is taken as stuck and its thread is replaced. */
+    public static final long RUN_TIMEOUT_MS = 120_000L;
 
     private static AndroidFence instance;
 
     private final Context context;
     private final FenceStore store;
     private final FenceRunner runner;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "impressbox-fence");
-        t.setDaemon(true);
-        return t;
-    });
+    private final FenceWorker worker = new FenceWorker("impressbox-fence", RUN_TIMEOUT_MS, SystemClock::elapsedRealtime);
     private final AtomicBoolean queued = new AtomicBoolean();
+    /** Set on the first "kiosk locked" call: later calls (every lock) cost nothing, no file is touched on the main thread. */
+    private final AtomicBoolean provisionedSeen = new AtomicBoolean();
     private boolean started;
 
     private AndroidFence(Context context) {
@@ -94,10 +101,14 @@ public final class AndroidFence implements FenceRunner.Host {
             return;
         }
         started = true;
-        LauncherTicker.shared().register("adbFence", TICK_MS, TICK_MS, () -> run(FenceRunner.Trigger.TICK));
+        // the shared ticker thread only posts the tick: the run itself is on the fence's own thread
+        LauncherTicker.shared().register("adbFence", TICK_MS, TICK_MS, this::tick);
         try {
             ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-            cm.registerNetworkCallback(new NetworkRequest.Builder().build(), new ConnectivityManager.NetworkCallback() {
+            // the default request asks for NOT_VPN networks only; without that capability a tunnel coming or going is seen too
+            NetworkRequest request = new NetworkRequest.Builder()
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build();
+            cm.registerNetworkCallback(request, new ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(Network network) {
                     trigger(FenceRunner.Trigger.NETWORK);
@@ -114,17 +125,25 @@ public final class AndroidFence implements FenceRunner.Host {
         trigger(FenceRunner.Trigger.START);
     }
 
+    /** The tick: replaces a stuck worker thread, then posts the run. Cheap, so it is safe on the shared ticker thread. */
+    private void tick() {
+        if (worker.unstick()) {
+            Log.w(Const.LOG_TAG, TAG + ": a run took longer than " + RUN_TIMEOUT_MS + " ms, its thread was replaced");
+            queued.set(false);
+        }
+        trigger(FenceRunner.Trigger.TICK);
+    }
+
     /** Runs on the worker thread soon; a run already waiting covers this one. Never blocks. */
     public void trigger(final FenceRunner.Trigger why) {
         if (!queued.compareAndSet(false, true)) {
             return;
         }
-        try {
-            worker.execute(() -> {
-                queued.set(false);
-                run(why);
-            });
-        } catch (RuntimeException e) {
+        Future<?> f = worker.submit(() -> {
+            queued.set(false);
+            run(why);
+        });
+        if (f == null) {
             queued.set(false);
         }
     }
@@ -138,23 +157,35 @@ public final class AndroidFence implements FenceRunner.Host {
     }
 
     /**
-     * Before an adbSession opens adbd: a run now, waited for (bounded). With the setting off it returns at once, since
-     * the run only reads the setting.
+     * After an adbSession has opened adbd and before the session is reported open: a run now, waited for (bounded). The
+     * route su goes through the local ADB client, so it can only work once adbd answers: this run, not one before the
+     * open, is the one that can apply. A soft failure because adbd is not answering yet ({@code adbd_away}) does not hold
+     * this run back. With the setting off it returns at once, since the run only reads the setting.
      */
-    public void beforeAdbd() {
-        Future<?> f;
+    public void afterAdbd() {
         try {
-            f = worker.submit(() -> run(FenceRunner.Trigger.SESSION));
-            f.get(BEFORE_ADBD_WAIT_MS, TimeUnit.MILLISECONDS);
+            Future<?> f = worker.submit(() -> run(FenceRunner.Trigger.SESSION));
+            if (f != null) {
+                f.get(AFTER_ADBD_WAIT_MS, TimeUnit.MILLISECONDS);
+            }
         } catch (Exception e) {
-            Log.w(Const.LOG_TAG, TAG + ": the run before the session did not finish: " + e.getClass().getSimpleName());
+            Log.w(Const.LOG_TAG, TAG + ": the run after the session opened adbd did not finish: "
+                    + e.getClass().getSimpleName());
         }
     }
 
-    /** The kiosk has been locked: the box is provisioned, the fence may start. */
+    /** The kiosk has been locked: the box is provisioned, the fence may start. Main thread safe: the file is on the worker. */
     public void markProvisioned() {
-        store.markProvisioned();
-        trigger(FenceRunner.Trigger.START);
+        if (!provisionedSeen.compareAndSet(false, true)) {
+            return;
+        }
+        Future<?> f = worker.submit(() -> {
+            store.markProvisioned();
+            run(FenceRunner.Trigger.START);
+        });
+        if (f == null) {
+            provisionedSeen.set(false);
+        }
     }
 
     /** The "adb.fence" object of the status snapshot; null while the fence is off and nothing was ever loaded. */
@@ -208,8 +239,15 @@ public final class AndroidFence implements FenceRunner.Host {
 
     @Override
     public FenceController.Env env() {
-        return new FenceController.Env(ShellRules.ports(ShellPrivilege.systemProperty("service.adb.tcp.port")),
-                FenceRules.DEFAULT_CANARY_IN, FenceRules.DEFAULT_CANARY_LOCAL, android.os.Process.myUid());
+        // both properties name an adbd port: the running one and the one that survives a reboot
+        List<Integer> ports = new ArrayList<>(ShellRules.ports(ShellPrivilege.systemProperty("service.adb.tcp.port")));
+        for (int p : ShellRules.ports(ShellPrivilege.systemProperty("persist.adb.tcp.port"))) {
+            if (!ports.contains(p) && ports.size() < 4) {
+                ports.add(p);
+            }
+        }
+        return new FenceController.Env(ports, FenceRules.DEFAULT_CANARY_IN, FenceRules.DEFAULT_CANARY_LOCAL,
+                android.os.Process.myUid());
     }
 
     @Override

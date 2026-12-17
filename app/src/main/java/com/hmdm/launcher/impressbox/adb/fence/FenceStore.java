@@ -57,6 +57,11 @@ public final class FenceStore {
         }
     }
 
+    private static String text(Map<String, String> m, String key) {
+        String v = m.get(key);
+        return v == null || v.isEmpty() ? null : v;
+    }
+
     public boolean provisioned() {
         return "1".equals(read().get("provisioned"));
     }
@@ -73,7 +78,8 @@ public final class FenceStore {
     public FenceMachine.Persisted load() {
         Map<String, String> m = read();
         return new FenceMachine.Persisted((int) num(m, "hardFailureBoots", 0), num(m, "hardCountedBoot", Long.MIN_VALUE),
-                "1".equals(m.get("rulesApplied")));
+                "1".equals(m.get("rulesApplied")), text(m, "fingerprint"), num(m, "appliedBoot", Long.MIN_VALUE),
+                text(m, "config"));
     }
 
     public synchronized void save(FenceMachine.Persisted p) {
@@ -81,6 +87,9 @@ public final class FenceStore {
         m.put("hardFailureBoots", Integer.toString(p.hardFailureBoots));
         m.put("hardCountedBoot", Long.toString(p.hardCountedBoot));
         m.put("rulesApplied", p.rulesApplied ? "1" : "0");
+        m.put("fingerprint", p.fingerprint == null ? "" : p.fingerprint);
+        m.put("appliedBoot", Long.toString(p.appliedBoot));
+        m.put("config", p.config == null ? "" : p.config);
         write(m);
     }
 

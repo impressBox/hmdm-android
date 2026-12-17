@@ -91,6 +91,61 @@ public final class ProcNetTcp {
         return false;
     }
 
+    /**
+     * The adbd listening ports that can be told from the tables: LISTEN sockets bound to every interface (0.0.0.0 or ::)
+     * whose owner is the shell user (2000) or root (0), the two users adbd runs as. Null tables are skipped, so an
+     * unreadable table gives an empty list, never a guess. Another root daemon that listens on all interfaces is counted
+     * too: the caller treats the result as "adbd may listen here".
+     */
+    public static List<Integer> adbdListenPorts(String... tables) {
+        List<Integer> ports = new java.util.ArrayList<>();
+        if (tables == null) {
+            return ports;
+        }
+        for (String table : tables) {
+            if (table == null) {
+                continue;
+            }
+            for (String line : table.split("\n")) {
+                String[] f = line.trim().split("\\s+");
+                if (f.length < 8 || !f[0].endsWith(":") || !f[3].equals("0A")) {
+                    continue;
+                }
+                int uid = parseUid(f[7]);
+                if ((uid != 0 && uid != 2000) || !wildcard(f[1])) {
+                    continue;
+                }
+                int port = portOf(f[1]);
+                if (port > 0 && !ports.contains(port)) {
+                    ports.add(port);
+                }
+            }
+        }
+        return ports;
+    }
+
+    /** The adbd listening ports of {@link #adbdListenPorts} that are not in {@code covered} (the jumps' ports and the canaries). */
+    public static List<Integer> uncoveredAdbdPorts(List<Integer> covered, String... tables) {
+        List<Integer> out = new java.util.ArrayList<>();
+        for (int p : adbdListenPorts(tables)) {
+            if (!covered.contains(p)) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
+
+    private static boolean wildcard(String entry) {
+        int colon = entry.lastIndexOf(':');
+        String a = colon < 0 ? entry : entry.substring(0, colon);
+        for (int i = 0; i < a.length(); i++) {
+            if (a.charAt(i) != '0') {
+                return false;
+            }
+        }
+        return a.length() == 8 || a.length() == 32;
+    }
+
     private static List<String[]> established(String table) {
         List<String[]> out = new java.util.ArrayList<>();
         if (table == null) {

@@ -343,6 +343,365 @@ public class FenceMachineTest {
         assertTrue(again.persisted().rulesApplied);
     }
 
+    // ---- R4.3a3: the review fixes
+
+    private static FenceMachine.Inputs inFp(FenceSettings s, Canaries c, long boot, String fp) {
+        return new FenceMachine.Inputs(s, true, c, boot, 40_000, false).fingerprint(fp);
+    }
+
+    /** A machine applied with the given fingerprint at the given boot. */
+    private static FenceMachine appliedWith(FenceSettings s, long boot, String fp) {
+        FenceMachine m = new FenceMachine();
+        assertEquals(FenceMachine.Action.APPLY, m.tick(inFp(s, null, boot, fp), 0).action);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.ok(), 0);
+        return m;
+    }
+
+    @Test
+    public void b1WatchToOnAppliesAlthoughEveryCanaryRefuses() {
+        FenceMachine m = appliedWith(watch("su"), 1, "watch|A");
+        assertEquals(FenceMachine.Action.NONE,
+                m.tick(inFp(watch("su"), Canaries.allRefused(), 1, "watch|A"), MIN).action);
+        FenceMachine.Decision d = m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|A"), 2 * MIN);
+        assertEquals(FenceMachine.Action.APPLY, d.action);
+        d = m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.ok(), 2 * MIN);
+        assertState(FenceState.REAPPLIED, d);
+        assertEquals(FenceMachine.Action.NONE,
+                m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|A"), 3 * MIN).action);
+    }
+
+    @Test
+    public void b1OnToWatchAppliesToo() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        FenceMachine.Decision d = m.tick(inFp(watch("su"), Canaries.allRefused(), 1, "watch|A"), MIN);
+        assertEquals(FenceMachine.Action.APPLY, d.action);
+        assertState(FenceState.WATCHING, m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.ok(), MIN));
+    }
+
+    @Test
+    public void b1AChangedNetOrPortsOrUidAppliesAgain() {
+        for (String changed : new String[]{"on|net2", "on|ports2", "on|uid2"}) {
+            FenceMachine m = appliedWith(on("su"), 1, "on|A");
+            assertEquals(changed, FenceMachine.Action.APPLY,
+                    m.tick(inFp(on("su"), Canaries.allRefused(), 1, changed), MIN).action);
+        }
+    }
+
+    @Test
+    public void b1ASameFingerprintNeedsNoRootAndAParamChangeRightAfterAnApplyIsNotHeldBack() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        assertEquals(FenceMachine.Action.NONE, m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|A"), 1000).action);
+        // the setting changes within five minutes of the apply: the "no hammering" pause is for a missing half only
+        FenceMachine.Decision d = m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|B"), 2000);
+        assertEquals(FenceMachine.Action.APPLY, d.action);
+    }
+
+    @Test
+    public void b1ARestartKeepsTheFingerprintSoNothingIsAppliedTwice() {
+        FenceMachine m = appliedWith(on("su"), 4, "on|A");
+        FenceMachine again = new FenceMachine(m.persisted());
+        assertEquals(FenceMachine.Action.NONE,
+                again.tick(inFp(on("su"), Canaries.allRefused(), 4, "on|A"), 0).action);
+        assertEquals(FenceMachine.Action.APPLY,
+                new FenceMachine(m.persisted()).tick(inFp(on("su"), Canaries.allRefused(), 4, "on|B"), 0).action);
+    }
+
+    @Test
+    public void b1AfterAFailedApplyTheFingerprintIsUnknownSoItIsAppliedAgainWhenAllowed() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        assertEquals(FenceMachine.Action.APPLY, m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|B"), MIN).action);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.soft("lock_busy"), MIN);
+        assertNull(m.persisted().fingerprint);
+        assertEquals(FenceMachine.Action.WAIT, m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|B"), 2 * MIN).action);
+        assertEquals(FenceMachine.Action.APPLY, m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|B"), 6 * MIN).action);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.ok(), 6 * MIN);
+        assertEquals("on|B", m.persisted().fingerprint);
+    }
+
+    @Test
+    public void s1TheFlagIsSetByTheDecisionNotByTheResult() {
+        FenceMachine m = new FenceMachine();
+        assertFalse(m.persisted().rulesApplied);
+        assertEquals(FenceMachine.Action.APPLY, m.tick(in(on("su"), true, null, 7), 0).action);
+        // before any result: the rules may be loaded
+        assertTrue(m.persisted().rulesApplied);
+        assertEquals(7, m.persisted().appliedBoot);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.hard("no_match"), 0);
+        assertTrue(m.persisted().rulesApplied);
+        // so off removes after a failed apply as well
+        FenceSettings off = FenceSettings.parse("off", "su", null, null);
+        assertEquals(FenceMachine.Action.REMOVE, m.tick(in(off, true, null, 7), MIN).action);
+    }
+
+    @Test
+    public void s1ANewBootClearsTheFlagWithoutRoot() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        FenceSettings off = FenceSettings.parse("off", "none", null, null);
+        FenceMachine.Decision d = m.tick(in(off, true, null, 2), 100 * MIN);
+        assertEquals(FenceMachine.Action.NONE, d.action);
+        assertState(FenceState.OFF, d);
+        assertFalse(m.persisted().rulesApplied);
+        assertNull(m.persisted().fingerprint);
+        assertEquals(0, m.hardFailureBoots());
+        // and again at the next boots: still quiet, no hard failure counted
+        for (long boot = 3; boot < 8; boot++) {
+            assertEquals(FenceMachine.Action.NONE, m.tick(in(off, true, null, boot), boot * 100 * MIN).action);
+        }
+        assertEquals(0, m.hardFailureBoots());
+        assertTrue(m.fencePossible());
+    }
+
+    @Test
+    public void s1OffWithNoRouteInTheSameBootStillSaysItCannotRemove() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        FenceMachine.Decision d = m.tick(in(FenceSettings.parse("off", "none", null, null), true, null, 1), MIN);
+        assertEquals("no_root_route", d.reason);
+        assertEquals("hard", d.failure);
+    }
+
+    @Test
+    public void s1AHardBlockFromAnEarlierApplyDoesNotBlockRemoveOnceTheModeChanged() {
+        FenceMachine m = new FenceMachine();
+        m.tick(in(on("su"), true, null, 1), 0);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.hard("no_match"), 0);
+        assertEquals(FenceMachine.Action.WAIT, m.tick(in(on("su"), true, null, 1), MIN).action);
+        FenceSettings off = FenceSettings.parse("off", "su", null, null);
+        assertEquals(FenceMachine.Action.REMOVE, m.tick(in(off, true, null, 1), 2 * MIN).action);
+    }
+
+    @Test
+    public void s1AFailedRemoveIsReportedAndKeepsTheFlag() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        FenceSettings off = FenceSettings.parse("off", "su", null, null);
+        assertEquals(FenceMachine.Action.REMOVE, m.tick(in(off, true, null, 1), MIN).action);
+        FenceMachine.Decision d = m.onRootResult(FenceMachine.Action.REMOVE, RootOutcome.soft("remove_failed"), MIN);
+        assertState(FenceState.FAILED, d);
+        assertEquals("remove_failed", d.reason);
+        assertTrue(d.report);
+        assertTrue(m.persisted().rulesApplied);
+    }
+
+    @Test
+    public void s1AGoodRemoveClearsEverythingAboutTheRules() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        FenceSettings off = FenceSettings.parse("off", "su", null, null);
+        m.tick(in(off, true, null, 1), MIN);
+        m.onRootResult(FenceMachine.Action.REMOVE, RootOutcome.ok(), MIN);
+        assertFalse(m.persisted().rulesApplied);
+        assertNull(m.persisted().fingerprint);
+        assertEquals(Long.MIN_VALUE, m.persisted().appliedBoot);
+    }
+
+    @Test
+    public void s2ARouteChangeClearsTheHardBlockAndTheBootCount() {
+        FenceMachine m = new FenceMachine();
+        m.tick(in(on("none"), true, null, 1), 0);
+        assertEquals(1, m.hardFailureBoots());
+        assertEquals(FenceMachine.Action.WAIT, m.tick(in(on("none"), true, null, 1), MIN).action);
+        assertEquals(FenceMachine.Action.APPLY, m.tick(in(on("su"), true, null, 1), 2 * MIN).action);
+        assertEquals(0, m.hardFailureBoots());
+    }
+
+    @Test
+    public void s2AModeChangeClearsTheBlockAndTheSameBootCanCountAgain() {
+        FenceMachine m = new FenceMachine();
+        m.tick(in(on("su"), true, null, 1), 0);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.hard("no_match"), 0);
+        assertEquals(1, m.hardFailureBoots());
+        assertEquals(FenceMachine.Action.APPLY, m.tick(in(watch("su"), true, null, 1), MIN).action);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.hard("no_su"), MIN);
+        // counted for the mode in force, once for this boot
+        assertEquals(1, m.hardFailureBoots());
+    }
+
+    @Test
+    public void s2ASettingChangeThatKeepsModeAndRouteDoesNotClearTheBlock() {
+        FenceMachine m = new FenceMachine();
+        m.tick(inFp(on("su"), null, 1, "a"), 0);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.hard("no_match"), 0);
+        assertEquals(FenceMachine.Action.WAIT, m.tick(inFp(on("su"), null, 1, "b"), MIN).action);
+    }
+
+    @Test
+    public void s2TheConfigSurvivesARestart() {
+        FenceMachine m = new FenceMachine();
+        m.tick(in(on("none"), true, null, 1), 0);
+        FenceMachine again = new FenceMachine(m.persisted());
+        assertEquals(1, again.hardFailureBoots());
+        // the route changed while the launcher was not running
+        assertEquals(FenceMachine.Action.APPLY, again.tick(in(on("su"), true, null, 1), MIN).action);
+        assertEquals(0, again.hardFailureBoots());
+    }
+
+    @Test
+    public void s3AdbdAwayIsSoftAndASessionRunIgnoresThePause() {
+        FenceMachine m = new FenceMachine();
+        m.tick(in(on("su"), true, null, 1), 0);
+        FenceMachine.Decision d = m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.soft("adbd_away"), 0);
+        assertEquals("adbd_away", d.reason);
+        assertEquals("soft", d.failure);
+        assertEquals(FenceMachine.Action.WAIT, m.tick(in(on("su"), true, null, 1), MIN).action);
+        assertEquals(FenceMachine.Action.APPLY, m.tick(in(on("su"), true, null, 1).session(true), MIN).action);
+    }
+
+    @Test
+    public void s3AnotherSoftReasonIsNotSkippedByASession() {
+        FenceMachine m = new FenceMachine();
+        m.tick(in(on("su"), true, null, 1), 0);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.soft("lock_busy"), 0);
+        assertEquals(FenceMachine.Action.WAIT, m.tick(in(on("su"), true, null, 1).session(true), MIN).action);
+    }
+
+    @Test
+    public void s4AfterThreeAppliesThatLeaveACanaryAcceptedItIsAHardFailureForTheBoot() {
+        FenceMachine m = new FenceMachine();
+        long now = 0;
+        for (int n = 1; n <= 3; n++) {
+            assertEquals(FenceMachine.Action.APPLY, m.tick(in(on("su"), true, ALL_GONE, 1), now).action);
+            m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.ok(), now);
+            FenceMachine.Decision d = m.onPostApply(c(R, A, R), now);
+            assertState(FenceState.FAILED, d);
+            assertEquals("canary_missing_after_apply", d.reason);
+            assertEquals(n < 3 ? "soft" : "hard", d.failure);
+            now += 5 * MIN;
+        }
+        assertEquals(FenceMachine.Action.WAIT, m.tick(in(on("su"), true, ALL_GONE, 1), now + 100 * MIN).action);
+        assertEquals(1, m.hardFailureBoots());
+        // the next boot tries again
+        assertEquals(FenceMachine.Action.APPLY, m.tick(in(on("su"), true, null, 2), now + 200 * MIN).action);
+    }
+
+    @Test
+    public void s4AGoodPostApplyReadEndsTheStreak() {
+        FenceMachine m = new FenceMachine();
+        long now = 0;
+        for (int n = 0; n < 2; n++) {
+            m.tick(in(on("su"), true, ALL_GONE, 1), now);
+            m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.ok(), now);
+            m.onPostApply(c(R, A, R), now);
+            now += 5 * MIN;
+        }
+        m.tick(in(on("su"), true, ALL_GONE, 1), now);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.ok(), now);
+        FenceMachine.Decision d = m.onPostApply(Canaries.allRefused(), now);
+        assertEquals(FenceMachine.Action.NONE, d.action);
+        now += 5 * MIN;
+        // the streak starts again: one more bad apply is soft
+        m.tick(in(on("su"), true, ALL_GONE, 1), now);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.ok(), now);
+        assertEquals("soft", m.onPostApply(c(A, R, R), now).failure);
+    }
+
+    @Test
+    public void s4UnknownAfterTheApplyChangesNothing() {
+        FenceMachine m = new FenceMachine();
+        m.tick(in(on("su"), true, null, 1), 0);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.ok(), 0);
+        FenceMachine.Decision d = m.onPostApply(c(R, U, R), 0);
+        assertState(FenceState.APPLIED, d);
+        assertFalse(d.report);
+        assertState(FenceState.APPLIED, m.onPostApply(null, 0));
+    }
+
+    @Test
+    public void s5UncoveredPortMeansNotFencedWithTheReason() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        FenceMachine.Decision d = m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|A").uncoveredPort(true), MIN);
+        assertEquals(FenceMachine.Action.NONE, d.action);
+        assertState(FenceState.FAILED, d);
+        assertEquals("uncovered_port", d.reason);
+        assertFalse(m.fenced());
+        assertTrue(d.report);
+        // no root loop: the same answer next minute, no report again
+        d = m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|A").uncoveredPort(true), 2 * MIN);
+        assertEquals(FenceMachine.Action.NONE, d.action);
+        assertFalse(d.report);
+        // covered again: fenced and applied
+        d = m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|A"), 3 * MIN);
+        assertState(FenceState.APPLIED, d);
+        assertNull(d.reason);
+        assertTrue(m.fenced());
+    }
+
+    @Test
+    public void fencedIsFalseUntilAllThreeRefuseWithTheCurrentParameters() {
+        FenceMachine m = new FenceMachine();
+        assertFalse(m.fenced());
+        m.tick(inFp(on("su"), c(R, A, R), 1, "on|A"), 0);
+        assertFalse(m.fenced());
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.ok(), 0);
+        m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|A"), MIN);
+        assertTrue(m.fenced());
+        m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|B"), 2 * MIN);
+        assertFalse(m.fenced());
+    }
+
+    @Test
+    public void s6ASoftAdbdAwayWhileAdbdListensOnAFencedBoxIsLocalLockedOut() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        assertEquals(FenceMachine.Action.APPLY, m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|uid2"), MIN).action);
+        FenceMachine.Decision d = m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.soft("adbd_away"), MIN, true);
+        assertState(FenceState.FAILED, d);
+        assertEquals("local_locked_out", d.reason);
+        assertEquals("hard", d.failure);
+        assertEquals(FenceMachine.Action.WAIT, m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|uid2"), 2 * MIN).action);
+    }
+
+    @Test
+    public void s6WithoutASignThatAdbdListensOrWithoutLoadedRulesItStaysAdbdAway() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|uid2"), MIN);
+        assertEquals("adbd_away", m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.soft("adbd_away"), MIN, false).reason);
+        FenceMachine fresh = new FenceMachine();
+        fresh.tick(inFp(on("su"), null, 1, "on|A"), 0);
+        FenceMachine.Decision d = fresh.onRootResult(FenceMachine.Action.APPLY, RootOutcome.soft("adbd_away"), 0, true);
+        assertEquals("adbd_away", d.reason);
+        assertEquals("soft", d.failure);
+    }
+
+    @Test
+    public void s7AnUnknownFirewallValueKeepsTheStateAndRemovesNothing() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        FenceSettings observe = FenceSettings.parse("observe", "su", null, null);
+        FenceMachine.Decision d = m.tick(in(observe, true, Canaries.allRefused(), 1), MIN);
+        assertEquals(FenceMachine.Action.NONE, d.action);
+        assertState(FenceState.APPLIED, d);
+        assertEquals("bad_setting", d.reason);
+        assertTrue(d.report);
+        assertTrue(m.persisted().rulesApplied);
+        // even with every canary gone nothing is applied or removed while the value is unknown
+        d = m.tick(in(observe, true, ALL_GONE, 1), 2 * MIN);
+        assertEquals(FenceMachine.Action.NONE, d.action);
+        assertEquals("bad_setting", d.reason);
+        // a good value brings the normal behaviour back
+        d = m.tick(in(on("su"), true, Canaries.allRefused(), 1), 3 * MIN);
+        assertNull(d.reason);
+        assertState(FenceState.APPLIED, d);
+    }
+
+    @Test
+    public void s7AnUnknownValueWithNothingLoadedSaysSoAndLoadsNothing() {
+        FenceMachine m = new FenceMachine();
+        FenceMachine.Decision d = m.tick(in(FenceSettings.parse("observe", "su", null, null), true, null, 1), 0);
+        assertEquals(FenceMachine.Action.NONE, d.action);
+        assertState(FenceState.OFF, d);
+        assertEquals("bad_setting", d.reason);
+        assertFalse(m.persisted().rulesApplied);
+        // fixed to off: the reason is gone
+        d = m.tick(in(FenceSettings.defaults(), true, null, 1), MIN);
+        assertNull(d.reason);
+        assertState(FenceState.OFF, d);
+    }
+
+    @Test
+    public void paramsErrorIsAHardFailureWithItsReasonAndNoRoot() {
+        FenceMachine m = new FenceMachine();
+        FenceMachine.Decision d = m.tick(in(on("su"), true, ALL_GONE, 1).paramsError("port_conflict"), 0);
+        assertEquals(FenceMachine.Action.NONE, d.action);
+        assertEquals("port_conflict", d.reason);
+        assertEquals("hard", d.failure);
+    }
+
     /** A machine that applied successfully at the first look of the given boot, at time {@code now}. */
     private static FenceMachine applied(FenceSettings s, long boot, long now) {
         FenceMachine m = new FenceMachine();

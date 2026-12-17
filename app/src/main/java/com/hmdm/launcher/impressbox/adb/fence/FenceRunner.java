@@ -20,14 +20,17 @@ import java.util.Map;
 /**
  * One run of the fence, whatever started it: reads the settings, decides what may be touched, asks the machine and,
  * only when the machine asks for it, runs root. The Android side supplies the {@link Host} and calls {@link #run}
- * from its triggers (boot, the {@code :vpn} process start, a one-minute tick, a connectivity change, before an adbSession
+ * from its triggers (boot, the {@code :vpn} process start, a one-minute tick, a connectivity change, after an adbSession
  * opens adbd). Pure Java: every Android fact comes through the host.
  *
  * <p>Gating, in this order (the point is that a box whose configuration does not set {@code adb_firewall} behaves as
  * before):
  * <ol>
  *   <li>mode off and no rules recorded as loaded: nothing at all. No canary socket is opened (open ones are closed),
- *       no file is read, no root is run, no event is sent. The result is the state "off".</li>
+ *       no file is read, the box facts are not asked for, no root is run, no event is sent. The result is the state
+ *       "off".</li>
+ *   <li>a setting value this build does not know ({@link FenceSettings#badSetting}): nothing is checked, applied or
+ *       removed; the state stays and the reason is {@code bad_setting}.</li>
  *   <li>not provisioned (the kiosk was never locked): the machine is told so ("not_provisioned"); still no canary
  *       socket and no root. The fence never starts before the flag is set. (Removing rules with mode off is
  *       step 1 or step 3, not this one, so a switch to off always works.)</li>
@@ -78,7 +81,7 @@ public final class FenceRunner {
         this.store = store;
         this.listeners = listeners;
         FenceMachine machine = new FenceMachine(store.load());
-        this.controller = new FenceController(machine);
+        this.controller = new FenceController(machine, this::persist);
         this.lastSaved = machine.persisted();
     }
 
@@ -89,42 +92,87 @@ public final class FenceRunner {
     /** One run. Never throws. Returns the decision, or null when something unexpected went wrong. */
     public synchronized FenceMachine.Decision run(Trigger trigger) {
         try {
-            return runLocked();
+            return runLocked(trigger);
         } catch (RuntimeException e) {
             return null;
         }
     }
 
-    private FenceMachine.Decision runLocked() {
+    private FenceMachine.Decision runLocked(Trigger trigger) {
         FenceSettings s = host.settings();
-        lastSettings = s;
         FenceMachine machine = controller.machine();
         boolean rulesLoaded = machine.persisted().rulesApplied;
-        boolean provisioned = store.provisioned();
+        if (s.badSetting) {
+            // a value this build does not know: nothing is checked, loaded or removed, the machine only says so
+            FenceMachine.Inputs bad = new FenceMachine.Inputs(s, false, null, host.bootId(), host.msSinceBoot(), false);
+            FenceMachine.Decision d = machine.tick(bad, host.nowMs());
+            saveIfChanged();
+            if (d.report) {
+                host.report(d.state, FenceReport.toMap(machine, lastSettings, lastCanaries));
+            }
+            return d;
+        }
+        lastSettings = s;
+        // mode off reads nothing and builds nothing: the state file is read, and the box facts asked for, only when on
+        boolean provisioned = s.mode != FenceMode.OFF && store.provisioned();
 
         Canaries canaries = null;
         boolean foreign = false;
+        boolean uncovered = false;
+        boolean listening = false;
+        String fingerprint = null;
+        String paramsError = null;
+        FenceController.Env env = null;
         boolean sockets = s.mode != FenceMode.OFF && provisioned;
         if (sockets) {
             canaries = listeners.check();
+            env = host.env();
+            try {
+                fingerprint = FenceController.params(s, env).fingerprint();
+            } catch (IllegalArgumentException e) {
+                String m = e.getMessage();
+                paramsError = m != null && m.startsWith("canary") ? "port_conflict" : "bad_params";
+            }
+            String[] tables = host.procNetTables();
+            if (tables == null) {
+                tables = new String[0];
+            }
+            if (s.route == RootRoute.ADBD_ROOT) {
+                foreign = com.hmdm.launcher.impressbox.adb.ProcNetTcp.foreignSession(env.launcherUid, env.adbPorts,
+                        tables);
+            }
+            java.util.List<Integer> covered = new java.util.ArrayList<>(env.adbPorts);
+            covered.add(env.canaryIn);
+            covered.add(env.canaryLocal);
+            uncovered = !com.hmdm.launcher.impressbox.adb.ProcNetTcp.uncoveredAdbdPorts(covered, tables).isEmpty();
+            for (int port : env.adbPorts) {
+                listening |= com.hmdm.launcher.impressbox.adb.ProcNetTcp.listening(port, tables);
+            }
         } else if (listeners.listening()) {
             listeners.close();
         }
-        lastCanaries = canaries;
-        if (sockets && s.route == RootRoute.ADBD_ROOT) {
-            foreign = com.hmdm.launcher.impressbox.adb.ProcNetTcp.foreignSession(host.env().launcherUid,
-                    host.env().adbPorts, host.procNetTables());
-        }
 
         FenceMachine.Inputs in = new FenceMachine.Inputs(s, provisioned, canaries, host.bootId(), host.msSinceBoot(),
-                foreign);
+                foreign).fingerprint(fingerprint).uncoveredPort(uncovered).adbdListening(listening)
+                .session(trigger == Trigger.SESSION).paramsError(paramsError);
         RootExecutor route = lazyRoute(s.route);
-        FenceMachine.Decision d = controller.step(in, host.nowMs(), host.env(), route);
-        saveIfChanged();
-        if (d.report && (s.mode != FenceMode.OFF || rulesLoaded || machine.persisted().rulesApplied)) {
-            host.report(d.state, FenceReport.toMap(machine, s, canaries));
+        FenceMachine.Decision d = controller.step(in, host.nowMs(), env, route);
+
+        // right after an apply that worked the canaries are read again: the report carries what is true now
+        FenceMachine.Decision post = null;
+        Canaries shown = canaries;
+        if (d.action == FenceMachine.Action.APPLY && d.state != FenceState.FAILED && sockets) {
+            shown = listeners.check();
+            post = machine.onPostApply(shown, host.nowMs());
         }
-        return d;
+        lastCanaries = shown;
+        saveIfChanged();
+        boolean report = d.report || (post != null && post.report);
+        FenceState reported = post != null ? post.state : d.state;
+        if (report && (s.mode != FenceMode.OFF || rulesLoaded || machine.persisted().rulesApplied)) {
+            host.report(reported, FenceReport.toMap(machine, s, shown));
+        }
+        return post != null ? new FenceMachine.Decision(d.action, post.state, post.reason, post.failure, report, 0) : d;
     }
 
     /** The executor of the route; the shell runner (the local ADB client) is only asked for when the route is su. */
@@ -143,13 +191,16 @@ public final class FenceRunner {
         };
     }
 
-    private void saveIfChanged() {
-        FenceMachine.Persisted p = controller.machine().persisted();
-        if (p.hardFailureBoots != lastSaved.hardFailureBoots || p.hardCountedBoot != lastSaved.hardCountedBoot
-                || p.rulesApplied != lastSaved.rulesApplied) {
+    /** Called by the controller after a decision and before root runs. */
+    private void persist(FenceMachine.Persisted p) {
+        if (!p.equals(lastSaved)) {
             store.save(p);
             lastSaved = p;
         }
+    }
+
+    private void saveIfChanged() {
+        persist(controller.machine().persisted());
     }
 
     /**

@@ -73,6 +73,8 @@ public class FenceSettingsReadAndStoreTest {
         m.put("adb_vpn_net", "not a net");
         FenceSettings s = FenceSettings.read(m::get);
         assertEquals(FenceMode.OFF, s.mode);
+        // a firewall value that is not off, watch or on is not "off": the machine keeps its state and says so
+        assertTrue(s.badSetting);
         assertEquals(RootRoute.NONE, s.route);
         assertEquals(FenceSettings.DEFAULT_VPN_NET, s.vpnNet);
     }
@@ -112,6 +114,25 @@ public class FenceSettingsReadAndStoreTest {
         b.save(new FenceMachine.Persisted(0, 78L, false));
         assertTrue(new FenceStore(f).provisioned());
         assertFalse(new FenceStore(f).load().rulesApplied);
+    }
+
+    @Test
+    public void appliedFingerprintBootAndConfigRoundTrip() {
+        File f = new File(tmp.getRoot(), "fence.txt");
+        FenceStore a = new FenceStore(f);
+        String fp = "on|10.67.0.0/24||5555|47155|47156|10123";
+        a.save(new FenceMachine.Persisted(1, 5L, true, fp, 42L, "ON|su"));
+        FenceMachine.Persisted p = new FenceStore(f).load();
+        assertEquals(fp, p.fingerprint);
+        assertEquals(42L, p.appliedBoot);
+        assertEquals("ON|su", p.config);
+        assertEquals(new FenceMachine.Persisted(1, 5L, true, fp, 42L, "ON|su"), p);
+        // unknown values read back as unknown, not as empty strings
+        a.save(new FenceMachine.Persisted(0, 5L, false));
+        p = new FenceStore(f).load();
+        assertEquals(null, p.fingerprint);
+        assertEquals(Long.MIN_VALUE, p.appliedBoot);
+        assertEquals(null, p.config);
     }
 
     @Test

@@ -78,7 +78,17 @@ public class FenceRunnerTest {
         final List<FenceState> reports = new ArrayList<>();
         final List<Map<String, Object>> payloads = new ArrayList<>();
         int runnerRequests;
+        int envCalls;
         ShellRunner.Result result = new ShellRunner.Result(0, "", false);
+        /** When set, answers a command line instead of {@link #result}. */
+        java.util.function.Function<String, ShellRunner.Result> responder;
+        /** A good apply makes the canaries refuse and a good remove makes them accept, like the real rules do. */
+        boolean flip = true;
+        List<Integer> ports = Arrays.asList(5555);
+        int canaryIn = 47155;
+        int uid = 10123;
+        /** What the state file said about "may be loaded" at the moment each root command started. */
+        final List<Boolean> flagAtRun = new ArrayList<>();
 
         @Override
         public FenceSettings settings() {
@@ -87,7 +97,8 @@ public class FenceRunnerTest {
 
         @Override
         public FenceController.Env env() {
-            return new FenceController.Env(Arrays.asList(5555), 47155, 47156, 10123);
+            envCalls++;
+            return new FenceController.Env(ports, canaryIn, 47156, uid);
         }
 
         @Override
@@ -115,7 +126,13 @@ public class FenceRunnerTest {
             runnerRequests++;
             return (line, timeout) -> {
                 commands.add(line);
-                return result;
+                flagAtRun.add(new FenceStore(stateFile).load().rulesApplied);
+                ShellRunner.Result r = responder != null ? responder.apply(line) : result;
+                if (flip && r.exit == 0) {
+                    canaries.answer = line.contains("restore") ? Canaries.allRefused()
+                            : new Canaries(CanaryResult.ACCEPTED, CanaryResult.ACCEPTED, CanaryResult.ACCEPTED);
+                }
+                return r;
             };
         }
 
@@ -208,7 +225,8 @@ public class FenceRunnerTest {
         runAll(runner, 1);
         assertEquals(1, host.commands.size());
         assertTrue(host.commands.get(0).startsWith("su -c '"));
-        assertEquals(1, canaries.checks);
+        // one read before the apply and one right after it
+        assertEquals(2, canaries.checks);
     }
 
     @Test
@@ -297,7 +315,7 @@ public class FenceRunnerTest {
     }
 
     @Test
-    public void theProcTablesAreOnlyReadForTheAdbdRootRoute() {
+    public void theProcTablesAreReadOnlyWhileTheFenceIsOn() {
         final int[] reads = {0};
         FakeHost h = new FakeHost() {
             @Override
@@ -306,10 +324,13 @@ public class FenceRunnerTest {
                 return super.procNetTables();
             }
         };
-        h.settings = FenceSettings.parse("on", "su", null, null);
         store.markProvisioned();
         new FenceRunner(h, store, canaries).run(FenceRunner.Trigger.BOOT);
         assertEquals(0, reads[0]);
+        assertEquals(0, h.envCalls);
+        h.settings = FenceSettings.parse("on", "su", null, null);
+        new FenceRunner(h, store, canaries).run(FenceRunner.Trigger.BOOT);
+        assertEquals(1, reads[0]);
     }
 
     @Test
@@ -321,5 +342,424 @@ public class FenceRunnerTest {
             }
         };
         assertNull(new FenceRunner(bad, store, canaries).run(FenceRunner.Trigger.START));
+    }
+
+    // ---- the review fixes (R4.3a3)
+
+    private static String listenLine(int port, int uid) {
+        return "   0: 00000000:" + String.format("%04X", port) + " 00000000:0000 0A 00000000:00000000 00:00000000 "
+                + "00000000 " + uid + "        0 1 1 0000000000000000 100 0 0 10 0\n";
+    }
+
+    private static final String TABLE_HEADER =
+            "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+
+    private void startOn(String firewall) {
+        host.settings = FenceSettings.parse(firewall, "su", null, null);
+        store.markProvisioned();
+        runAll(runner, 1);
+    }
+
+    @Test
+    public void watchToOnIsAppliedAlthoughEveryCanaryRefuses() {
+        startOn("watch");
+        runAll(runner, 3);
+        assertEquals(1, host.commands.size());
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        runAll(runner, 1);
+        assertEquals(2, host.commands.size());
+        assertTrue(host.commands.get(1).contains("-j DROP"));
+        assertFalse(host.commands.get(1).contains("LOG"));
+        assertEquals(FenceState.REAPPLIED, runner.machine().state());
+        // and then it is quiet again
+        runAll(runner, 5);
+        assertEquals(2, host.commands.size());
+    }
+
+    @Test
+    public void onToWatchIsAppliedToo() {
+        startOn("on");
+        host.settings = FenceSettings.parse("watch", "su", null, null);
+        runAll(runner, 1);
+        assertEquals(2, host.commands.size());
+        assertTrue(host.commands.get(1).contains("LOG"));
+        assertFalse(host.commands.get(1).contains("-j DROP"));
+        assertEquals(FenceState.WATCHING, runner.machine().state());
+    }
+
+    @Test
+    public void aCorrectedVpnNetIsAppliedAlthoughEveryCanaryRefuses() {
+        host.settings = FenceSettings.parse("on", "su", "10.99.0.0/24", null);
+        store.markProvisioned();
+        runAll(runner, 2);
+        host.settings = FenceSettings.parse("on", "su", "10.67.0.0/24", null);
+        runAll(runner, 1);
+        assertEquals(2, host.commands.size());
+        assertTrue(host.commands.get(0).contains("-s 10.99.0.0/24"));
+        assertTrue(host.commands.get(1).contains("-s 10.67.0.0/24"));
+        assertFalse(host.commands.get(1).contains("10.99.0.0/24"));
+    }
+
+    @Test
+    public void aChangedDenyListAndAChangedUidAreAppliedToo() {
+        startOn("on");
+        host.settings = FenceSettings.parse("on", "su", null, "192.0.2.9");
+        runAll(runner, 1);
+        assertEquals(2, host.commands.size());
+        host.uid = 10124;
+        runAll(runner, 1);
+        assertEquals(3, host.commands.size());
+        assertTrue(host.commands.get(2).contains("--uid-owner 10124"));
+    }
+
+    @Test
+    public void aChangedPortDeletesTheOldJumpAndAddsTheNewOneInOneScript() {
+        startOn("on");
+        host.ports = Arrays.asList(5556, 5555);
+        runAll(runner, 1);
+        assertEquals(2, host.commands.size());
+        String script = host.commands.get(1);
+        assertTrue(script.contains("--dports 5556,5555,47155 -j ibx_adb_in"));
+        assertTrue(script.indexOf("-j ibx_adb_in$' | head") < script.indexOf("-I INPUT 1"));
+    }
+
+    @Test
+    public void theFlagIsOnDiskBeforeRootRuns() {
+        startOn("on");
+        assertEquals(1, host.flagAtRun.size());
+        assertTrue(host.flagAtRun.get(0));
+    }
+
+    @Test
+    public void aLauncherKilledMidApplyStillRemovesWhenTheModeGoesOff() {
+        host.result = new ShellRunner.Result(1, "something broke", false);
+        startOn("on"); // soft failure: the rules may be half loaded, the flag says so
+        assertTrue(store.load().rulesApplied);
+        FenceRunner again = new FenceRunner(host, new FenceStore(stateFile), canaries);
+        host.settings = FenceSettings.parse("off", "su", null, null);
+        host.result = new ShellRunner.Result(0, "", false);
+        runAll(again, 1);
+        assertEquals(2, host.commands.size());
+        assertTrue(host.commands.get(1).contains("ibx_remove") || host.commands.get(1).contains("-F ibx_adb_in"));
+        assertFalse(store.load().rulesApplied);
+    }
+
+    @Test
+    public void aRemoveThatLeftRulesBehindIsReportedAndKeepsTheFlag() {
+        startOn("on");
+        host.responder = line -> line.contains("restore") ? new ShellRunner.Result(0, "", false)
+                : new ShellRunner.Result(1, "ibx_remove_incomplete\n", false);
+        host.settings = FenceSettings.parse("off", "su", null, null);
+        runAll(runner, 1);
+        assertEquals(FenceState.FAILED, runner.machine().state());
+        assertEquals("remove_failed", runner.machine().reason());
+        assertEquals("soft", runner.machine().failure());
+        assertEquals("remove_failed", host.payloads.get(host.payloads.size() - 1).get("reason"));
+        assertTrue(store.load().rulesApplied);
+        // retried after the pause, and a good remove then clears it
+        host.responder = null;
+        runAll(runner, 5);
+        assertFalse(store.load().rulesApplied);
+        assertEquals(FenceState.OFF, runner.machine().state());
+    }
+
+    @Test
+    public void aNewBootClearsTheFlagWithoutRootAndOffWithNoRouteIsQuiet() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        store.markProvisioned();
+        runAll(runner, 1);
+        assertTrue(store.load().rulesApplied);
+        // reboot: the rules are gone, and the setting is off with no route to remove anything
+        host.bootId = 2;
+        host.settings = FenceSettings.parse("off", "none", null, null);
+        int before = host.commands.size();
+        FenceMachine.Decision d = runner.run(FenceRunner.Trigger.BOOT);
+        assertEquals(FenceMachine.Action.NONE, d.action);
+        assertEquals(FenceState.OFF, d.state);
+        assertEquals(before, host.commands.size());
+        assertFalse(store.load().rulesApplied);
+        assertEquals(0, runner.machine().hardFailureBoots());
+        host.bootId = 3;
+        assertEquals(FenceState.OFF, runner.run(FenceRunner.Trigger.BOOT).state);
+        assertEquals(0, runner.machine().hardFailureBoots());
+    }
+
+    @Test
+    public void aChangeOfRouteClearsTheHardFailureBlock() {
+        host.settings = FenceSettings.parse("on", "none", null, null);
+        store.markProvisioned();
+        runAll(runner, 2);
+        assertEquals("no_root_route", runner.machine().reason());
+        assertEquals(1, runner.machine().hardFailureBoots());
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        runAll(runner, 1);
+        assertEquals(1, host.commands.size());
+        assertEquals(FenceState.APPLIED, runner.machine().state());
+        assertEquals(0, runner.machine().hardFailureBoots());
+    }
+
+    @Test
+    public void aChangeOfModeClearsAHardFailureOfTheOldMode() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        host.result = new ShellRunner.Result(1, "iptables: No chain/target/match by that name.", false);
+        store.markProvisioned();
+        runAll(runner, 3);
+        assertEquals(1, host.commands.size());
+        assertEquals("hard", runner.machine().failure());
+        host.settings = FenceSettings.parse("watch", "su", null, null);
+        host.result = new ShellRunner.Result(0, "", false);
+        runAll(runner, 1);
+        assertEquals(2, host.commands.size());
+        assertEquals(FenceState.WATCHING, runner.machine().state());
+    }
+
+    @Test
+    public void aSessionRunIgnoresTheRetryPauseAfterAdbdAway() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        host.result = new ShellRunner.Result(255, "local adb: UNREACHABLE", false);
+        store.markProvisioned();
+        runAll(runner, 1);
+        assertEquals("adbd_away", runner.machine().reason());
+        assertEquals("soft", runner.machine().failure());
+        runAll(runner, 2);
+        assertEquals(1, host.commands.size());
+        // the session opened adbd: now it can work
+        host.result = new ShellRunner.Result(0, "", false);
+        host.now += 1000;
+        runner.run(FenceRunner.Trigger.SESSION);
+        assertEquals(2, host.commands.size());
+        assertEquals(FenceState.APPLIED, runner.machine().state());
+    }
+
+    @Test
+    public void otherSoftFailuresStillWaitForTheirPauseOnASessionRun() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        host.result = new ShellRunner.Result(4, "Another app is currently holding the xtables lock", false);
+        store.markProvisioned();
+        runAll(runner, 1);
+        host.now += 1000;
+        runner.run(FenceRunner.Trigger.SESSION);
+        assertEquals(1, host.commands.size());
+    }
+
+    @Test
+    public void thePostApplyCanariesAreTheOnesReported() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        store.markProvisioned();
+        runAll(runner, 1);
+        assertEquals(1, host.reports.size());
+        assertEquals(FenceState.APPLIED, host.reports.get(0));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> c = (Map<String, Object>) host.payloads.get(0).get("canaries");
+        assertEquals("refused", c.get("v4in"));
+        assertEquals("refused", c.get("v4out"));
+        assertEquals("refused", c.get("v6in"));
+        // one read before the apply, one right after it
+        assertEquals(2, canaries.checks);
+    }
+
+    @Test
+    public void anApplyThatLeavesACanaryAcceptedIsReportedAsThatNotAsApplied() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        host.flip = false;
+        store.markProvisioned();
+        runAll(runner, 1);
+        assertEquals(1, host.reports.size());
+        assertEquals(FenceState.FAILED, host.reports.get(0));
+        assertEquals("canary_missing_after_apply", host.payloads.get(0).get("reason"));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> c = (Map<String, Object>) host.payloads.get(0).get("canaries");
+        assertEquals("accepted", c.get("v4in"));
+    }
+
+    @Test
+    public void threeAppliesThatLeaveACanaryAcceptedEndInAHardFailureForTheBoot() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        host.flip = false;
+        store.markProvisioned();
+        runAll(runner, 1);
+        assertEquals(1, host.commands.size());
+        runAll(runner, 5);
+        assertEquals(2, host.commands.size());
+        assertEquals("soft", runner.machine().failure());
+        runAll(runner, 5);
+        assertEquals(3, host.commands.size());
+        assertEquals("hard", runner.machine().failure());
+        assertEquals("canary_missing_after_apply", runner.machine().reason());
+        runAll(runner, 60);
+        assertEquals(3, host.commands.size());
+        // the next boot tries again
+        host.bootId = 2;
+        runAll(runner, 1);
+        assertEquals(4, host.commands.size());
+    }
+
+    @Test
+    public void adbdOnAnUncoveredPortMeansNotFencedAndNoRootLoop() {
+        startOn("on");
+        runAll(runner, 1);
+        assertTrue(runner.machine().fenced());
+        host.tables = new String[]{TABLE_HEADER + listenLine(5556, 2000), ""};
+        runAll(runner, 4);
+        assertFalse(runner.machine().fenced());
+        assertEquals(FenceState.FAILED, runner.machine().state());
+        assertEquals("uncovered_port", runner.machine().reason());
+        assertEquals("uncovered_port", host.payloads.get(host.payloads.size() - 1).get("reason"));
+        assertEquals(1, host.commands.size());
+        // the port is now known (a property names it): the jumps cover it and the fence is whole again
+        host.ports = Arrays.asList(5556, 5555);
+        runAll(runner, 1);
+        assertEquals(2, host.commands.size());
+        assertEquals(FenceState.REAPPLIED, runner.machine().state());
+        runAll(runner, 1);
+        assertTrue(runner.machine().fenced());
+        assertEquals(2, host.commands.size());
+    }
+
+    @Test
+    public void aListenerOfAnotherUserOrOnLoopbackOnlyIsNotAdbd() {
+        startOn("on");
+        host.tables = new String[]{TABLE_HEADER + listenLine(8080, 10123)
+                + "   1: 0100007F:2328 00000000:0000 0A 00000000:00000000 00:00000000 00000000 2000 0 1 1 0\n", ""};
+        runAll(runner, 2);
+        assertTrue(runner.machine().fenced());
+        assertEquals(FenceState.APPLIED, runner.machine().state());
+    }
+
+    @Test
+    public void aRefusedLocalClientOnAFencedBoxIsLocalLockedOut() {
+        startOn("on");
+        // a reinstall gave the launcher a new uid: the old chain refuses the new local client, adbd listens
+        host.uid = 10124;
+        host.tables = new String[]{TABLE_HEADER + listenLine(5555, 2000), ""};
+        host.responder = line -> new ShellRunner.Result(255, "local adb: UNREACHABLE", false);
+        runAll(runner, 1);
+        assertEquals(FenceState.FAILED, runner.machine().state());
+        assertEquals("local_locked_out", runner.machine().reason());
+        assertEquals("hard", runner.machine().failure());
+        assertEquals("local_locked_out", host.payloads.get(host.payloads.size() - 1).get("reason"));
+        int n = host.commands.size();
+        runAll(runner, 30);
+        assertEquals(n, host.commands.size());
+    }
+
+    @Test
+    public void withoutAnyAdbdSignInTheTablesTheSameFailureIsOnlyAdbdAway() {
+        startOn("on");
+        host.uid = 10124;
+        host.responder = line -> new ShellRunner.Result(255, "local adb: UNREACHABLE", false);
+        runAll(runner, 1);
+        assertEquals("adbd_away", runner.machine().reason());
+        assertEquals("soft", runner.machine().failure());
+    }
+
+    @Test
+    public void anUnknownFirewallValueKeepsTheAppliedRulesAndSaysBadSetting() {
+        startOn("on");
+        int before = host.commands.size();
+        host.settings = FenceSettings.parse("observe", "su", null, null);
+        runAll(runner, 1);
+        assertEquals(before, host.commands.size());
+        assertEquals(FenceState.APPLIED, runner.machine().state());
+        assertEquals("bad_setting", runner.machine().reason());
+        assertEquals("bad_setting", host.payloads.get(host.payloads.size() - 1).get("reason"));
+        assertEquals("on", host.payloads.get(host.payloads.size() - 1).get("mode"));
+        assertTrue(store.load().rulesApplied);
+        runAll(runner, 5);
+        assertEquals(before, host.commands.size());
+        // the typo is fixed: the reason goes away, still no root
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        runAll(runner, 1);
+        assertEquals(before, host.commands.size());
+        assertEquals(null, runner.machine().reason());
+        // only a real off removes
+        host.settings = FenceSettings.parse("off", "su", null, null);
+        runAll(runner, 1);
+        assertEquals(before + 1, host.commands.size());
+    }
+
+    @Test
+    public void anUnknownFirewallValueWithNothingLoadedTouchesNothing() {
+        host.settings = FenceSettings.parse("observe", "su", null, null);
+        store.markProvisioned();
+        runAll(runner, 3);
+        assertEquals(0, canaries.checks);
+        assertEquals(0, host.runnerRequests);
+        assertEquals(0, host.envCalls);
+        assertTrue(host.commands.isEmpty());
+        assertEquals(1, host.reports.size());
+        assertEquals("bad_setting", host.payloads.get(0).get("reason"));
+    }
+
+    @Test
+    public void watchRetriesOnceWithoutTheLogRulesAndDoesNotCountAHardFailure() {
+        host.settings = FenceSettings.parse("watch", "su", null, null);
+        host.responder = line -> line.contains("LOG")
+                ? new ShellRunner.Result(1, "iptables: No chain/target/match by that name.", false)
+                : new ShellRunner.Result(0, "", false);
+        store.markProvisioned();
+        runAll(runner, 1);
+        assertEquals(2, host.commands.size());
+        assertTrue(host.commands.get(0).contains("LOG"));
+        assertFalse(host.commands.get(1).contains("LOG"));
+        assertEquals(FenceState.WATCHING, runner.machine().state());
+        assertEquals(0, runner.machine().hardFailureBoots());
+        assertTrue(runner.machine().fencePossible());
+        assertEquals(1, host.reports.size());
+        // later ticks cost no root and the rules are not re-applied with the log lines
+        runAll(runner, 10);
+        assertEquals(2, host.commands.size());
+    }
+
+    @Test
+    public void watchWithoutLogThatStillFailsIsAHardFailure() {
+        host.settings = FenceSettings.parse("watch", "su", null, null);
+        host.result = new ShellRunner.Result(1, "iptables: No chain/target/match by that name.", false);
+        store.markProvisioned();
+        runAll(runner, 1);
+        assertEquals(2, host.commands.size());
+        assertEquals("hard", runner.machine().failure());
+        assertEquals(1, runner.machine().hardFailureBoots());
+    }
+
+    @Test
+    public void onModeDoesNotRetryWithoutLog() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        host.result = new ShellRunner.Result(1, "iptables: No chain/target/match by that name.", false);
+        store.markProvisioned();
+        runAll(runner, 1);
+        assertEquals(1, host.commands.size());
+        assertEquals("hard", runner.machine().failure());
+    }
+
+    @Test
+    public void anIpv6FailureLeavesV4InPlaceAndIsReportedAsV6Failed() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        host.result = new ShellRunner.Result(1, "ibx_v4_done\nip6tables-restore: no table filter", false);
+        store.markProvisioned();
+        runAll(runner, 1);
+        assertEquals(FenceState.FAILED, runner.machine().state());
+        assertEquals("v6_failed", runner.machine().reason());
+        assertEquals("hard", runner.machine().failure());
+        // the v4 half may be loaded: off removes it
+        assertTrue(store.load().rulesApplied);
+    }
+
+    @Test
+    public void aPortClashIsReportedNotSwallowed() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        host.ports = Arrays.asList(47155);
+        store.markProvisioned();
+        runAll(runner, 2);
+        assertEquals(0, host.commands.size());
+        assertEquals("port_conflict", runner.machine().reason());
+        assertEquals("port_conflict", host.payloads.get(0).get("reason"));
+    }
+
+    @Test
+    public void modeOffAsksTheHostForNothing() {
+        store.markProvisioned();
+        runAll(runner, 5);
+        assertEquals(0, host.envCalls);
     }
 }

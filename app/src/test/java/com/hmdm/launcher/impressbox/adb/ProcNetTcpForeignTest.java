@@ -110,4 +110,43 @@ public class ProcNetTcpForeignTest {
         assertFalse(ProcNetTcp.foreignSession(ME, PORTS, t));
         assertTrue(ProcNetTcp.foreignSession(ME, Arrays.asList(5556, 5555), t));
     }
+
+    // ---- listening ports of adbd (the fence's uncovered-port check)
+
+    private static String listen(String local, int uid) {
+        return "   0: " + local + " 00000000:0000 0A 00000000:00000000 00:00000000 00000000 " + uid
+                + "        0 12345 1 0000000000000000 100 0 0 10 0\n";
+    }
+
+    @Test
+    public void shellOrRootListenersOnAllInterfacesAreAdbdPorts() {
+        String v4 = HEADER + listen("00000000:15B3", 2000) + listen("00000000:15B4", 0);
+        String v6 = HEADER + listen("00000000000000000000000000000000:15B5", 2000);
+        List<Integer> ports = ProcNetTcp.adbdListenPorts(v4, v6);
+        assertTrue(ports.contains(5555));
+        assertTrue(ports.contains(5556));
+        assertTrue(ports.contains(5557));
+        assertTrue(ports.size() == 3);
+    }
+
+    @Test
+    public void otherUsersLoopbackOnlyAndNonListeningSocketsAreNotAdbd() {
+        String t = HEADER + listen("00000000:1F90", 10123) // an app
+                + listen("0100007F:15B3", 2000) // loopback only
+                + line("00000000:15B6", "0A02000C:D431", "01", 2000); // established, not listening
+        assertTrue(ProcNetTcp.adbdListenPorts(t).isEmpty());
+        assertTrue(ProcNetTcp.adbdListenPorts((String) null).isEmpty());
+        assertTrue(ProcNetTcp.adbdListenPorts(null, "").isEmpty());
+        assertTrue(ProcNetTcp.adbdListenPorts().isEmpty());
+    }
+
+    @Test
+    public void uncoveredPortsAreTheOnesTheJumpsLeaveOut() {
+        String t = HEADER + listen("00000000:15B3", 2000) + listen("00000000:15B4", 2000);
+        assertTrue(ProcNetTcp.uncoveredAdbdPorts(Arrays.asList(5555, 5556), t).isEmpty());
+        List<Integer> unc = ProcNetTcp.uncoveredAdbdPorts(Arrays.asList(5555), t);
+        assertTrue(unc.size() == 1 && unc.get(0) == 5556);
+        // an unreadable table is never a guess
+        assertTrue(ProcNetTcp.uncoveredAdbdPorts(Arrays.asList(5555), (String) null).isEmpty());
+    }
 }
