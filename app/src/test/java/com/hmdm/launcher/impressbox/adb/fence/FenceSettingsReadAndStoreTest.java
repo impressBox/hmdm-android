@@ -69,7 +69,7 @@ public class FenceSettingsReadAndStoreTest {
     public void garbageValuesFallBackToTheDefaults() {
         Map<String, String> m = new HashMap<>();
         m.put("adb_firewall", "yes please");
-        m.put("adb_root_route", "hik_cmd");
+        m.put("adb_root_route", "bogus_route");
         m.put("adb_vpn_net", "not a net");
         FenceSettings s = FenceSettings.read(m::get);
         assertEquals(FenceMode.OFF, s.mode);
