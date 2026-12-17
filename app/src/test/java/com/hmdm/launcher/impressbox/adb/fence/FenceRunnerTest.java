@@ -69,7 +69,7 @@ public class FenceRunnerTest {
         }
     }
 
-    private final class FakeHost implements FenceRunner.Host {
+    private class FakeHost implements FenceRunner.Host {
         FenceSettings settings = FenceSettings.defaults();
         long now = 1000;
         long bootId = 1;
