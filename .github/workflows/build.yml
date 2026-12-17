@@ -6,9 +6,10 @@ name: Build APK
 # on the build server (ci/runner/, docs/ci-runners.md) takes over when the repository variables
 # HMDM_BUILD_RUNNER=hmdm-build and HMDM_CI_RUNNER=hmdm-ci are set, with no change to this file.
 #
-#   push to any branch, workflow_dispatch  signed APK, kept as a workflow artifact for 30 days
-#                                          (unsigned, named ...-UNSIGNED, while the secrets are not set)
-#   tag v*                                 the same, also attached to a GitHub Release for the tag
+#   push to master                         signed APK, kept as a workflow artifact for 30 days
+#   tag v*, 6.*                            the same, also attached to a GitHub Release for the tag
+#   any other branch, workflow_dispatch    unsigned build with the default values, named ...-UNSIGNED;
+#                                          no repository secret is read (signing only on protected refs)
 #   pull request from a fork               unsigned build without secrets (a compile check)
 #
 # Pull requests from branches of this repository are not built twice: their pushes already are.
@@ -66,6 +67,17 @@ jobs:
           echo "build-tools: $bt"
           echo "$bt" >> "$GITHUB_PATH"
 
+      # Signing is allowed only on master and on release tags. On every other ref the steps that read
+      # IMPRESSBOX_* secrets are skipped, so the build uses Gradle's default values.
+      - name: Signing allowed?
+        id: gate
+        shell: bash
+        env:
+          ALLOWED: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref_type == 'tag') }}
+        run: |
+          echo "allowed=$ALLOWED" >> "$GITHUB_OUTPUT"
+          if [ "$ALLOWED" = true ]; then echo "Signing allowed on $GITHUB_REF"; else echo "Unsigned build with default values on $GITHUB_REF (signing only on master and release tags)"; fi
+
       # The signing key and the build secrets come from repository secrets (docs/ci-runners.md,
       # "Signing"). With the key secrets the APK is signed with the impressbox release key, and then the three
       # build secrets (request signature, library API key, VPN secret) must be real: empty or "changeme*" fails
@@ -73,6 +85,7 @@ jobs:
       # ...-UNSIGNED and cannot be installed on a panel.
       - name: Signing key
         id: signing
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref_type == 'tag')
         shell: bash
         env:
           KEYSTORE_BASE64: ${{ secrets.IMPRESSBOX_KEYSTORE_BASE64 }}
@@ -141,7 +154,7 @@ jobs:
           PY
 
       - name: Build (signed)
-        if: steps.signing.outputs.signed == 'true'
+        if: steps.gate.outputs.allowed == 'true' && steps.signing.outputs.signed == 'true'
         shell: bash
         env:
           # Gradle reads ORG_GRADLE_PROJECT_<name> as the project property <name> (app/build.gradle),
@@ -158,7 +171,7 @@ jobs:
         run: bash ./gradlew --no-daemon --stacktrace assembleImpressboxRelease
 
       - name: Build (unsigned)
-        if: steps.signing.outputs.signed != 'true'
+        if: steps.gate.outputs.allowed != 'true' || steps.signing.outputs.signed != 'true'
         shell: bash
         env:
           ORG_GRADLE_PROJECT_impressboxElkUrl: ${{ vars.IMPRESSBOX_ELK_URL }}
@@ -171,7 +184,7 @@ jobs:
         id: apk
         shell: bash
         env:
-          SIGNED: ${{ steps.signing.outputs.signed }}
+          SIGNED: ${{ steps.gate.outputs.allowed == 'true' && steps.signing.outputs.signed == 'true' }}
           EXPECTED_CERT: ${{ vars.IMPRESSBOX_CERT_SHA256 || '7b8a67248176a41bb90f2a4afc39a1c6b9b96847fa224bc9d2c06fb01fb13e56' }}
         run: |
           set -euo pipefail
@@ -190,7 +203,7 @@ jobs:
           else
             apk=$dir/app-impressbox-release-unsigned.apk
             [ -f "$apk" ] || { echo "::error::No APK in $dir"; ls -la "$dir" || true; exit 1; }
-            cert="none (unsigned: the signing secrets are not set)"
+            cert="none (unsigned build, default values)"
             suffix="-UNSIGNED"
           fi
           badging=$(aapt2 dump badging "$apk" | head -n1)
@@ -216,7 +229,7 @@ jobs:
             if [ "$SIGNED" = true ]; then
               echo "Install over the current launcher: \`adb install -r $name.apk\`"
             else
-              echo "**Unsigned**: a panel will not install this. Set the IMPRESSBOX_* secrets (docs/ci-runners.md, Signing)."
+              echo "**Unsigned**: a panel will not install this. Signed builds come from master and release tags only (docs/ci-runners.md, Signing)."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -229,7 +242,7 @@ jobs:
           if-no-files-found: error
 
       - name: Attach to the release
-        if: github.ref_type == 'tag' && steps.signing.outputs.signed == 'true'
+        if: github.ref_type == 'tag' && steps.gate.outputs.allowed == 'true' && steps.signing.outputs.signed == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: |
