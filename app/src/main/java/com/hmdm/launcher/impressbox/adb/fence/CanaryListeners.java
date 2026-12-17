@@ -135,8 +135,19 @@ public class CanaryListeners {
         if (!l.up()) {
             return CanaryResult.UNKNOWN;
         }
+        return connectOnce(l.addr, l.port, CONNECT_TIMEOUT_MS);
+    }
+
+    /**
+     * One fresh TCP connect, nothing cached: accepted, refused (the peer or a rule answered "connection refused") or
+     * unknown (timeout, no route, any other error). Used for the launcher's own check of the adbd port.
+     */
+    public static CanaryResult connectOnce(InetAddress addr, int port, int timeoutMs) {
+        if (addr == null) {
+            return CanaryResult.UNKNOWN;
+        }
         try (Socket s = new Socket()) {
-            s.connect(new InetSocketAddress(l.addr, l.port), CONNECT_TIMEOUT_MS);
+            s.connect(new InetSocketAddress(addr, port), timeoutMs);
             return CanaryResult.ACCEPTED;
         } catch (ConnectException e) {
             String m = e.getMessage();

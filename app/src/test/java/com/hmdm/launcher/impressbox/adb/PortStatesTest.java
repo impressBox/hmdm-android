@@ -63,6 +63,7 @@ public class PortStatesTest {
                 @Override public long nowMs() { return 1_800_000_000_000L; }
                 @Override public long elapsedMs() { return 1000; }
                 @Override public void scheduleCheck(long d) { }
+                @Override public boolean afterAdbd() { return true; }
             };
             AdbSessionManager m = new AdbSessionManager(new AdbSessionStore(new File(tmp.getRoot(), st + "-s.json")),
                     new HmdmContactStore(new File(tmp.getRoot(), st + "-c.txt")), dev, (t, sv, msg, p) -> { });

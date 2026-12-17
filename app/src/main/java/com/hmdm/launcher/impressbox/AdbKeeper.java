@@ -168,12 +168,9 @@ public class AdbKeeper {
         if (KEEPER.onKeeperThread()) {
             return;
         }
+        // the adbd port restriction is not run here: adbd only listens after observe(true) in AdbSessionManager.open, which
+        // calls Device.afterAdbd() then
         ensure(context);
-        if (expiresAtMs > System.currentTimeMillis()) {
-            // adbd is open now (the route su needs it): the adbd port restriction is applied before the session is
-            // reported open (returns at once while adb_firewall is off)
-            com.hmdm.launcher.impressbox.adb.fence.AndroidFence.get(context).afterAdbd();
-        }
     }
 
     /**

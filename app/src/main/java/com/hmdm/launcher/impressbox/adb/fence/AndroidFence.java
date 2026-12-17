@@ -62,11 +62,13 @@ public final class AndroidFence implements FenceRunner.Host {
     public static final String ACTION_POKE = "com.hmdm.launcher.impressbox.adb.fence.POKE";
     public static final long TICK_MS = 60_000L;
     /**
-     * The longest a session open waits for the fence. A run already on the worker (at most 30 s of root) can be ahead of
-     * the session's own run (at most 30 s more), so the wait is two runs and a little. A session that opens later than that
-     * is reported open without the fence; the next tick or the session's own run catches up.
+     * The longest a session open waits for the fence. The wait is on the push thread, which carries every push message
+     * (an HMDM reboot included), so it is short: a normal apply takes a few seconds. A run that is not done by then goes
+     * on on the fence's own thread, the session is reported open with {@code fence: "pending"}, and the fence reports its
+     * result itself ({@code launcher.adb.fence}). The cost of this choice is a window in which ADB is open and the fence is
+     * not yet in place, instead of a push thread held for up to a minute.
      */
-    public static final long AFTER_ADBD_WAIT_MS = 65_000L;
+    public static final long AFTER_ADBD_WAIT_MS = 10_000L;
     /** A run on the worker thread that takes longer than this is taken as stuck and its thread is replaced. */
     public static final long RUN_TIMEOUT_MS = 120_000L;
 
@@ -77,8 +79,8 @@ public final class AndroidFence implements FenceRunner.Host {
     private final FenceRunner runner;
     private final FenceWorker worker = new FenceWorker("impressbox-fence", RUN_TIMEOUT_MS, SystemClock::elapsedRealtime);
     private final AtomicBoolean queued = new AtomicBoolean();
-    /** Set on the first "kiosk locked" call: later calls (every lock) cost nothing, no file is touched on the main thread. */
-    private final AtomicBoolean provisionedSeen = new AtomicBoolean();
+    /** Later "kiosk locked" calls (every lock) cost nothing, no file is touched on the main thread; re-armed if the write is dropped. */
+    private final ProvisionedLatch provisioned = new ProvisionedLatch();
     private boolean started;
 
     private AndroidFence(Context context) {
@@ -130,6 +132,8 @@ public final class AndroidFence implements FenceRunner.Host {
         if (worker.unstick()) {
             Log.w(Const.LOG_TAG, TAG + ": a run took longer than " + RUN_TIMEOUT_MS + " ms, its thread was replaced");
             queued.set(false);
+            // a queued "provisioned" write may have been dropped with the old thread: the next lock call queues it again
+            provisioned.rearm();
         }
         trigger(FenceRunner.Trigger.TICK);
     }
@@ -157,34 +161,40 @@ public final class AndroidFence implements FenceRunner.Host {
     }
 
     /**
-     * After an adbSession has opened adbd and before the session is reported open: a run now, waited for (bounded). The
-     * route su goes through the local ADB client, so it can only work once adbd answers: this run, not one before the
-     * open, is the one that can apply. A soft failure because adbd is not answering yet ({@code adbd_away}) does not hold
-     * this run back. With the setting off it returns at once, since the run only reads the setting.
+     * After an adbSession has opened adbd (the port answers) and before the session is reported open: a run now, waited
+     * for, at most {@link #AFTER_ADBD_WAIT_MS}. The route su goes through the local ADB client, so it can only work once
+     * adbd answers: this run, not one before the open, is the one that can apply, and it looks at the local client afresh.
+     * The run is on the fence's own thread, so the wait never holds anything but the caller. Returns true when the run
+     * finished (also when the setting is off, where the run only reads it), false when it is still going or was refused:
+     * the session is then reported with fence "pending".
      */
-    public void afterAdbd() {
+    public boolean afterAdbd() {
+        Future<?> f = worker.submit(() -> run(FenceRunner.Trigger.SESSION));
+        if (f == null) {
+            return false;
+        }
         try {
-            Future<?> f = worker.submit(() -> run(FenceRunner.Trigger.SESSION));
-            if (f != null) {
-                f.get(AFTER_ADBD_WAIT_MS, TimeUnit.MILLISECONDS);
-            }
+            f.get(AFTER_ADBD_WAIT_MS, TimeUnit.MILLISECONDS);
+            return true;
         } catch (Exception e) {
             Log.w(Const.LOG_TAG, TAG + ": the run after the session opened adbd did not finish: "
                     + e.getClass().getSimpleName());
+            return false;
         }
     }
 
     /** The kiosk has been locked: the box is provisioned, the fence may start. Main thread safe: the file is on the worker. */
     public void markProvisioned() {
-        if (!provisionedSeen.compareAndSet(false, true)) {
+        if (!provisioned.tryQueue()) {
             return;
         }
         Future<?> f = worker.submit(() -> {
             store.markProvisioned();
+            provisioned.done();
             run(FenceRunner.Trigger.START);
         });
         if (f == null) {
-            provisionedSeen.set(false);
+            provisioned.rearm();
         }
     }
 
@@ -285,6 +295,24 @@ public final class AndroidFence implements FenceRunner.Host {
                 return new ShellRunner.Result(255, "local adb: " + e.kind, false);
             }
         };
+    }
+
+    @Override
+    public void freshLocalAdb() {
+        try {
+            ShellPrivilege.get(context).shell().probeNow();
+        } catch (RuntimeException e) {
+            Log.w(Const.LOG_TAG, TAG + ": fresh local ADB check failed: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public CanaryResult connectLocal(int port) {
+        try {
+            return CanaryListeners.connectOnce(java.net.InetAddress.getByAddress(new byte[]{127, 0, 0, 1}), port, 1000);
+        } catch (java.net.UnknownHostException e) {
+            return CanaryResult.UNKNOWN;
+        }
     }
 
     @Override

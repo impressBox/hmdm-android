@@ -207,4 +207,25 @@ public class FenceControllerTest {
                 soft);
         assertEquals(1, soft.scripts.size());
     }
+
+    @Test
+    public void theLocalRefusedCheckIsAskedOnlyAfterASoftAdbdAway() {
+        CountingRoot root = new CountingRoot();
+        FenceController ctl = new FenceController(new FenceMachine());
+        FenceSettings s = FenceSettings.parse("on", "su", null, null);
+        final int[] asked = {0};
+        root.next = RootOutcome.soft("lock_busy");
+        ctl.step(in(s, null, 1).localRefused(() -> {
+            asked[0]++;
+            return true;
+        }), MIN, ENV, root);
+        assertEquals(0, asked[0]);
+        root.next = RootOutcome.soft("adbd_away");
+        FenceMachine.Decision d = ctl.step(in(s, null, 1).localRefused(() -> {
+            asked[0]++;
+            return false;
+        }), 10 * MIN, ENV, root);
+        assertEquals(1, asked[0]);
+        assertEquals("adbd_away", d.reason);
+    }
 }

@@ -16,6 +16,7 @@
 package com.hmdm.launcher.impressbox.adb.fence;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -114,7 +115,7 @@ public class RootExecutorsTest {
 
     @Test
     public void ipv6FailureAfterTheV4MarkerIsHardV6Failed() {
-        RootOutcome o = su(1, "ibx_v4_done\nip6tables-restore v1.8: can't initialize ip6tables table `filter'", false);
+        RootOutcome o = su(1, "ibx_v4_done\nip6tables-restore v1.8: line 3 failed", false);
         assertEquals(RootOutcome.Kind.HARD, o.kind);
         assertEquals("v6_failed", o.reason);
         // without the marker the same text is the ordinary classification
@@ -123,6 +124,26 @@ public class RootExecutorsTest {
         assertEquals(RootOutcome.Kind.OK, su(0, "ibx_v4_done\n", false).kind);
         // a busy lock after the marker is still a retry, not a hard failure
         assertEquals("lock_busy", su(4, "ibx_v4_done\nAnother app is currently holding the xtables lock", false).reason);
+    }
+
+    @Test
+    public void aMissingIpv6FilterTableAfterTheV4MarkerIsV6UnavailableNotAFailure() {
+        RootOutcome o = su(1, "ibx_v4_done\nip6tables-restore v1.8.7 (legacy): can't initialize ip6tables table `filter': "
+                + "Table does not exist (do you need to insmod?)\nPerhaps ip6tables or your kernel needs to be upgraded.", false);
+        assertEquals(RootOutcome.Kind.OK, o.kind);
+        assertTrue(o.isV6Unavailable());
+        assertEquals("v6_unavailable", o.reason);
+        // a plain success is not "unavailable"
+        assertFalse(su(0, "ibx_v4_done\n", false).isV6Unavailable());
+    }
+
+    @Test
+    public void everyOtherIpv6FailureStaysHardV6Failed() {
+        assertEquals("v6_failed", su(1, "ibx_v4_done\nip6tables-restore: not found", false).reason);
+        assertEquals("v6_failed", su(1, "ibx_v4_done\nip6tables-restore: line 4 failed", false).reason);
+        assertEquals("v6_failed", su(1, "ibx_v4_done\nip6tables v1.8: Couldn't load match `owner'", false).reason);
+        // the same table error WITHOUT the v4 marker: the v4 half is not known to be in place, so no special case
+        assertEquals("root_command_failed", su(1, "can't initialize ip6tables table `filter': Table does not exist", false).reason);
     }
 
     @Test

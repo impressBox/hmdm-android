@@ -51,6 +51,10 @@ public final class FenceMachine {
     public static final int HARD_BOOTS_LIMIT = 3;
     /** This many applies in a row that leave a canary accepted end in a hard failure for the boot. */
     public static final int APPLY_STREAK_LIMIT = 3;
+    /** This many failed removes in a row end in a hard {@code remove_failed} for the boot (the rules go at a reboot anyway). */
+    public static final int REMOVE_STREAK_LIMIT = 3;
+    /** After a session run found no adbd the next try is the next one-minute tick, not 5 minutes. */
+    public static final long SESSION_RETRY_MS = 60 * 1000L;
 
     public enum Action { NONE, APPLY, REMOVE, WAIT }
 
@@ -74,6 +78,12 @@ public final class FenceMachine {
         public boolean session;
         /** The rule builder refused the parameters (for example a port clash): the reason code, else null. */
         public String paramsError;
+        /**
+         * Asked only after a soft {@code adbd_away}: is the launcher's own local client really refused? True only when a
+         * FRESH connect to 127.0.0.1:port was refused while /proc/net/tcp shows the port listening. Null = use
+         * {@link #adbdListening} (older callers).
+         */
+        public java.util.function.BooleanSupplier localRefused;
 
         public Inputs(FenceSettings settings, boolean provisioned, Canaries canaries, long bootId, long msSinceBoot,
                       boolean foreignSession) {
@@ -102,6 +112,11 @@ public final class FenceMachine {
 
         public Inputs session(boolean v) {
             this.session = v;
+            return this;
+        }
+
+        public Inputs localRefused(java.util.function.BooleanSupplier v) {
+            this.localRefused = v;
             return this;
         }
 
@@ -198,6 +213,10 @@ public final class FenceMachine {
     private boolean attemptLoadedBefore;
     private String pendingFingerprint;
     private boolean fencedNow;
+    private boolean lastSession;
+    private int removeStreak;
+    /** The kernel has no IPv6 filter table (seen this boot): the IPv4 canaries alone decide "fenced". */
+    private boolean v6Unavailable;
 
     private boolean rulesApplied;
     private int hardFailureBoots;
@@ -273,8 +292,11 @@ public final class FenceMachine {
             lastApplyAt = -1;
             lastApplyOk = false;
             applyStreak = 0;
+            removeStreak = 0;
+            v6Unavailable = false;
             lastSoftAdbdAway = false;
         }
+        lastSession = in.session;
         // the rules do not survive a reboot: a flag from an earlier boot is stale and needs no root to clear
         if (rulesApplied && appliedBoot != Long.MIN_VALUE && appliedBoot != in.bootId) {
             rulesApplied = false;
@@ -298,6 +320,7 @@ public final class FenceMachine {
             retryAt = 0;
             deferStart = -1;
             applyStreak = 0;
+            removeStreak = 0;
             lastSoftAdbdAway = false;
             hardFailureBoots = 0;
             hardCountedBoot = Long.MIN_VALUE;
@@ -339,7 +362,9 @@ public final class FenceMachine {
 
         Canaries c = in.canaries;
         boolean paramsChanged = in.fingerprint != null && !in.fingerprint.equals(appliedFingerprint);
-        if (c != null && c.fenced() && !paramsChanged) {
+        boolean isFenced = c != null && (v6Unavailable ? c.fencedV4() : c.fenced());
+        boolean isMissing = c != null && (v6Unavailable ? c.anyMissingV4() : c.anyMissing());
+        if (isFenced && !paramsChanged) {
             deferStart = -1;
             retryAt = 0;
             hardBlocked = false;
@@ -356,12 +381,12 @@ public final class FenceMachine {
                 return decision(Action.NONE, 0);
             }
             fencedNow = true;
-            set(okState(mode), null, null);
+            set(okState(mode), v6Reason(), null);
             return decision(Action.NONE, 0);
         }
         fencedNow = false;
 
-        boolean need = c == null || c.anyMissing() || !appliedThisBoot || paramsChanged;
+        boolean need = c == null || isMissing || !appliedThisBoot || paramsChanged;
         if (!need) {
             return decision(Action.NONE, 0);
         }
@@ -407,11 +432,12 @@ public final class FenceMachine {
     }
 
     /**
-     * Same, with what the caller saw of adbd: {@code adbdListening} true means adbd is listening on one of its ports, so
-     * a soft {@code adbd_away} on a box whose rules were loaded means the launcher's own local client is refused
-     * ({@code local_locked_out}, hard: a reboot clears the rules).
+     * Same, with what the caller saw of adbd: {@code localRefused} true means the launcher's own FRESH connect to the
+     * adbd port was refused while /proc shows the port listening (the caller checks both; with /proc unreadable it passes
+     * false). Then a soft {@code adbd_away} on a box whose rules were loaded is {@code local_locked_out} (hard: a reboot
+     * clears the rules); otherwise it stays a soft {@code adbd_away}.
      */
-    public Decision onRootResult(Action ran, RootOutcome outcome, long now, boolean adbdListening) {
+    public Decision onRootResult(Action ran, RootOutcome outcome, long now, boolean localRefused) {
         if (ran != Action.APPLY && ran != Action.REMOVE) {
             throw new IllegalArgumentException("only APPLY and REMOVE are run");
         }
@@ -426,13 +452,15 @@ public final class FenceMachine {
                 lastApplyAt = now;
                 lastApplyOk = true;
                 hardFailureBoots = 0;
+                v6Unavailable = outcome.isV6Unavailable();
                 if (again) {
                     reapplies++;
                 } else {
                     appliedAfterMs = lastMsSinceBoot;
                 }
-                set(okState(lastMode), null, null);
+                set(okState(lastMode), v6Reason(), null);
             } else {
+                removeStreak = 0;
                 rulesApplied = false;
                 appliedFingerprint = null;
                 appliedBoot = Long.MIN_VALUE;
@@ -443,11 +471,16 @@ public final class FenceMachine {
             }
         } else if (outcome.kind == RootOutcome.Kind.SOFT) {
             lastApplyOk = false;
-            if ("adbd_away".equals(outcome.reason) && adbdListening && attemptLoadedBefore) {
+            boolean away = "adbd_away".equals(outcome.reason);
+            if (away && localRefused && attemptLoadedBefore) {
                 fail("local_locked_out", true);
+            } else if (ran == Action.REMOVE && !away && ++removeStreak >= REMOVE_STREAK_LIMIT) {
+                // the same three strikes as for apply: the rules go at the next reboot anyway
+                fail("remove_failed", true);
             } else {
-                retryAt = now + RETRY_MS;
-                lastSoftAdbdAway = "adbd_away".equals(outcome.reason);
+                // a session run that found no adbd tries again at the next tick: the session may open adbd any minute
+                retryAt = now + (away && lastSession ? SESSION_RETRY_MS : RETRY_MS);
+                lastSoftAdbdAway = away;
                 set(FenceState.FAILED, outcome.reason, "soft");
             }
         } else {
@@ -464,9 +497,9 @@ public final class FenceMachine {
      */
     public Decision onPostApply(Canaries after, long now) {
         if (after != null) {
-            if (after.fenced()) {
+            if (v6Unavailable ? after.fencedV4() : after.fenced()) {
                 applyStreak = 0;
-            } else if (after.anyMissing()) {
+            } else if (v6Unavailable ? after.anyMissingV4() : after.anyMissing()) {
                 applyStreak++;
                 fencedNow = false;
                 if (applyStreak >= APPLY_STREAK_LIMIT) {
@@ -478,6 +511,11 @@ public final class FenceMachine {
             }
         }
         return decision(Action.NONE, 0);
+    }
+
+    /** Informational reason of a fence that holds for IPv4 only because the kernel has no IPv6 filter table. */
+    private String v6Reason() {
+        return v6Unavailable ? RootOutcome.V6_UNAVAILABLE : null;
     }
 
     private FenceState okState(FenceMode mode) {

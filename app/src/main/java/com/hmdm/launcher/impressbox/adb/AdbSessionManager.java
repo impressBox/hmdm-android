@@ -81,6 +81,14 @@ public final class AdbSessionManager {
         /** Uptime in ms (SystemClock.elapsedRealtime). */
         long elapsedMs();
 
+        /**
+         * Called by {@link AdbSessionManager#open} after adbd was seen listening (or the wait for it ran out), before the session is
+         * reported open: the adbd port restriction (setting adb_firewall) runs now. Blocking, bounded, never on the
+         * main thread. Returns true when it finished (also when there is nothing to do), false when it is still going:
+         * the session is then reported with fence "pending" and the fence reports its own result later.
+         */
+        boolean afterAdbd();
+
         /** Runs the keeper's check once after {@code delayMs}, so the session ends on time. */
         void scheduleCheck(long delayMs);
     }
@@ -244,6 +252,8 @@ public final class AdbSessionManager {
             device.applySession(before == null ? 0 : before.expiresAtMs);
             return new CommandResult(CommandCode.FAILED, "ADB could not be turned on", data(mode, obs, null, null));
         }
+        // adbd answers now (or the wait for it ran out): the fence runs here, not earlier
+        boolean fenceDone = device.afterAdbd();
         device.scheduleCheck(span);
         boolean extended = before != null;
         Map<String, Object> p = new LinkedHashMap<>();
@@ -258,11 +268,17 @@ public final class AdbSessionManager {
         if (extended) {
             p.put("openedBy", rec.actor);
         }
+        if (!fenceDone) {
+            p.put("fence", "pending");
+        }
         events.emit(EVENT_OPENED, "info", extended
                 ? "ADB session of " + rec.actor + " prolonged by " + actor + ", " + minutes + " min"
                 : "ADB session opened for " + actor + ", " + minutes + " min", p);
         ObjectNode d = data(mode, obs, rec.expiresAtMs / 1000, minutes);
         d.put("extended", extended);
+        if (!fenceDone) {
+            d.put("fence", "pending");
+        }
         return new CommandResult(CommandCode.OK, "ADB open for " + minutes + " minutes, "
                 + PortStates.describe(obs.portState, ProcNetTcp.ADB_PORT), d);
     }

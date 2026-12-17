@@ -88,15 +88,24 @@ public final class FenceController {
                     && ("no_match".equals(out.reason) || "v6_failed".equals(out.reason))) {
                 out = route.run(FenceRules.applyScript(p.withoutLog()), ROOT_TIMEOUT_MS);
             }
-            FenceMachine.Decision after = machine.onRootResult(FenceMachine.Action.APPLY, out, now, in.adbdListening);
+            FenceMachine.Decision after = machine.onRootResult(FenceMachine.Action.APPLY, out, now, localRefused(in, out));
             return merge(d, after);
         }
         if (d.action == FenceMachine.Action.REMOVE) {
+            RootOutcome removeOut = route.run(FenceRules.removeScript(), ROOT_TIMEOUT_MS);
             FenceMachine.Decision after = machine.onRootResult(FenceMachine.Action.REMOVE,
-                    route.run(FenceRules.removeScript(), ROOT_TIMEOUT_MS), now, in.adbdListening);
+                    removeOut, now, localRefused(in, removeOut));
             return merge(d, after);
         }
         return d;
+    }
+
+    /** Asked only after a soft adbd_away (no other outcome needs it). Without a check the /proc sign alone counts. */
+    private static boolean localRefused(FenceMachine.Inputs in, RootOutcome out) {
+        if (out.kind != RootOutcome.Kind.SOFT || !"adbd_away".equals(out.reason)) {
+            return false;
+        }
+        return in.localRefused != null ? in.localRefused.getAsBoolean() : in.adbdListening;
     }
 
     private static FenceMachine.Decision merge(FenceMachine.Decision asked, FenceMachine.Decision after) {

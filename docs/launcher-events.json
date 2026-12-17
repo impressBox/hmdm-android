@@ -636,8 +636,8 @@
         "mode": "String: off | watch | on, the adb_firewall setting (the last known one while the reason is bad_setting)",
         "route": "String: none | su | adbd_root, the adb_root_route setting",
         "canaries": "Object: v4in, v4out, v6in, each refused | accepted | unknown; absent before the first check; after an apply these are the results read again right after it",
-        "reason": "String: why, for example not_provisioned, no_root_route, unsupported_route, no_su, no_iptables, no_match, lock_busy, root_timeout, canary_missing_after_apply (the canaries read right after an apply still show a half gone; three such applies in a row make it a hard failure for the boot), foreign_session, bad_setting (unknown adb_firewall value, state kept), uncovered_port (adbd listens on a port the rules do not cover, so the box is not fenced), adbd_away (soft: the local ADB client found no adbd, a session open retries at once), local_locked_out (hard: adbd listens but the launcher's own local client is refused by the loaded rules, a reboot clears it), v6_failed (hard: the IPv6 half failed, the IPv4 half is in place), remove_failed (soft: off could not remove everything), port_conflict and bad_params (the rule parameters were refused); absent when there is none",
-        "failure": "String: hard (no try before the next boot) | soft (next try after 5 minutes); only with state failed",
+        "reason": "String: why, for example not_provisioned, no_root_route, unsupported_route, no_su, no_iptables, no_match, lock_busy, root_timeout, canary_missing_after_apply (the canaries read right after an apply still show a half gone; three such applies in a row make it a hard failure for the boot), foreign_session, bad_setting (unknown adb_firewall value, state kept), uncovered_port (adbd listens on a port the rules do not cover, so the box is not fenced), adbd_away (soft: the local ADB client found no adbd; a run started by a session open looks at the local client afresh and tries again at the next one-minute tick, any other run after 5 minutes), local_locked_out (hard: set only when a fresh connect of the launcher to the adbd port on 127.0.0.1 was refused while /proc/net/tcp shows the port listening and the loaded rules were applied this boot; when /proc cannot be read the failure stays adbd_away; a reboot clears it), v6_failed (hard: the IPv6 half failed for any reason other than a missing table, the IPv4 half is in place), v6_unavailable (not a failure: the kernel has no IPv6 filter table, so only the IPv4 half is loaded; with state applied or watching; the IPv4 canaries alone decide whether the box is fenced and it does not count toward hardFailureBoots), remove_failed (soft: off could not remove everything; the third failed remove in a row is hard for the boot), port_conflict and bad_params (the rule parameters were refused); absent when there is none",
+        "failure": "String: hard (no try before the next boot) | soft (next try after 5 minutes, after one minute for adbd_away of a session run); only with state failed",
         "appliedAfterMs": "long: milliseconds from boot to the first apply (or the first sight of the rules) of this boot; absent before it",
         "reapplies": "int: re-applies since boot",
         "hardFailureBoots": "int: boots in a row with a hard failure; 3 means the fence is taken as impossible on this box"
@@ -672,7 +672,8 @@
         "portState": "String: proven | answersUnproven | notListening",
         "wirelessDebugging": "boolean: wireless debugging is the open way in",
         "extended": "boolean: true when a session was already open and only its expiry moved",
-        "openedBy": "String: actor of the command that first opened the session; present when extended"
+        "openedBy": "String: actor of the command that first opened the session; present when extended",
+        "fence": "String: pending, only when the adbd port restriction (setting adb_firewall) had not finished within 10 seconds of adbd answering; its own launcher.adb.fence event follows when it is done; absent otherwise"
       },
       "example": {
         "source": "hmdm-launcher",

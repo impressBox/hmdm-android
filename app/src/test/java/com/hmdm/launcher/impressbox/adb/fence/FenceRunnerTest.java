@@ -126,6 +126,7 @@ public class FenceRunnerTest {
             runnerRequests++;
             return (line, timeout) -> {
                 commands.add(line);
+                order.add("command");
                 flagAtRun.add(new FenceStore(stateFile).load().rulesApplied);
                 ShellRunner.Result r = responder != null ? responder.apply(line) : result;
                 if (flip && r.exit == 0) {
@@ -134,6 +135,24 @@ public class FenceRunnerTest {
                 }
                 return r;
             };
+        }
+
+        int freshCalls;
+        /** The order of "fresh" and "command" calls, to show the fresh look comes first. */
+        final List<String> order = new ArrayList<>();
+        CanaryResult connectResult = CanaryResult.UNKNOWN;
+        final List<Integer> connects = new ArrayList<>();
+
+        @Override
+        public void freshLocalAdb() {
+            freshCalls++;
+            order.add("fresh");
+        }
+
+        @Override
+        public CanaryResult connectLocal(int port) {
+            connects.add(port);
+            return connectResult;
         }
 
         @Override
@@ -632,10 +651,12 @@ public class FenceRunnerTest {
         // a reinstall gave the launcher a new uid: the old chain refuses the new local client, adbd listens
         host.uid = 10124;
         host.tables = new String[]{TABLE_HEADER + listenLine(5555, 2000), ""};
+        host.connectResult = CanaryResult.REFUSED;
         host.responder = line -> new ShellRunner.Result(255, "local adb: UNREACHABLE", false);
         runAll(runner, 1);
         assertEquals(FenceState.FAILED, runner.machine().state());
         assertEquals("local_locked_out", runner.machine().reason());
+        assertEquals(Arrays.asList(5555), host.connects);
         assertEquals("hard", runner.machine().failure());
         assertEquals("local_locked_out", host.payloads.get(host.payloads.size() - 1).get("reason"));
         int n = host.commands.size();
@@ -761,5 +782,189 @@ public class FenceRunnerTest {
         store.markProvisioned();
         runAll(runner, 5);
         assertEquals(0, host.envCalls);
+    }
+
+    // ---- R4.3a4
+
+    @Test
+    public void aSessionRunLooksAtTheLocalAdbClientAfreshBeforeRoot() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        store.markProvisioned();
+        host.now += MIN;
+        runner.run(FenceRunner.Trigger.SESSION);
+        assertEquals(1, host.freshCalls);
+        assertEquals(Arrays.asList("fresh", "command"), host.order);
+    }
+
+    @Test
+    public void otherTriggersDoNotForceAFreshLocalAdbLook() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        store.markProvisioned();
+        runAll(runner, 1);
+        assertEquals(0, host.freshCalls);
+        assertEquals(1, host.commands.size());
+    }
+
+    @Test
+    public void aSessionRunThatFoundNoAdbdIsTriedAgainAtTheNextTickNotInFiveMinutes() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        host.result = new ShellRunner.Result(255, "local adb: UNREACHABLE", false);
+        store.markProvisioned();
+        host.now += MIN;
+        runner.run(FenceRunner.Trigger.SESSION);
+        assertEquals("adbd_away", runner.machine().reason());
+        assertEquals(1, host.commands.size());
+        host.result = new ShellRunner.Result(0, "", false);
+        host.now += 30_000;
+        runner.run(FenceRunner.Trigger.TICK);
+        assertEquals(1, host.commands.size());
+        host.now += 30_000;
+        runner.run(FenceRunner.Trigger.TICK);
+        assertEquals(2, host.commands.size());
+        assertEquals(FenceState.APPLIED, runner.machine().state());
+    }
+
+    @Test
+    public void adbdAwayStaysSoftWhenTheFreshConnectIsNotRefused() {
+        startOn("on");
+        host.uid = 10124;
+        host.tables = new String[]{TABLE_HEADER + listenLine(5555, 2000), ""};
+        host.responder = line -> new ShellRunner.Result(255, "local adb: UNREACHABLE", false);
+        // accepted: adbd answers the connect, the failure was something else; unknown: a timeout proves nothing
+        for (CanaryResult r : new CanaryResult[]{CanaryResult.ACCEPTED, CanaryResult.UNKNOWN}) {
+            host.connectResult = r;
+            runAll(runner, 1);
+            assertEquals("adbd_away", runner.machine().reason());
+            assertEquals("soft", runner.machine().failure());
+            runAll(runner, 5);
+        }
+    }
+
+    @Test
+    public void adbdAwayStaysSoftWhenProcCannotBeRead() {
+        startOn("on");
+        host.uid = 10124;
+        host.connectResult = CanaryResult.REFUSED;
+        host.tables = new String[]{null, null};
+        host.responder = line -> new ShellRunner.Result(255, "local adb: UNREACHABLE", false);
+        runAll(runner, 1);
+        assertEquals("adbd_away", runner.machine().reason());
+        assertEquals("soft", runner.machine().failure());
+        assertTrue(host.connects.isEmpty());
+    }
+
+    @Test
+    public void aRefusedConnectToAPortThatIsNotListeningIsNotLockedOut() {
+        startOn("on");
+        host.uid = 10124;
+        host.connectResult = CanaryResult.REFUSED;
+        // readable, but adbd is not in LISTEN: plain adbd_away (a closed adbd refuses too)
+        host.tables = new String[]{TABLE_HEADER, ""};
+        host.responder = line -> new ShellRunner.Result(255, "local adb: UNREACHABLE", false);
+        runAll(runner, 1);
+        assertEquals("adbd_away", runner.machine().reason());
+        assertTrue(host.connects.isEmpty());
+    }
+
+    @Test
+    public void aMissingIpv6TableMakesTheV4HalfTheFenceWithoutAFailure() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        host.responder = line -> {
+            // v4 is loaded, the v6 half is not: its canary still accepts
+            canaries.answer = new Canaries(CanaryResult.REFUSED, CanaryResult.REFUSED, CanaryResult.ACCEPTED);
+            return new ShellRunner.Result(1, "ibx_v4_done\nip6tables-restore v1.8 (legacy): can't initialize ip6tables "
+                    + "table `filter': Table does not exist (do you need to insmod?)", false);
+        };
+        store.markProvisioned();
+        runAll(runner, 1);
+        assertEquals(FenceState.APPLIED, runner.machine().state());
+        assertEquals("v6_unavailable", runner.machine().reason());
+        assertNull(runner.machine().failure());
+        assertEquals(0, runner.machine().hardFailureBoots());
+        assertTrue(runner.machine().fencePossible());
+        assertEquals("v6_unavailable", host.payloads.get(host.payloads.size() - 1).get("reason"));
+        runAll(runner, 10);
+        assertEquals("no more root runs while the v4 canaries refuse", 1, host.commands.size());
+        assertTrue(runner.machine().fenced());
+    }
+
+    @Test
+    public void anyOtherIpv6FailureIsStillHardV6Failed() {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        host.result = new ShellRunner.Result(1, "ibx_v4_done\nip6tables-restore: line 3 failed", false);
+        store.markProvisioned();
+        runAll(runner, 1);
+        assertEquals("v6_failed", runner.machine().reason());
+        assertEquals("hard", runner.machine().failure());
+        assertEquals(1, runner.machine().hardFailureBoots());
+    }
+
+    @Test
+    public void threeFailedRemovesEndInHardRemoveFailed() {
+        startOn("on");
+        host.settings = FenceSettings.parse("off", "su", null, null);
+        host.result = new ShellRunner.Result(1, "ibx_remove_incomplete", false);
+        host.responder = null;
+        int before = host.commands.size();
+        runAll(runner, 1);
+        runAll(runner, 5);
+        runAll(runner, 5);
+        assertEquals(before + 3, host.commands.size());
+        assertEquals("remove_failed", runner.machine().reason());
+        assertEquals("hard", runner.machine().failure());
+        runAll(runner, 30);
+        assertEquals(before + 3, host.commands.size());
+    }
+
+    @Test
+    public void snapshotIsAnImmutableCopyThatNeverWaitsForARun() throws Exception {
+        host.settings = FenceSettings.parse("on", "su", null, null);
+        store.markProvisioned();
+        runAll(runner, 1);
+        Map<String, Object> snap = runner.snapshot();
+        assertNotNull(snap);
+        assertEquals("applied", snap.get("state"));
+        try {
+            snap.put("x", 1);
+            org.junit.Assert.fail("the snapshot must be read-only");
+        } catch (UnsupportedOperationException expected) {
+            // fine
+        }
+        // a run that never returns (its host call blocks): snapshot still answers at once, another run gives up
+        final java.util.concurrent.CountDownLatch inside = new java.util.concurrent.CountDownLatch(1);
+        final java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
+        FakeHost blocking = new FakeHost() {
+            @Override
+            public FenceSettings settings() {
+                inside.countDown();
+                try {
+                    release.await(20, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return super.settings();
+            }
+        };
+        final FenceRunner r = new FenceRunner(blocking, new FenceStore(new File(tmp.getRoot(), "b.txt")),
+                new FakeCanaries());
+        r.lockWaitMs(200);
+        java.util.concurrent.ExecutorService ex = java.util.concurrent.Executors.newCachedThreadPool(run -> {
+            Thread t = new Thread(run);
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            java.util.concurrent.Future<?> stuck = ex.submit(() -> r.run(FenceRunner.Trigger.TICK));
+            assertTrue(inside.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertNull("fence is off and nothing loaded: null, and no waiting", ex.submit(r::snapshot).get(2,
+                    java.util.concurrent.TimeUnit.SECONDS));
+            long t0 = System.nanoTime();
+            assertNull(ex.submit(() -> r.run(FenceRunner.Trigger.TICK)).get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue("gave up after the lock wait", (System.nanoTime() - t0) / 1_000_000L < 4_000);
+            assertFalse(stuck.isDone());
+        } finally {
+            release.countDown();
+            ex.shutdownNow();
+        }
     }
 }

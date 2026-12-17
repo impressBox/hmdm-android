@@ -41,6 +41,15 @@ public final class Canaries {
         return v4in == CanaryResult.ACCEPTED || v4out == CanaryResult.ACCEPTED || v6in == CanaryResult.ACCEPTED;
     }
 
+    /** The IPv4 halves only (the IPv6 filter table is not in the kernel, so the IPv6 canary says nothing). */
+    public boolean fencedV4() {
+        return v4in == CanaryResult.REFUSED && v4out == CanaryResult.REFUSED;
+    }
+
+    public boolean anyMissingV4() {
+        return v4in == CanaryResult.ACCEPTED || v4out == CanaryResult.ACCEPTED;
+    }
+
     @Override
     public boolean equals(Object o) {
         return o instanceof Canaries && ((Canaries) o).v4in == v4in && ((Canaries) o).v4out == v4out

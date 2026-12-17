@@ -44,6 +44,12 @@ public final class SuRootExecutor implements RootExecutor {
         return classify(r);
     }
 
+    /** The tool could not initialise the IPv6 filter table at all (the table is not in the kernel). Any other IPv6 failure is not this. */
+    static boolean v6TableMissing(String lowerOutput) {
+        return lowerOutput.contains("can't initialize ip6tables table")
+                || lowerOutput.contains("cannot initialize ip6tables table");
+    }
+
     static String commandLine(String script) {
         return "su -c '" + script.replace("'", "'\\''") + "'";
     }
@@ -61,6 +67,10 @@ public final class SuRootExecutor implements RootExecutor {
             return RootOutcome.soft("lock_busy");
         }
         if (o.contains(FenceRules.V4_DONE)) {
+            if (v6TableMissing(o)) {
+                // the kernel has no IPv6 filter table: nothing to load there, the IPv4 half is the fence
+                return RootOutcome.okV6Unavailable();
+            }
             // the IPv4 half is in place; the script stopped in the IPv6 half
             return RootOutcome.hard("v6_failed");
         }

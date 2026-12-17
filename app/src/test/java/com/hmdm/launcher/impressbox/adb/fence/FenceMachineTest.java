@@ -710,4 +710,135 @@ public class FenceMachineTest {
         m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.ok(), now);
         return m;
     }
+
+    // ---- R4.3a4
+
+    @Test
+    public void r4a_aSessionRunThatFoundNoAdbdTriesAgainAtTheNextTick() {
+        FenceMachine m = new FenceMachine();
+        FenceMachine.Inputs session = inFp(on("su"), null, 1, "on|A").session(true);
+        assertEquals(FenceMachine.Action.APPLY, m.tick(session, 0).action);
+        FenceMachine.Decision d = m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.soft("adbd_away"), 0, false);
+        assertEquals("adbd_away", d.reason);
+        assertEquals(FenceMachine.Action.WAIT, m.tick(inFp(on("su"), null, 1, "on|A"), 30_000).action);
+        assertEquals(FenceMachine.Action.APPLY, m.tick(inFp(on("su"), null, 1, "on|A"), 60_000).action);
+    }
+
+    @Test
+    public void r4a_aTickRunThatFoundNoAdbdStillWaitsFiveMinutes() {
+        FenceMachine m = new FenceMachine();
+        assertEquals(FenceMachine.Action.APPLY, m.tick(inFp(on("su"), null, 1, "on|A"), 0).action);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.soft("adbd_away"), 0, false);
+        assertEquals(FenceMachine.Action.WAIT, m.tick(inFp(on("su"), null, 1, "on|A"), 2 * MIN).action);
+        assertEquals(FenceMachine.Action.APPLY, m.tick(inFp(on("su"), null, 1, "on|A"), 5 * MIN).action);
+    }
+
+    @Test
+    public void r4a_otherSoftFailuresOfASessionRunKeepTheFiveMinutePause() {
+        FenceMachine m = new FenceMachine();
+        m.tick(inFp(on("su"), null, 1, "on|A").session(true), 0);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.soft("lock_busy"), 0, false);
+        assertEquals(FenceMachine.Action.WAIT, m.tick(inFp(on("su"), null, 1, "on|A"), 2 * MIN).action);
+    }
+
+    @Test
+    public void r4a_threeFailedRemovesInARowAreAHardRemoveFailedForTheBoot() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        FenceSettings off = FenceSettings.parse("off", "su", null, null);
+        long t = MIN;
+        for (int i = 1; i <= 2; i++) {
+            assertEquals(FenceMachine.Action.REMOVE, m.tick(in(off, true, null, 1), t).action);
+            FenceMachine.Decision d = m.onRootResult(FenceMachine.Action.REMOVE, RootOutcome.soft("remove_failed"), t);
+            assertEquals("soft", d.failure);
+            t += 5 * MIN;
+        }
+        assertEquals(FenceMachine.Action.REMOVE, m.tick(in(off, true, null, 1), t).action);
+        FenceMachine.Decision d = m.onRootResult(FenceMachine.Action.REMOVE, RootOutcome.soft("remove_failed"), t);
+        assertEquals("remove_failed", d.reason);
+        assertEquals("hard", d.failure);
+        assertEquals(FenceMachine.Action.WAIT, m.tick(in(off, true, null, 1), t + 60 * MIN).action);
+        assertTrue("the flag stays: the rules may still be loaded", m.persisted().rulesApplied);
+        // a reboot clears the rules and the block
+        assertEquals(FenceMachine.Action.NONE, m.tick(in(off, true, null, 2), t + 61 * MIN).action);
+        assertFalse(m.persisted().rulesApplied);
+    }
+
+    @Test
+    public void r4a_aGoodRemoveInBetweenResetsTheRemoveStreakAndAdbdAwayIsNotCounted() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        FenceSettings off = FenceSettings.parse("off", "su", null, null);
+        long t = MIN;
+        for (int i = 0; i < 5; i++) {
+            m.tick(in(off, true, null, 1), t);
+            m.onRootResult(FenceMachine.Action.REMOVE, RootOutcome.soft("adbd_away"), t, false);
+            t += 5 * MIN;
+        }
+        assertEquals("soft", m.failure());
+        assertEquals(FenceMachine.Action.REMOVE, m.tick(in(off, true, null, 1), t).action);
+    }
+
+    private static FenceMachine v6Unavailable() {
+        FenceMachine m = new FenceMachine();
+        assertEquals(FenceMachine.Action.APPLY, m.tick(inFp(on("su"), null, 1, "on|A"), 0).action);
+        FenceMachine.Decision d = m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.okV6Unavailable(), 0);
+        assertState(FenceState.APPLIED, d);
+        assertEquals("v6_unavailable", d.reason);
+        assertNull(d.failure);
+        return m;
+    }
+
+    @Test
+    public void r4a_noV6TableIsAnInformationalReasonAndNotAFailure() {
+        FenceMachine m = v6Unavailable();
+        assertEquals(0, m.hardFailureBoots());
+        assertTrue(m.fencePossible());
+        FenceMachine.Decision post = m.onPostApply(c(R, R, A), 1);
+        assertState(FenceState.APPLIED, post);
+        assertEquals("v6_unavailable", post.reason);
+    }
+
+    @Test
+    public void r4a_withNoV6TableTheV4CanariesAloneMakeItFencedAndNoRootIsAsked() {
+        FenceMachine m = v6Unavailable();
+        for (int i = 1; i <= 5; i++) {
+            FenceMachine.Decision d = m.tick(inFp(on("su"), c(R, R, A), 1, "on|A"), i * MIN);
+            assertEquals(FenceMachine.Action.NONE, d.action);
+            assertState(FenceState.APPLIED, d);
+        }
+        assertTrue(m.fenced());
+    }
+
+    @Test
+    public void r4a_withNoV6TableAV4HalfThatIsGoneStillAppliesAgain() {
+        FenceMachine m = v6Unavailable();
+        assertEquals(FenceMachine.Action.APPLY, m.tick(inFp(on("su"), c(A, R, A), 1, "on|A"), 10 * MIN).action);
+    }
+
+    @Test
+    public void r4a_theNoV6TableMemoryEndsWithTheBoot() {
+        FenceMachine m = v6Unavailable();
+        // boot 2: the first apply is asked again, and a v6 canary that accepts counts as a missing half again
+        assertEquals(FenceMachine.Action.APPLY, m.tick(inFp(on("su"), c(R, R, A), 2, "on|A"), 20 * MIN).action);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.ok(), 20 * MIN);
+        assertEquals(FenceMachine.Action.NONE, m.tick(inFp(on("su"), Canaries.allRefused(), 2, "on|A"), 21 * MIN).action);
+        assertNull(m.reason());
+    }
+
+    @Test
+    public void r4a_aV6FailureThatIsNotAMissingTableStaysHardAndCounts() {
+        FenceMachine m = new FenceMachine();
+        m.tick(inFp(on("su"), null, 1, "on|A"), 0);
+        m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.hard("v6_failed"), 0);
+        assertEquals("v6_failed", m.reason());
+        assertEquals(1, m.hardFailureBoots());
+    }
+
+    @Test
+    public void r4a_aFreshRefusalIsNeededForLocalLockedOutTheCallersFlagIsTheOnlyInput() {
+        FenceMachine m = appliedWith(on("su"), 1, "on|A");
+        m.tick(inFp(on("su"), Canaries.allRefused(), 1, "on|uid2"), MIN);
+        // the 3-argument form means "not refused": a soft adbd_away only
+        FenceMachine.Decision d = m.onRootResult(FenceMachine.Action.APPLY, RootOutcome.soft("adbd_away"), MIN);
+        assertEquals("adbd_away", d.reason);
+    }
 }

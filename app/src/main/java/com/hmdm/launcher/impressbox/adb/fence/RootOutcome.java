@@ -19,6 +19,8 @@ package com.hmdm.launcher.impressbox.adb.fence;
 public final class RootOutcome {
     public enum Kind { OK, SOFT, HARD }
 
+    public static final String V6_UNAVAILABLE = "v6_unavailable";
+
     public final Kind kind;
     /** Short code: no_root_route, unsupported_route, no_su, no_iptables, no_match, lock_busy, root_timeout, ... */
     public final String reason;
@@ -30,6 +32,18 @@ public final class RootOutcome {
 
     public static RootOutcome ok() {
         return new RootOutcome(Kind.OK, null);
+    }
+
+    /**
+     * The apply worked for IPv4 and the kernel has no IPv6 filter table, so the IPv6 half cannot be loaded. A success for
+     * the machine (the IPv4 half is the fence), with the reason {@link #V6_UNAVAILABLE} to say so.
+     */
+    public static RootOutcome okV6Unavailable() {
+        return new RootOutcome(Kind.OK, V6_UNAVAILABLE);
+    }
+
+    public boolean isV6Unavailable() {
+        return kind == Kind.OK && V6_UNAVAILABLE.equals(reason);
     }
 
     public static RootOutcome soft(String reason) {
