@@ -397,7 +397,7 @@
         "kiosk": "boolean: kiosk (lock task) mode is on",
         "player": "Object: pkg String; installed boolean; enabled boolean; version String; running boolean (absent when unknown)",
         "vpn": "Object: enabled boolean; state String down | up | connecting | notEnrolled; address String (absent before enrolment); handshakeAgeSec long (absent when there never was one); alwaysOn boolean",
-        "adb": "Object: adbMode String keep | on_demand | off; adbEnabled boolean; tcpPort int (5555 only when adbd is proven on TCP, else 0); tcpPortState String proven | answersUnproven | notListening (answersUnproven: something answers on 5555 but the launcher key is not yet authorised, so it is not proved to be adbd); wirelessDebugging boolean; sessionOpen boolean; expiresAt long UTC seconds (present while a session is open); publicKey String, the launcher's own ADB public key as an adb_keys line (public half only; absent when it could not be made); exposure Object (ADB exposure self-report, measured at most every 30 minutes, see launcher.adb.exposure): loopback String closed | key | none | unknown (the first reply of 127.0.0.1:5555 to a CNXN: closed = refused, key = adbd asks for a key, none = adbd answers without a key, unknown = no answer in time or not ADB); addresses Array of {iface, kind, address, state} for every own non-loopback IPv4 address that is up (same states; the box connects to its own address, which is routed over lo, so state says what adbd binds to and how it answers, not whether a firewall lets other hosts in; a later field filter is reserved for packet-filter state); interfaces Array of {name, kind ethernet | wifi | ap | usb | vpn | cellular | bluetooth | wifi-direct | other, up, ipv4}; buildType String; debuggable boolean (ro.debuggable, absent when not readable); adbEnabled boolean; suPresent boolean (a su binary in the usual places; never run); measuredAt long UTC seconds; port int",
+        "adb": "Object: adbMode String keep | on_demand | off; adbEnabled boolean; tcpPort int (5555 only when adbd is proven on TCP, else 0); tcpPortState String proven | answersUnproven | notListening (answersUnproven: something answers on 5555 but the launcher key is not yet authorised, so it is not proved to be adbd); wirelessDebugging boolean; sessionOpen boolean; expiresAt long UTC seconds (present while a session is open); publicKey String, the launcher's own ADB public key as an adb_keys line (public half only; absent when it could not be made); exposure Object (ADB exposure self-report, measured at most every 30 minutes, see launcher.adb.exposure): loopback String closed | key | none | unknown (the first reply of 127.0.0.1:5555 to a CNXN: closed = refused, key = adbd asks for a key, none = adbd answers without a key, unknown = no answer in time or not ADB); addresses Array of {iface, kind, address, state} for every own non-loopback IPv4 address that is up (same states; the box connects to its own address, which is routed over lo, so state says what adbd binds to and how it answers, not whether a firewall lets other hosts in; a later field filter is reserved for packet-filter state); interfaces Array of {name, kind ethernet | wifi | ap | usb | vpn | cellular | bluetooth | wifi-direct | other, up, ipv4}; buildType String; debuggable boolean (ro.debuggable, absent when not readable); adbEnabled boolean; suPresent boolean (a su binary in the usual places; never run); measuredAt long UTC seconds; port int; fence Object (only when adb_firewall is not off or rules were loaded: the same fields as the payload of launcher.adb.fence, see there)",
         "storage": "Object: freeBytes long; totalBytes long (the data partition)",
         "memory": "Object: availBytes long; totalBytes long; low boolean",
         "network": "Object: type String ethernet | wifi | cellular | none; validated boolean",
@@ -626,6 +626,38 @@
         },
         "timestamp": "12-14 10:01:40.000",
         "ts": 1797235300000
+      }
+    },
+    "launcher.adb.fence": {
+      "when": "The packet-filter restriction of the adbd TCP port (loopback and the VPN only; setting adb_firewall) changed state, or its reason changed. Nothing is sent while adb_firewall is off (the default) and no rules were ever loaded. The canaries are local connects read without root: refused = the rule of that half is loaded, accepted = it is gone, unknown = could not be tested.",
+      "severity": "info; warn for failed and missing_deferred",
+      "payload": {
+        "state": "String: off | watching | applied | reapplied | missing_deferred | failed (watching: rules loaded but nothing refused; missing_deferred: a half is gone and the re-apply waits for a live connection, at most 30 minutes)",
+        "mode": "String: off | watch | on, the adb_firewall setting",
+        "route": "String: none | su | adbd_root, the adb_root_route setting",
+        "canaries": "Object: v4in, v4out, v6in, each refused | accepted | unknown; absent before the first check",
+        "reason": "String: why, for example not_provisioned, no_root_route, unsupported_route, no_su, no_iptables, no_match, lock_busy, root_timeout, canary_missing_after_apply, foreign_session; absent when there is none",
+        "failure": "String: hard (no try before the next boot) | soft (next try after 5 minutes); only with state failed",
+        "appliedAfterMs": "long: milliseconds from boot to the first apply (or the first sight of the rules) of this boot; absent before it",
+        "reapplies": "int: re-applies since boot",
+        "hardFailureBoots": "int: boots in a row with a hard failure; 3 means the fence is taken as impossible on this box"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 131,
+        "severity": "info",
+        "message": "adb fence: applied",
+        "action": {
+          "type": "launcher.adb.fence",
+          "payload": "{\"v\":1,\"state\":\"applied\",\"mode\":\"on\",\"route\":\"su\",\"canaries\":{\"v4in\":\"refused\",\"v4out\":\"refused\",\"v6in\":\"refused\"},\"appliedAfterMs\":41250,\"reapplies\":0,\"hardFailureBoots\":0}"
+        },
+        "timestamp": "12-14 11:20:00.000",
+        "ts": 1797240000000
       }
     },
     "launcher.adb.session.opened": {

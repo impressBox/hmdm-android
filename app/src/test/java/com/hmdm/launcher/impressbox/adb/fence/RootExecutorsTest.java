@@ -1,0 +1,114 @@
+/*
+ * Copyright (C) 2026 impressBox
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.hmdm.launcher.impressbox.adb.fence;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import org.junit.Test;
+
+public class RootExecutorsTest {
+
+    private static final class Fake implements ShellRunner {
+        final Result result;
+        String last;
+        int calls;
+
+        Fake(Result r) {
+            this.result = r;
+        }
+
+        @Override
+        public Result run(String commandLine, long timeoutMs) {
+            calls++;
+            last = commandLine;
+            return result;
+        }
+    }
+
+    private static RootOutcome su(int exit, String out, boolean timedOut) {
+        return new SuRootExecutor(new Fake(new ShellRunner.Result(exit, out, timedOut))).run("true", 1000);
+    }
+
+    @Test
+    public void scriptTravelsAsOneQuotedArgument() {
+        Fake f = new Fake(new ShellRunner.Result(0, "", false));
+        new SuRootExecutor(f).run("a <<'X'\nb\nX\n", 5000);
+        assertEquals("su -c 'a <<'\\''X'\\''\nb\nX\n'", f.last);
+        assertEquals(1, f.calls);
+    }
+
+    @Test
+    public void exitZeroIsOk() {
+        assertEquals(RootOutcome.Kind.OK, su(0, "", false).kind);
+        assertNull(su(0, "", false).reason);
+    }
+
+    @Test
+    public void outcomesAreClassified() {
+        assertEquals("root_timeout", su(-1, "", true).reason);
+        assertEquals(RootOutcome.Kind.SOFT, su(-1, "", true).kind);
+        assertEquals("lock_busy", su(4, "Another app is currently holding the xtables lock", false).reason);
+        assertEquals(RootOutcome.Kind.SOFT, su(4, "Resource temporarily unavailable", false).kind);
+        assertEquals("no_match", su(2, "iptables v1.8: Couldn't load match `owner':No such file", false).reason);
+        assertEquals(RootOutcome.Kind.HARD, su(1, "iptables: No chain/target/match by that name.", false).kind);
+        assertEquals("no_iptables", su(127, "sh: iptables-restore: not found", false).reason);
+        assertEquals("no_su", su(127, "su: not found", false).reason);
+        assertEquals("no_su", su(126, "", false).reason);
+        assertEquals("su_denied", su(1, "su: Permission denied", false).reason);
+        assertEquals("root_command_failed", su(1, "something else", false).reason);
+        assertEquals(RootOutcome.Kind.SOFT, su(1, "something else", false).kind);
+    }
+
+    @Test
+    public void aThrowingRunnerIsASoftFailure() {
+        RootOutcome o = new SuRootExecutor(new ShellRunner() {
+            @Override
+            public Result run(String commandLine, long timeoutMs) {
+                throw new IllegalStateException("x");
+            }
+        }).run("true", 1000);
+        assertEquals(RootOutcome.Kind.SOFT, o.kind);
+    }
+
+    @Test
+    public void adbdRootReportsUnsupportedAndTouchesNothing() {
+        Fake f = new Fake(new ShellRunner.Result(0, "", false));
+        RootExecutor e = RootRoutes.forRoute(RootRoute.ADBD_ROOT, f);
+        RootOutcome o = e.run("true", 1000);
+        assertEquals(RootOutcome.Kind.HARD, o.kind);
+        assertEquals("unsupported_route", o.reason);
+        assertEquals("adbd_root", e.route());
+        assertEquals(0, f.calls);
+    }
+
+    @Test
+    public void noneHasNoWayToRoot() {
+        Fake f = new Fake(new ShellRunner.Result(0, "", false));
+        RootExecutor e = RootRoutes.forRoute(RootRoute.NONE, f);
+        assertEquals("no_root_route", e.run("true", 1000).reason);
+        assertEquals("none", e.route());
+        assertEquals(0, f.calls);
+    }
+
+    @Test
+    public void suRouteIsPickedOnlyForSu() {
+        Fake f = new Fake(new ShellRunner.Result(0, "", false));
+        assertTrue(RootRoutes.forRoute(RootRoute.SU, f) instanceof SuRootExecutor);
+        assertEquals("su", RootRoutes.forRoute(RootRoute.SU, f).route());
+    }
+}

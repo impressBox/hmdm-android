@@ -96,7 +96,7 @@ without the MDM server's log rules. DEBUG goes out only while `elk_debug` is on.
 | `launcher.app.removed` | Application uninstalled | `pkg`, `version` |
 | `launcher.app.failed` | Each failed attempt | `pkg`, `operation`, `stage`, `targetVersion`, `reason`, `attempt` |
 | `launcher.push.received` | Every push message | `messageType`, `payloadBytes`, `handled`; never the payload |
-| `launcher.status` | Every 15 minutes and after boot | `bootEpoch`, `buildKind`, `deviceIdSource`, `player`, `vpn`, `adb` (with `adb.exposure`), `storage`, `memory`, `level`, `permissions`, `homePackage`, `foregroundPackage`, `mdm`, `firstAid`, `queue` |
+| `launcher.status` | Every 15 minutes and after boot | `bootEpoch`, `buildKind`, `deviceIdSource`, `player`, `vpn`, `adb` (with `adb.exposure` and, when `adb_firewall` is not off, `adb.fence`), `storage`, `memory`, `level`, `permissions`, `homePackage`, `foregroundPackage`, `mdm`, `firstAid`, `queue` |
 | `launcher.vpn.enrolled` | Each enrolment result | `ok`, `address`, `publicKey`, `reason`, `attempt` |
 | `launcher.vpn.up` | Tunnel down → up | `address`, `alwaysOn`, `trigger`, `downForSec` |
 | `launcher.vpn.down` | Tunnel up → down | `reason`, `upForSec` |
@@ -104,6 +104,7 @@ without the MDM server's log rules. DEBUG goes out only while `elk_debug` is on.
 | `launcher.vpn.alwaysOn` | Always-on VPN set or cleared | `enabled`, `ok` |
 | `launcher.adb.state` | ADB changed, whoever did it; once after boot | `adbEnabled`, `tcpPort`, `wirelessDebugging`, `adbMode`, `previous`, `reason`, `actor`, `silentSec` |
 | `launcher.adb.exposure` | The ADB exposure report changed (answer of port 5555 on loopback and each own address: `closed` / `key` / `none` / `unknown`; interfaces; build type; `su` presence); first measurement after start | `loopback`, `addresses`, `interfaces`, `buildType`, `debuggable`, `adbEnabled`, `suPresent`, `previous` |
+| `launcher.adb.fence` | The state or the reason of the adbd port restriction changed (setting `adb_firewall`, default off; nothing is sent while it is off and no rules were loaded) | `state` (`off` / `watching` / `applied` / `reapplied` / `missing_deferred` / `failed`), `mode`, `route`, `canaries` (`v4in`, `v4out`, `v6in`), `reason`, `failure`, `appliedAfterMs`, `reapplies`, `hardFailureBoots` |
 | `launcher.adb.session.opened` | `adbSession` opened ADB or moved the expiry | `cmdId`, `actor`, `minutes`, `expiresAt`, `extended` |
 | `launcher.adb.session.closed` | The session ended | `cmdId`, `actor`, `reason`, `closedBy`, `durationSec` |
 | `launcher.cmd.rejected` | A command envelope with an unknown key or a bad signature | `codeName`, `keyId`, `envelopeBytes`, `envelopeSha256`; nothing of the payload |
