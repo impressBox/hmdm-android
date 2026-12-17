@@ -66,7 +66,8 @@ public class FenceReportTest {
         ObjectNode example = (ObjectNode) mapper.readTree(type.get("example").get("action").get("payload").asText());
         example.remove("v");
         JsonNode actual = mapper.valueToTree(map);
-        assertEquals(example, actual);
+        // as text: a long and an int node of the same number are not equal as nodes
+        assertEquals(example.toString(), actual.toString());
         assertEquals(names(example), names(actual));
     }
 
