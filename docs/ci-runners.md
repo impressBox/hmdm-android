@@ -5,9 +5,10 @@ it with the impressbox release key, and keeps the APK:
 
 | Trigger                           | Result                                                                  |
 | --------------------------------- | ----------------------------------------------------------------------- |
-| push to any branch                | signed APK as a **workflow artifact** (30 days); unsigned `…-UNSIGNED.apk` while the secrets are missing |
-| Actions → Build APK → Run workflow | the same, for the branch you pick                                       |
-| tag `v*`                          | the same, and attached to the **GitHub Release** of the tag             |
+| push to master                    | signed APK as a **workflow artifact** (30 days), from the Environment `release` |
+| push to any other branch          | unsigned `…-UNSIGNED.apk` artifact, no secrets                          |
+| Actions → Build APK → Run workflow | unsigned build of the branch you pick, no secrets                       |
+| tag `v*`, `6.*`                   | signed, as for master, and attached to the **GitHub Release** of the tag |
 | pull request from a fork          | unsigned build without secrets (a compile check only)                   |
 
 Pull requests from branches of this repository are not built a second time: their pushes already
@@ -64,9 +65,13 @@ because a typo does not fail a job: it waits in the queue forever.
 
 ## Signing
 
-Repository → Settings → Secrets and variables → Actions.
+The signed build is the workflow job `release`. It runs only on master and release tags, after the
+`build` job (tests, unsigned build) passed, and uses the GitHub Environment `release`. The secrets below
+live in that Environment (Settings → Environments → release), which is open only to master and the
+release tags. Every other branch runs only the `build` job, which reads no secret. Variables stay at
+the repository level (Settings → Secrets and variables → Actions).
 
-**Secrets** (all required except the VPN one):
+**Secrets** of the Environment `release` (all required except the VPN one):
 
 | Secret                         | Value                                                                  |
 | ------------------------------ | ---------------------------------------------------------------------- |
@@ -86,8 +91,8 @@ The build checks the APK's certificate against the impressbox release certificat
 (`CN=com.impressbox`, SHA-256 `7b8a6724…1fb13e56`, written in the workflow) and fails on any other.
 The repository variable `IMPRESSBOX_CERT_SHA256` overrides it, should the key ever change.
 
-Without the secrets the build still runs, unsigned: the APK is named `…-UNSIGNED.apk`, a panel will
-not install it, and it is never attached to a release.
+The `build` job always builds unsigned: the APK is named `…-UNSIGNED.apk`, a panel will not install it,
+and it is never attached to a release. If the key secrets are missing, the `release` job fails.
 
 The keystore is written to the job's temporary directory, handed to Gradle through
 `ORG_GRADLE_PROJECT_*` environment variables (never a command line), deleted at the end of the
