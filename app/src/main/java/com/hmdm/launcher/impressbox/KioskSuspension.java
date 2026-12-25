@@ -21,6 +21,8 @@ import android.os.SystemClock;
 
 import com.hmdm.launcher.helper.SettingsHelper;
 
+import java.util.concurrent.atomic.AtomicLong;
+
 /**
  * Kiosk mode left on purpose (the code on the remote control, or the server's "exit kiosk" command).
  *
@@ -32,6 +34,7 @@ import com.hmdm.launcher.helper.SettingsHelper;
  *
  * It ends when:
  * - the code is typed again on the remote control (KioskExitCode),
+ * - the kiosk app is opened from the launcher's desktop (KioskRelock; kiosk_relock_on_open, default on),
  * - the time from the launcher app setting kiosk_exit_minutes runs out (default 30; 0 = until restart),
  * - the launcher restarts (the state is only kept in memory, so a reboot always brings the kiosk back).
  */
@@ -41,17 +44,18 @@ public class KioskSuspension {
     private static final long DEFAULT_MINUTES = 30;
 
     // elapsedRealtime() until which kiosk mode stays off; 0 = not suspended
-    private static volatile long until = 0;
+    private static final AtomicLong until = new AtomicLong(0);
 
     private KioskSuspension() {}
 
     public static boolean isActive() {
-        long u = until;
+        long u = until.get();
         if (u == 0) {
             return false;
         }
         if (SystemClock.elapsedRealtime() >= u) {
-            until = 0;
+            // Only the expired value is cleared: a suspension started meanwhile is kept
+            until.compareAndSet(u, 0);
             return false;
         }
         return true;
@@ -59,18 +63,22 @@ public class KioskSuspension {
 
     /** Starts the suspension; returns its length in ms (Long.MAX_VALUE = until restart). */
     public static long start(Context context) {
-        long minutes = getMinutes(context);
+        return startForMinutes(getMinutes(context));
+    }
+
+    /** Like start(), with the length given; 0 or less = until restart. */
+    public static long startForMinutes(long minutes) {
         if (minutes <= 0) {
-            until = Long.MAX_VALUE;
+            until.set(Long.MAX_VALUE);
             return Long.MAX_VALUE;
         }
         long ms = minutes * 60_000L;
-        until = SystemClock.elapsedRealtime() + ms;
+        until.set(SystemClock.elapsedRealtime() + ms);
         return ms;
     }
 
     public static void end() {
-        until = 0;
+        until.set(0);
     }
 
     public static long getMinutes(Context context) {

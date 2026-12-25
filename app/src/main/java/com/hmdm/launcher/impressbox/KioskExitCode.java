@@ -40,11 +40,12 @@ import com.hmdm.launcher.util.RemoteLogger;
  * KEYCODE_0..9 (some as NUMPAD_0..9) on practically every Android device; both are accepted.
  *
  * Typing the code does what the server's "exit kiosk" command does: kiosk mode is left and stays off (see
- * KioskSuspension) until the code is typed again, the kiosk_exit_minutes timeout (default 30) or a restart.
- * Every exit and return is written to the server log.
+ * KioskSuspension) until the code is typed again, the kiosk app is opened from the desktop (KioskRelock), the
+ * kiosk_exit_minutes timeout (default 30) or a restart. Every exit and return is written to the server log.
  *
  * Launcher app settings (server: Applications > launcher settings):
- * - kiosk_exit_code: the code, digits only; "off" or an empty value disables it (default BuildConfig.KIOSK_EXIT_CODE)
+ * - kiosk_exit_code: the code, 4 to 16 digits (KioskExitCodeRule; anything else is off, and the reason is written
+ *   to the server log); "off" or an empty value disables it (default BuildConfig.KIOSK_EXIT_CODE)
  * - log_key_codes: "true" writes every key code the device receives to the server log, to see what a new
  *   remote control sends
  */
@@ -52,15 +53,15 @@ public class KioskExitCode {
 
     /** Local broadcast handled by MainActivity: end the kiosk suspension (KioskSuspension) and go back to kiosk mode */
     public static final String ACTION_RESUME_KIOSK = "com.hmdm.launcher.impressbox.RESUME_KIOSK";
+    /** Optional String extra of ACTION_RESUME_KIOSK: what ended the suspension, for the server log */
+    public static final String EXTRA_RESUME_REASON = "reason";
 
     private static final String APP_SETTING_CODE = "kiosk_exit_code";
     private static final String APP_SETTING_LOG_KEYS = "log_key_codes";
-    // Digits typed further apart than this start a new code
-    private static final long MAX_GAP_MS = 3000;
-    private static final int MAX_CODE_LENGTH = 16;
 
-    private static final StringBuilder typed = new StringBuilder();
-    private static long lastDigitTime = 0;
+    private static final KioskExitCodeMatcher matcher = new KioskExitCodeMatcher();
+    // The last refused code reported to the server log (source and reason), so it is reported once, not per key
+    private static String reportedRefusal = null;
 
     private KioskExitCode() {}
 
@@ -95,17 +96,7 @@ public class KioskExitCode {
             return;
         }
 
-        long now = SystemClock.elapsedRealtime();
-        if (now - lastDigitTime > MAX_GAP_MS) {
-            typed.setLength(0);
-        }
-        lastDigitTime = now;
-        typed.append(digit);
-        if (typed.length() > MAX_CODE_LENGTH) {
-            typed.delete(0, typed.length() - MAX_CODE_LENGTH);
-        }
-        if (typed.toString().endsWith(code)) {
-            typed.setLength(0);
+        if (matcher.onDigit(digit, SystemClock.elapsedRealtime(), code)) {
             exitKiosk(context);
         }
     }
@@ -113,7 +104,8 @@ public class KioskExitCode {
     private static void exitKiosk(Context context) {
         if (KioskSuspension.isActive()) {
             // Typed again while kiosk mode is off: back to kiosk mode
-            RemoteLogger.log(context, Const.LOG_INFO, "Kiosk mode back on by the code typed on the remote control");
+            // MainActivity logs whether the lock task really started
+            RemoteLogger.log(context, Const.LOG_INFO, "Kiosk exit code typed again: resuming kiosk mode");
             LocalBroadcastManager.getInstance(context).sendBroadcast(new Intent(ACTION_RESUME_KIOSK));
             return;
         }
@@ -127,16 +119,28 @@ public class KioskExitCode {
         LocalBroadcastManager.getInstance(context).sendBroadcast(new Intent(Const.ACTION_EXIT_KIOSK));
     }
 
-    // The code from the launcher app settings, else the build default; null when disabled
+    // The code from the launcher app settings, else the build default; null when off or refused by the rule
     private static String getCode(Context context) {
-        String code = ServerSettings.get(context, APP_SETTING_CODE);
-        if (code == null) {
-            code = BuildConfig.KIOSK_EXIT_CODE;
+        String source = "launcher setting " + APP_SETTING_CODE;
+        String raw = ServerSettings.get(context, APP_SETTING_CODE);
+        if (raw == null) {
+            source = "build default";
+            raw = BuildConfig.KIOSK_EXIT_CODE;
         }
-        code = code.trim();
-        if (code.isEmpty() || "off".equalsIgnoreCase(code) || !code.matches("[0-9]{1," + MAX_CODE_LENGTH + "}")) {
+        String code = KioskExitCodeRule.normalize(raw);
+        if (code == null) {
             return null;
         }
+        String problem = KioskExitCodeRule.problem(code);
+        if (problem != null) {
+            String refusal = "Kiosk exit code from the " + source + " refused (" + problem + "): the code is off";
+            if (!refusal.equals(reportedRefusal)) {
+                reportedRefusal = refusal;
+                RemoteLogger.log(context, Const.LOG_WARN, refusal);
+            }
+            return null;
+        }
+        reportedRefusal = null;
         return code;
     }
 
