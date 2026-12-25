@@ -1271,6 +1271,11 @@ public class ConfigUpdater {
                     com.hmdm.launcher.impressbox.LauncherEvents.appInstallFailed(context, packageName, "install", msg, "config");
                     // Save failed install attempt to prevent next downloads
                     saveFailedAttempt(context, null, "", file.getAbsolutePath(), true, false);
+                    // impressBox: go on with the next application (this one is off the list). MainActivity does
+                    // that itself in onAppInstallError, a second call there would run two chains at once
+                    if (!(uiNotifier instanceof com.hmdm.launcher.ui.MainActivity)) {
+                        handler.post(() -> loadAndInstallApplications());
+                    }
                     /*
                     handler.post(new Runnable() {
                         @Override
