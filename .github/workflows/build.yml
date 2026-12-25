@@ -6,12 +6,13 @@ name: Build APK
 # on the build server (ci/runner/, docs/ci-runners.md) takes over when the repository variables
 # HMDM_BUILD_RUNNER=hmdm-build and HMDM_CI_RUNNER=hmdm-ci are set, with no change to this file.
 #
-#   push to master                         signed APK, kept as a workflow artifact for 30 days
-#   tag v*, 6.*                            the same, also attached to a GitHub Release for the tag
+#   push to master                         signed APK, kept only encrypted to ci/artifact-cert.pem (....apk.cms)
+#                                          as a workflow artifact for 30 days
+#   tag v*, 6.*                            the same, the encrypted file also attached to a GitHub Release
 #   any other branch, workflow_dispatch    unsigned build with the default values, named ...-UNSIGNED;
 #                                          no secret is read
 #   workflow_dispatch on                   the same, then a signed lab build after a reviewer's approval; the APK
-#     zilvaras/hmdm-parity                 is kept only encrypted to ci/artifact-cert.pem (....apk.cms)
+#     zilvaras/hmdm-parity                 is kept only encrypted, as above
 #   pull request from a fork               unsigned build without secrets (a compile check)
 #
 # Three jobs: "build" runs on every ref, has no environment and reads no secret. "release" (signed) runs
@@ -88,11 +89,10 @@ jobs:
           print(f"### Unit tests: {t} run, {f} failed, {e} errors, {s} skipped")
           PY
 
-      # Gradle's default values: no signing key, no secrets.
+      # Gradle's default values: no signing key, no secrets. This APK is a public artifact, so it gets no log
+      # server address either: its log uploader is off.
       - name: Build (unsigned)
         shell: bash
-        env:
-          ORG_GRADLE_PROJECT_impressboxElkUrl: ${{ vars.IMPRESSBOX_ELK_URL }}
         run: bash ./gradlew --no-daemon --stacktrace assembleImpressboxRelease
 
       - name: Check the APK
@@ -123,7 +123,7 @@ jobs:
             echo "| APK SHA-256 | \`$(cut -d' ' -f1 "out/$name.apk.sha256")\` |"
             echo "| runner | \`$RUNNER_NAME\` |"
             echo
-            echo "**Unsigned**: a panel will not install this. Signed builds come from master and release tags only (docs/ci-runners.md, Signing)."
+            echo "**Unsigned**: a panel will not install this. Signed builds come from the release and lab jobs only (docs/ci-runners.md, Signing)."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the APK
@@ -195,12 +195,12 @@ jobs:
       - name: Log server address and command key
         shell: bash
         env:
-          ELK_URL: ${{ vars.IMPRESSBOX_ELK_URL }}
+          ELK_URL: ${{ secrets.IMPRESSBOX_ELK_URL }}
           COMMAND_PUBLIC_KEYS: ${{ vars.IMPRESSBOX_COMMAND_PUBLIC_KEYS }}
         run: |
           set -euo pipefail
           if [ -z "$ELK_URL" ]; then
-            echo "::error::Signed build refused: the repository variable IMPRESSBOX_ELK_URL is empty, the launcher would send no logs (docs/ci-runners.md)"
+            echo "::error::Signed build refused: the secret IMPRESSBOX_ELK_URL is empty, the launcher would send no logs (docs/ci-runners.md)"
             exit 1
           fi
           if [ -z "$COMMAND_PUBLIC_KEYS" ]; then
@@ -261,8 +261,8 @@ jobs:
           ORG_GRADLE_PROJECT_impressboxRequestSignature: ${{ secrets.IMPRESSBOX_REQUEST_SIGNATURE }}
           ORG_GRADLE_PROJECT_impressboxLibraryApiKey: ${{ secrets.IMPRESSBOX_LIBRARY_API_KEY }}
           ORG_GRADLE_PROJECT_impressboxVpnSecret: ${{ secrets.IMPRESSBOX_VPN_SECRET }}
-          # Log server address (repository VARIABLE, not a secret; empty = the launcher's log uploader is off)
-          ORG_GRADLE_PROJECT_impressboxElkUrl: ${{ vars.IMPRESSBOX_ELK_URL }}
+          # Log server address (a secret: kept out of public logs and artifacts)
+          ORG_GRADLE_PROJECT_impressboxElkUrl: ${{ secrets.IMPRESSBOX_ELK_URL }}
           # Public keys only (repository VARIABLE); a release build loads only prod- key ids
           ORG_GRADLE_PROJECT_commandPublicKeys: ${{ vars.IMPRESSBOX_COMMAND_PUBLIC_KEYS }}
         run: bash ./gradlew --no-daemon --stacktrace assembleImpressboxRelease
@@ -270,7 +270,10 @@ jobs:
       # Panels only accept an update signed with the key they were provisioned with: the impressbox
       # release certificate below (CN=com.impressbox, the one on the shipped launchers). The repository
       # variable IMPRESSBOX_CERT_SHA256 overrides it. Any other certificate fails the build.
-      - name: Check the signature
+      # Artifacts and releases of this repository are public, so the signed APK leaves the build directory only
+      # encrypted. Any failure here, or any other file in out/, and nothing is uploaded. Also the lab job's step.
+      - &check_and_encrypt
+        name: Check the signature and encrypt
         id: apk
         shell: bash
         env:
@@ -290,31 +293,45 @@ jobs:
           badging=$(aapt2 dump badging "$apk" | head -n1)
           version=$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging")
           code=$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" <<<"$badging")
+          if [ "$GITHUB_JOB" = lab ] && [[ "$version" != *-lab.* ]]; then
+            echo "::error::Version $version has no -lab mark: not a lab build"
+            exit 1
+          fi
           ref=$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')
           name="hmdm-${version}-impressbox-${ref}-${GITHUB_SHA::7}"
-          mkdir -p out
-          cp "$apk" "out/$name.apk"
-          sha256sum "out/$name.apk" | tee "out/$name.apk.sha256"
+          rm -rf out
+          mkdir out
+          printf '%s  %s\n' "$(sha256sum "$apk" | cut -d' ' -f1)" "$name.apk" | tee "out/$name.apk.sha256"
+          openssl cms -encrypt -binary -stream -aes-256-cbc -in "$apk" -outform DER -out "out/$name.apk.cms" ci/artifact-cert.pem
+          [ -s "out/$name.apk.cms" ] || { echo "::error::The encrypted APK is empty"; exit 1; }
+          other=$(find out -mindepth 1 ! -name '*.apk.cms' ! -name '*.apk.sha256')
+          if [ -n "$other" ]; then
+            echo "::error::out/ holds something that is neither the encrypted APK nor its checksum; nothing is uploaded"
+            exit 1
+          fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
           {
-            echo "### $name.apk"
+            echo "### $name.apk.cms ($GITHUB_JOB)"
             echo
             echo "| | |"
             echo "|---|---|"
             echo "| version | $version ($code) |"
             echo "| commit | \`${GITHUB_SHA::7}\` on \`$GITHUB_REF_NAME\` |"
             echo "| certificate SHA-256 | \`$cert\` |"
-            echo "| APK SHA-256 | \`$(cut -d' ' -f1 "out/$name.apk.sha256")\` |"
+            echo "| SHA-256 of the decrypted APK | \`$(cut -d' ' -f1 "out/$name.apk.sha256")\` |"
             echo "| runner | \`$RUNNER_NAME\` |"
             echo
-            echo "Install over the current launcher: \`adb install -r $name.apk\`"
+            echo "Decrypt: \`openssl cms -decrypt -binary -inform DER -in $name.apk.cms -inkey private.key -recip ci/artifact-cert.pem -out $name.apk\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload the APK
+      - &upload_encrypted
+        name: Upload the encrypted APK
         uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.apk.outputs.name }}
-          path: out/
+          path: |
+            out/${{ steps.apk.outputs.name }}.apk.cms
+            out/${{ steps.apk.outputs.name }}.apk.sha256
           retention-days: 30
           if-no-files-found: error
 
@@ -324,7 +341,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            out/${{ steps.apk.outputs.name }}.apk
+            out/${{ steps.apk.outputs.name }}.apk.cms
             out/${{ steps.apk.outputs.name }}.apk.sha256
           fail_on_unmatched_files: true
 
@@ -359,12 +376,12 @@ jobs:
       - name: Log server address and lab command key
         shell: bash
         env:
-          ELK_URL: ${{ vars.IMPRESSBOX_ELK_URL }}
+          ELK_URL: ${{ secrets.IMPRESSBOX_ELK_URL }}
           COMMAND_PUBLIC_KEYS: ${{ vars.IMPRESSBOX_LAB_COMMAND_PUBLIC_KEYS }}
         run: |
           set -euo pipefail
           fail() { echo "::error::Lab build refused: $*"; exit 1; }
-          [ -n "$ELK_URL" ] || fail "the repository variable IMPRESSBOX_ELK_URL is empty, the launcher would send no logs"
+          [ -n "$ELK_URL" ] || fail "the secret IMPRESSBOX_ELK_URL is empty, the launcher would send no logs"
           [ -n "$COMMAND_PUBLIC_KEYS" ] || fail "the repository variable IMPRESSBOX_LAB_COMMAND_PUBLIC_KEYS is empty"
           pair='lab-[a-z0-9-]{0,28}=[A-Za-z0-9+/]+={0,2}'
           [[ "$COMMAND_PUBLIC_KEYS" =~ ^$pair(,$pair)*$ ]] \
@@ -408,73 +425,14 @@ jobs:
           ORG_GRADLE_PROJECT_impressboxRequestSignature: ${{ secrets.IMPRESSBOX_REQUEST_SIGNATURE }}
           ORG_GRADLE_PROJECT_impressboxLibraryApiKey: ${{ secrets.IMPRESSBOX_LIBRARY_API_KEY }}
           ORG_GRADLE_PROJECT_impressboxVpnSecret: ${{ secrets.IMPRESSBOX_VPN_SECRET }}
-          ORG_GRADLE_PROJECT_impressboxElkUrl: ${{ vars.IMPRESSBOX_ELK_URL }}
+          ORG_GRADLE_PROJECT_impressboxElkUrl: ${{ secrets.IMPRESSBOX_ELK_URL }}
           ORG_GRADLE_PROJECT_commandBuildKind: lab
           ORG_GRADLE_PROJECT_commandPublicKeys: ${{ vars.IMPRESSBOX_LAB_COMMAND_PUBLIC_KEYS }}
         run: bash ./gradlew --no-daemon --stacktrace assembleImpressboxRelease
 
-      # Same certificate check as "release"; then the APK leaves the build directory only encrypted.
-      # Any failure here, or any other file in out/, and nothing is uploaded.
-      - name: Check the signature and encrypt
-        id: apk
-        shell: bash
-        env:
-          EXPECTED_CERT: ${{ vars.IMPRESSBOX_CERT_SHA256 || '7b8a67248176a41bb90f2a4afc39a1c6b9b96847fa224bc9d2c06fb01fb13e56' }}
-        run: |
-          set -euo pipefail
-          dir=app/build/outputs/apk/impressbox/release
-          apk=$dir/app-impressbox-release.apk
-          [ -f "$apk" ] || { echo "::error::No signed APK in $dir"; ls -la "$dir" || true; exit 1; }
-          apksigner verify --print-certs "$apk" > "$RUNNER_TEMP/certs.txt"
-          cert=$(sed -n 's/.*certificate SHA-256 digest: //p' "$RUNNER_TEMP/certs.txt" | head -n1)
-          want=$(printf '%s' "$EXPECTED_CERT" | tr -d ': ' | tr 'A-F' 'a-f')
-          if [ "$cert" != "$want" ]; then
-            echo "::error::Signed with certificate $cert, expected $want. Panels would refuse this APK as an update."
-            exit 1
-          fi
-          badging=$(aapt2 dump badging "$apk" | head -n1)
-          version=$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging")
-          code=$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" <<<"$badging")
-          case "$version" in
-            *-lab.*) ;;
-            *) echo "::error::Version $version has no -lab mark: not a lab build"; exit 1 ;;
-          esac
-          ref=$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')
-          name="hmdm-${version}-impressbox-${ref}-${GITHUB_SHA::7}"
-          rm -rf out
-          mkdir out
-          printf '%s  %s\n' "$(sha256sum "$apk" | cut -d' ' -f1)" "$name.apk" | tee "out/$name.apk.sha256"
-          openssl cms -encrypt -binary -stream -aes-256-cbc -in "$apk" -outform DER -out "out/$name.apk.cms" ci/artifact-cert.pem
-          [ -s "out/$name.apk.cms" ] || { echo "::error::The encrypted APK is empty"; exit 1; }
-          other=$(find out -mindepth 1 ! -name '*.apk.cms' ! -name '*.apk.sha256')
-          if [ -n "$other" ]; then
-            echo "::error::out/ holds something that is neither the encrypted APK nor its checksum; nothing is uploaded"
-            exit 1
-          fi
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          {
-            echo "### $name.apk.cms (lab)"
-            echo
-            echo "| | |"
-            echo "|---|---|"
-            echo "| version | $version ($code) |"
-            echo "| commit | \`${GITHUB_SHA::7}\` on \`$GITHUB_REF_NAME\` |"
-            echo "| certificate SHA-256 | \`$cert\` |"
-            echo "| SHA-256 of the decrypted APK | \`$(cut -d' ' -f1 "out/$name.apk.sha256")\` |"
-            echo "| runner | \`$RUNNER_NAME\` |"
-            echo
-            echo "Decrypt: \`openssl cms -decrypt -binary -inform DER -in $name.apk.cms -inkey private.key -recip ci/artifact-cert.pem -out $name.apk\`"
-          } >> "$GITHUB_STEP_SUMMARY"
+      - *check_and_encrypt
 
-      - name: Upload the encrypted APK
-        uses: actions/upload-artifact@v6
-        with:
-          name: ${{ steps.apk.outputs.name }}
-          path: |
-            out/${{ steps.apk.outputs.name }}.apk.cms
-            out/${{ steps.apk.outputs.name }}.apk.sha256
-          retention-days: 30
-          if-no-files-found: error
+      - *upload_encrypted
 
       - name: Remove the signing key
         if: always()

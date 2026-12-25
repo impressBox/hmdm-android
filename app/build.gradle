@@ -31,8 +31,8 @@ def impressboxVersionProps = new Properties()
 file('impressbox-version.properties').withInputStream { impressboxVersionProps.load(it) }
 
 // impressBox: address of the log server the launcher posts its events to (impressbox.ElkLog). Not kept in this
-// public repository: CI passes it from the repository variable IMPRESSBOX_ELK_URL (ORG_GRADLE_PROJECT_impressboxElkUrl).
-// Empty = the uploader is off.
+// public repository: the signed CI jobs pass it from the secret IMPRESSBOX_ELK_URL (ORG_GRADLE_PROJECT_impressboxElkUrl).
+// Empty (local and unsigned CI builds) = the uploader is off.
 def impressboxElkUrl = (project.findProperty('impressboxElkUrl') ?: '').toString().trim()
 if (!impressboxElkUrl.matches('(https?://[^\\s"\\\\]+)?')) {
     throw new GradleException('impressboxElkUrl must be empty or an http(s) URL without spaces or quotes')
