@@ -168,6 +168,8 @@ public class AdbKeeper {
         if (KEEPER.onKeeperThread()) {
             return;
         }
+        // the adbd port restriction is not run here: adbd only listens after observe(true) in AdbSessionManager.open, which
+        // calls Device.afterAdbd() then
         ensure(context);
     }
 

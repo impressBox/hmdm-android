@@ -51,6 +51,8 @@ public class App extends Application {
         // impressBox: the ":vpn" process only runs the WireGuard tunnel (see VpnTunnel)
         if (isVpnProcess()) {
             VpnTunnel.initProcess(this);
+            // impressBox: the adbd port restriction lives in the main process; ask it to look (no effect while adb_firewall is off)
+            com.hmdm.launcher.impressbox.adb.fence.AndroidFence.pokeFromVpnProcess(this);
             return;
         }
 
@@ -78,6 +80,8 @@ public class App extends Application {
         // a task that dies on an Error is reported once per task and error class, and keeps its schedule
         LauncherTicker.shared().setErrorListener((task, error) -> com.hmdm.launcher.util.RemoteLogger.log(this,
                 com.hmdm.launcher.Const.LOG_WARN, "IBTICKER task " + task + " failed: " + error));
+        // impressBox: adbd port restriction (setting adb_firewall, default off): one-minute tick and connectivity trigger
+        com.hmdm.launcher.impressbox.adb.fence.AndroidFence.startIn(this);
         LauncherTicker.shared().start();
 
         // impressBox: send the results of remote commands that were waiting for a reboot or a restart

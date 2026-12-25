@@ -55,9 +55,19 @@ public class AdbSessionManagerTest {
         final List<Long> applied = new ArrayList<>();
         final List<Long> scheduled = new ArrayList<>();
         int waits;
+        /** What happened, in order: "apply", "observeWait", "afterAdbd". */
+        final List<String> calls = new ArrayList<>();
+        boolean fenceDone = true;
+
+        @Override
+        public boolean afterAdbd() {
+            calls.add("afterAdbd");
+            return fenceDone;
+        }
 
         @Override
         public void applySession(long expiresAtMs) {
+            calls.add("apply");
             applied.add(expiresAtMs);
         }
 
@@ -65,6 +75,7 @@ public class AdbSessionManagerTest {
         public AdbSessionManager.Observation observe(boolean waitForPort) {
             if (waitForPort) {
                 waits++;
+                calls.add("observeWait");
             }
             return new AdbSessionManager.Observation(adbEnabledAfterApply, listening, wireless, "proc");
         }
@@ -174,6 +185,34 @@ public class AdbSessionManagerTest {
         assertEquals(0, r.data.get("tcpPort").asInt());
         assertTrue(r.message.contains("does not listen"));
         assertEquals(0, last("launcher.adb.session.opened").payload.get("tcpPort"));
+    }
+
+    @Test
+    public void theFenceRunsAfterAdbdIsObservedListeningAndBeforeTheReport() {
+        open("c1", "jump:anna", 30);
+        assertEquals(java.util.Arrays.asList("apply", "observeWait", "afterAdbd"), dev.calls);
+        assertFalse(last("launcher.adb.session.opened").payload.containsKey("fence"));
+    }
+
+    @Test
+    public void aFenceThatIsNotDoneReportsThePendingStateInEventAndAnswer() {
+        dev.fenceDone = false;
+        CommandResult r = open("c1", "jump:anna", 30);
+        assertEquals(CommandCode.OK, r.code);
+        assertEquals("pending", r.data.get("fence").asText());
+        assertEquals("pending", last("launcher.adb.session.opened").payload.get("fence"));
+    }
+
+    @Test
+    public void noFenceRunWhenAdbCouldNotBeTurnedOnOrOnClose() {
+        dev.adbEnabledAfterApply = false;
+        open("c1", "jump:anna", 5);
+        assertFalse(dev.calls.contains("afterAdbd"));
+        dev.adbEnabledAfterApply = true;
+        open("c2", "jump:anna", 5);
+        dev.calls.clear();
+        mgr.handle("c3", "jump:anna", 0, "on", "on_demand");
+        assertFalse(dev.calls.contains("afterAdbd"));
     }
 
     @Test

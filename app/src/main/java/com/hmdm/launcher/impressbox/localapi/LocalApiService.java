@@ -253,6 +253,13 @@ public class LocalApiService extends Service {
         result.putString(LocalApi.RESULT_SYSTEM_UPDATE_POLICY, describe(dpm().getSystemUpdatePolicy()));
         result.putString(LocalApi.RESULT_LAUNCHER_VERSION, BuildConfig.VERSION_NAME);
         result.putString(LocalApi.RESULT_BUILD_KIND, BuildKind.statusName(BuildConfig.COMMAND_BUILD_KIND));
+        // ADB exposure: a result up to 60 s old, else a new measurement (about 2 s at most; binder thread, not the main thread)
+        com.hmdm.launcher.impressbox.adb.AdbExposure.Report exposure = com.hmdm.launcher.impressbox.adb.AdbExposureMonitor
+                .get(this, com.hmdm.launcher.impressbox.adb.AdbExposure.GET_STATUS_MAX_AGE_MS);
+        if (exposure != null) {
+            result.putString(LocalApi.RESULT_ADB_EXPOSURE, com.hmdm.launcher.impressbox.adb.AdbExposure
+                    .toJson(com.hmdm.launcher.impressbox.adb.AdbExposure.toMap(exposure)));
+        }
         String deviceId = PlayerDeviceIdProvider.get(this);
         if (deviceId != null) {
             result.putString(LocalApi.RESULT_DEVICE_ID, deviceId);

@@ -203,6 +203,11 @@ public final class AdbSessionService {
         }
 
         @Override
+        public boolean afterAdbd() {
+            return com.hmdm.launcher.impressbox.adb.fence.AndroidFence.get(context).afterAdbd();
+        }
+
+        @Override
         public long elapsedMs() {
             return SystemClock.elapsedRealtime();
         }

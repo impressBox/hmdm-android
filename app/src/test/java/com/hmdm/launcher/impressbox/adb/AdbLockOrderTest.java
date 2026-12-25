@@ -92,6 +92,11 @@ public class AdbLockOrderTest {
             }
 
             @Override
+            public boolean afterAdbd() {
+                return true;
+            }
+
+            @Override
             public long nowMs() {
                 return T0;
             }

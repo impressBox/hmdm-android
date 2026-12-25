@@ -36,6 +36,26 @@ the number measured on the CI APK). dadb would have added about 2 MB (jar sizes 
   The Writer (P3.9) adds this line to `/data/misc/adb/adb_keys` of the device where the class needs it.
 - The client never offers its key to adbd (AUTH type 3). On a device where the key is unknown the signature is refused and
   the client gives up (`unauthorized`); sending the key would put an "Allow USB debugging?" dialog over the player.
+- No automatic path sends the key: not the handshake, not the privilege probe (status heartbeat, keeper, command checks), not the
+  peer proof, not the exposure measurement. Only the packet class names the AUTH type 3 constant, and a JVM test
+  (`NeverSendsPublicKeyTest`) fails when another class does. A future explicit trust step must be started by an operator
+  command only, never by the launcher itself.
+
+## Exposure self-report
+
+- The launcher reports whether adbd requires a key and where it answers. For `127.0.0.1:5555` and every own non-loopback IPv4
+  address that is up it connects (at most 2 s per address, addresses in parallel, never on the main thread), sends the CNXN
+  banner, reads the first reply and closes. First reply CNXN = `none`, AUTH token = `key`, refused = `closed`, anything else or
+  silence = `unknown`. It never signs and never sends the public key.
+- A connection from the box to its own LAN address is routed over `lo`. The per-address result therefore says "adbd answers on
+  this address, with or without a key" (what adbd binds to), not that other hosts can reach it: a packet filter is not part of
+  the measurement. The report keeps room for a `filter` field (per address and for the device) that a later task fills with
+  the packet-filter state.
+- Beside the answers: `buildType`, `ro.debuggable`, `adb_enabled`, whether a `su` binary exists (looked for, never run) and the
+  interfaces with an IPv4 address (tethering and access-point interfaces included).
+- Where it shows: `adb.exposure` of `launcher.status`, `adbExposure` (JSON text) in the local API `getStatus`, and the event
+  `launcher.adb.exposure` when the result changes (and once after the first measurement). Measured every 30 minutes; a result
+  younger than 60 s is reused by `getStatus`, one up to 30 minutes old by the heartbeat.
 
 ## Connection
 
