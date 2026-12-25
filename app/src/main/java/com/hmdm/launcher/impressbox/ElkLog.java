@@ -21,6 +21,8 @@ import android.net.NetworkCapabilities;
 
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.safemode.SafeMode;
+import com.hmdm.launcher.impressbox.safemode.SafeModeGuard;
 import com.hmdm.launcher.impressbox.command.CommandEvents;
 import com.hmdm.launcher.impressbox.events.ElkFilter;
 import com.hmdm.launcher.impressbox.events.ElkHttpTransport;
@@ -62,9 +64,14 @@ public final class ElkLog {
         return !BuildConfig.ELK_URL.isEmpty();
     }
 
+    // No address in the build, or BARE safe mode (SAFE mode itself crashed): the uploader is not created
+    private static boolean off() {
+        return !isConfigured() || SafeMode.mode() == SafeModeGuard.Mode.BARE;
+    }
+
     /** Called by RemoteLogger.log for every line. Never throws and never blocks on a file or the network. */
     public static void onLog(Context context, int level, String message) {
-        if (!isConfigured() || context == null || message == null) {
+        if (off() || context == null || message == null) {
             return;
         }
         // command results and refusals have a document of their own (launcher.cmd.*); the line is for the devicelog
@@ -97,7 +104,7 @@ public final class ElkLog {
      */
     public static void event(Context context, String type, String severity, String message,
                              java.util.Map<String, ?> payload) {
-        if (!isConfigured() || context == null || type == null) {
+        if (off() || context == null || type == null) {
             return;
         }
         try {
@@ -121,7 +128,7 @@ public final class ElkLog {
      * counted. A build with no log address has no queue: the event is dropped. Never throws.
      */
     public static void eventKeepLocal(Context context, EventSpec spec) {
-        if (spec == null || !isConfigured() || context == null) {
+        if (spec == null || off() || context == null) {
             return;
         }
         try {
@@ -142,7 +149,7 @@ public final class ElkLog {
     public static java.util.Map<String, int[]> diag(Context context, String diagId, String cmd, String actor,
                                                     java.util.Map<String, String> texts,
                                                     java.util.Set<String> truncated) {
-        if (!isConfigured() || context == null) {
+        if (off() || context == null) {
             return null;
         }
         try {

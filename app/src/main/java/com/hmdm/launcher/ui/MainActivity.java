@@ -370,6 +370,8 @@ public class MainActivity
         Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
             @Override
             public void uncaughtException(Thread t, Throwable e) {
+                // impressBox: this handler replaced the one of App.onCreate. First: what follows may fail too
+                com.hmdm.launcher.impressbox.safemode.SafeMode.noteCrash();
                 e.printStackTrace();
 
                 try {

@@ -134,6 +134,14 @@ public class StructuredEventsTest {
     }
 
     @Test
+    public void safeModeMatchesExample() throws IOException {
+        assertMatchesExample("launcher.safemode.state", StructuredEvents.safeMode("safe", 3, 0, 1800L, 16392L));
+        EventSpec back = StructuredEvents.safeMode("recovered", 0, 0, null, 16392L);
+        assertEquals("info", back.severity);
+        assertFalse(back.payload.containsKey("retryInSec"));
+    }
+
+    @Test
     public void configFailedMatchesExample() throws IOException {
         assertMatchesExample("launcher.config.failed", StructuredEvents.configFailed("periodic", "connect", null,
                 "timeout", 3));
