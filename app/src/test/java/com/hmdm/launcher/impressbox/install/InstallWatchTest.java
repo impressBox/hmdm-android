@@ -17,6 +17,7 @@ package com.hmdm.launcher.impressbox.install;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 import org.junit.Test;
 
@@ -76,10 +77,32 @@ public class InstallWatchTest {
 
     @Test
     public void installStillBeingHandedToTheInstallerIsNotTaken() {
-        watch.pending().put("com.a", new File("a.apk"));
-        InstallWatch.handOver("com.a", () -> assertTrue(
-                InstallWatch.takeFinished(watch.pending(), Collections::emptyList).isEmpty()));
-        assertEquals(1, watch.pending().size());
+        watch.handOver("com.a", new File("a.apk"), () -> {
+            assertEquals(1, watch.pending().size());
+            assertTrue(InstallWatch.takeFinished(watch.pending(), Collections::emptyList).isEmpty());
+        });
         assertEquals(1, InstallWatch.takeFinished(watch.pending(), Collections::emptyList).size());
+    }
+
+    @Test
+    public void aFailedHandOverDoesNotStayMarked() {
+        try {
+            watch.handOver("com.a", new File("a.apk"), () -> {
+                throw new IllegalStateException();
+            });
+            fail();
+        } catch (IllegalStateException expected) {
+            assertEquals(1, InstallWatch.takeFinished(watch.pending(), Collections::emptyList).size());
+        }
+    }
+
+    @Test
+    public void anEntryPutAgainWhileTheSessionsAreReadStays() {
+        watch.pending().put("com.a", new File("old.apk"));
+        assertTrue(InstallWatch.takeFinished(watch.pending(), () -> {
+            watch.pending().put("com.a", new File("new.apk"));
+            return Collections.emptyList();
+        }).isEmpty());
+        assertEquals(new File("new.apk"), watch.pending().get("com.a"));
     }
 }

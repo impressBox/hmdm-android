@@ -1239,11 +1239,11 @@ public class ConfigUpdater {
         com.hmdm.launcher.impressbox.LauncherEvents.appInstallBegin(context, packageName, version);
         if (Utils.isDeviceOwner(context) || BuildConfig.SYSTEM_PRIVILEGES) {
             RemoteLogger.log(context, Const.LOG_INFO, "Silently installing app " + packageName + versionData);
-            // impressBox: another flow may have unregistered the receiver while this application was downloading
-            pendingInstallations.put(packageName, file);
-            registerAppInstallReceiver(settingsHelper.getConfig() != null ? settingsHelper.getConfig().getAppPermissions() : null);
-            com.hmdm.launcher.impressbox.install.InstallWatch.handOver(packageName, () ->
-                    InstallUtils.silentInstallApplication(context, file, packageName, new InstallUtils.InstallErrorHandler() {
+            // impressBox: pending while it is handed to the installer; the receiver is registered again here because
+            // another flow may have unregistered it while this application was downloading
+            installWatch.handOver(packageName, file, () -> {
+                registerAppInstallReceiver(settingsHelper.getConfig() != null ? settingsHelper.getConfig().getAppPermissions() : null);
+                InstallUtils.silentInstallApplication(context, file, packageName, new InstallUtils.InstallErrorHandler() {
                 @Override
                 public void onInstallError(String msg) {
                     Log.i(Const.LOG_TAG, "installApplication(): error installing app " + packageName);
@@ -1279,7 +1279,8 @@ public class ConfigUpdater {
                     });
                      */
                 }
-            }));
+                });
+            });
         } else {
             RemoteLogger.log(context, Const.LOG_INFO, "Asking user to install app " + packageName + versionData);
             InstallUtils.requestInstallApplication(context, file, new InstallUtils.InstallErrorHandler() {

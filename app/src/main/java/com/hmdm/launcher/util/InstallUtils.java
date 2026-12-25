@@ -445,6 +445,8 @@ public class InstallUtils {
             return;
         }
 
+        PackageInstaller installer = null;
+        int createdSessionId = -1;
         try {
             Log.i(Const.LOG_TAG, "Installing " + packageName);
             FileInputStream in = new FileInputStream(file);
@@ -454,6 +456,8 @@ public class InstallUtils {
             params.setAppPackageName(packageName);
             // set params
             int sessionId = packageInstaller.createSession(params);
+            installer = packageInstaller;
+            createdSessionId = sessionId;
             PackageInstaller.Session session = packageInstaller.openSession(sessionId);
             OutputStream out = session.openWrite("COSU", 0, -1);
             byte[] buffer = new byte[65536];
@@ -471,7 +475,20 @@ public class InstallUtils {
         } catch (Exception e) {
             Log.w(Const.LOG_TAG, "PackageInstaller error: " + e.getMessage());
             e.printStackTrace();
+            // impressBox: a session left open would count as an installation still running
+            abandonSession(installer, createdSessionId);
             errorHandler.onInstallError(e.getMessage());
+        }
+    }
+
+    static void abandonSession(PackageInstaller installer, int sessionId) {
+        if (installer == null || sessionId == -1) {
+            return;
+        }
+        try {
+            installer.abandonSession(sessionId);
+        } catch (Exception e) {
+            e.printStackTrace();
         }
     }
 

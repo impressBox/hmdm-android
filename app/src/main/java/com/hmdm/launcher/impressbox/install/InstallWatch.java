@@ -55,10 +55,14 @@ public final class InstallWatch<R> {
         }
     }
 
-    /** Runs the call which creates and commits the installer session of pkg. */
-    public static void handOver(String pkg, Runnable install) {
+    /**
+     * Makes pkg pending and runs the call which creates and commits its installer session. The package is
+     * marked before it becomes pending, so that it is never seen as pending without a session and unmarked.
+     */
+    public void handOver(String pkg, java.io.File file, Runnable install) {
         HANDING_OVER.add(pkg);
         try {
+            pending.put(pkg, file);
             install.run();
         } finally {
             HANDING_OVER.remove(pkg);
@@ -80,7 +84,8 @@ public final class InstallWatch<R> {
             return finished;
         }
         finished.keySet().removeAll(sessions.get());
-        pending.keySet().removeAll(finished.keySet());
+        // By key and value: an entry put again since the list was read stays
+        finished.entrySet().removeIf(e -> !pending.remove(e.getKey(), e.getValue()));
         return finished;
     }
 }
