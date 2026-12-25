@@ -8,6 +8,7 @@ it with the impressbox release key, and keeps the APK:
 | push to master                    | signed APK as a **workflow artifact** (30 days), from the Environment `release` |
 | push to any other branch          | unsigned `…-UNSIGNED.apk` artifact, no secrets                          |
 | Actions → Build APK → Run workflow | unsigned build of the branch you pick, no secrets                       |
+| run by hand on `zilvaras/hmdm-parity` | the unsigned build, then an encrypted signed [lab build](#lab-build) after approval |
 | tag `v*`, `6.*`                   | signed, as for master, and attached to the **GitHub Release** of the tag |
 | pull request from a fork          | unsigned build without secrets (a compile check only)                   |
 
@@ -98,6 +99,24 @@ The keystore is written to the job's temporary directory, handed to Gradle throu
 `ORG_GRADLE_PROJECT_*` environment variables (never a command line), deleted at the end of the
 job, and gone with the container anyway.
 
+### Lab build
+
+The job `lab` runs only when the workflow is started by hand on `zilvaras/hmdm-parity`, after the `build` job
+passed and the required reviewer of the Environment `lab` approved it. GitHub shows the **Run workflow** button only
+for a workflow file that is on the default branch, and `master` has none yet, so start it from the command line:
+`gh workflow run build.yml --ref zilvaras/hmdm-parity`. The Environment `lab` must allow that branch and the job must
+be able to read the `IMPRESSBOX_*` secrets. It signs with the release key, passes `commandBuildKind=lab` and the
+repository variable `IMPRESSBOX_LAB_COMMAND_PUBLIC_KEYS`, and publishes no release. The only APK it uploads is
+`….apk.cms`, encrypted to `ci/artifact-cert.pem`; the holder of that certificate's private key opens it:
+`openssl cms -decrypt -binary -inform DER -in X.apk.cms -inkey private.key -recip ci/artifact-cert.pem -out X.apk`.
+
+### Command public keys (variables)
+
+`IMPRESSBOX_LAB_COMMAND_PUBLIC_KEYS` (lab build, required) and `IMPRESSBOX_COMMAND_PUBLIC_KEYS` (release build, a
+warning while empty) are repository variables with **public** keys only: `kid=base64(X.509 SubjectPublicKeyInfo)`,
+P-256, comma separated, ids `lab-…` and `prod-…` respectively. The base64 of a public key in PEM form:
+`openssl pkey -pubin -in key.pub.pem -outform DER | base64 -w0`.
+
 ### Log server address (variable `IMPRESSBOX_ELK_URL`)
 
 The launcher posts its log lines and events (`docs/launcher-events.md`) to the same batch log endpoint as the
@@ -106,7 +125,8 @@ kept in this public repository. The workflow passes the repository **variable** 
 (Settings → Secrets and variables → Actions → Variables, not a secret) as `ORG_GRADLE_PROJECT_impressboxElkUrl`.
 
 **Oleh must add this variable**: the full `https://…` URL of the player's batch log endpoint (the one the
-player's `logstashBatchUrl` setting holds). While it is unset the build is valid and the launcher's uploader is off.
+player's `logstashBatchUrl` setting holds). While it is unset the unsigned build is valid and the launcher's uploader is off; the signed jobs `release` and `lab`
+fail.
 The build accepts only an empty value or an `http(s)` URL without spaces or quotes. The address is in the APK, as it
 is in the player's.
 
