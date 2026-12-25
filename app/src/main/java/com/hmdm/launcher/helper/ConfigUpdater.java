@@ -53,7 +53,6 @@ import java.net.URL;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.GregorianCalendar;
-import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -89,8 +88,10 @@ public class ConfigUpdater {
     private List<RemoteFile> filesForInstall = new LinkedList();
     private List< Application > applicationsForInstall = new LinkedList();
     private List< Application > applicationsForRun = new LinkedList();
-    private Map<String, File> pendingInstallations = new HashMap<String,File>();
-    private BroadcastReceiver appInstallReceiver;
+    // impressBox: shared by overlapping update flows, see InstallWatch
+    private final com.hmdm.launcher.impressbox.install.InstallWatch<BroadcastReceiver> installWatch =
+            new com.hmdm.launcher.impressbox.install.InstallWatch<>();
+    private final Map<String, File> pendingInstallations = installWatch.pending();
     private int retryCount;
     private int retryDelay;
     private boolean loadOnly = false;
@@ -1051,6 +1052,7 @@ public class ConfigUpdater {
                         e.printStackTrace();
                     }
                 }
+                // impressBox: keeps the receiver if an installation outlived the wait or a new one began
                 unregisterAppInstallReceiver();
                 if (uiNotifier != null) {
                     uiNotifier.onAllAppInstallComplete();
@@ -1065,9 +1067,10 @@ public class ConfigUpdater {
     private void registerAppInstallReceiver(final String appPermissionStrategy) {
         // Here we handle the completion of the silent app installation in the device owner mode
         // These intents are not delivered to LocalBroadcastManager
-        if (appInstallReceiver == null) {
+        // impressBox: a receiver already waiting for an installation is kept
+        installWatch.listen(() -> {
             Log.d(Const.LOG_TAG, "Install completion receiver prepared");
-            appInstallReceiver = new BroadcastReceiver() {
+            BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
                     if (intent.getAction().equals(Const.ACTION_INSTALL_COMPLETE)) {
@@ -1182,40 +1185,35 @@ public class ConfigUpdater {
                     }
                 }
             };
-        } else {
-            // A previous update flow is still waiting for its installation to complete:
-            // keep its receiver, otherwise the completion is never heard and the package
-            // stays in pendingInstallations until the process restarts
-            Log.d(Const.LOG_TAG, "Install completion receiver already registered");
-            return;
-        }
 
-        try {
-            Log.d(Const.LOG_TAG, "Install completion receiver registered");
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.registerReceiver(appInstallReceiver, new IntentFilter(Const.ACTION_INSTALL_COMPLETE), Context.RECEIVER_EXPORTED);
-            } else {
-                context.registerReceiver(appInstallReceiver, new IntentFilter(Const.ACTION_INSTALL_COMPLETE));
+            try {
+                Log.d(Const.LOG_TAG, "Install completion receiver registered");
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.registerReceiver(receiver, new IntentFilter(Const.ACTION_INSTALL_COMPLETE), Context.RECEIVER_EXPORTED);
+                } else {
+                    context.registerReceiver(receiver, new IntentFilter(Const.ACTION_INSTALL_COMPLETE));
+                }
+            } catch (Exception e) {
+                // On earlier Android versions (4, 5):
+                // Fatal Exception: android.content.ReceiverCallNotAllowedException
+                // BroadcastReceiver components are not allowed to register to receive intents
+                e.printStackTrace();
             }
-        } catch (Exception e) {
-            // On earlier Android versions (4, 5):
-            // Fatal Exception: android.content.ReceiverCallNotAllowedException
-            // BroadcastReceiver components are not allowed to register to receive intents
-            e.printStackTrace();
-        }
+            return receiver;
+        });
     }
 
     private void unregisterAppInstallReceiver() {
-        if (appInstallReceiver != null) {
+        // impressBox: never while an installation is pending, its completion would be lost
+        installWatch.stopIfIdle(receiver -> {
             try {
                 Log.d(Const.LOG_TAG, "Install completion receiver unregistered");
-                context.unregisterReceiver(appInstallReceiver);
+                context.unregisterReceiver(receiver);
             } catch (Exception e) {
                 // Receiver not registered
                 e.printStackTrace();
             }
-            appInstallReceiver = null;
-        }
+        });
     }
 
     private void installApplicationFromPlayMarket(final String uri, final String packageName) {
@@ -1240,9 +1238,12 @@ public class ConfigUpdater {
         // impressBox: remember the version on the device and the time for the app events (P1.3)
         com.hmdm.launcher.impressbox.LauncherEvents.appInstallBegin(context, packageName, version);
         if (Utils.isDeviceOwner(context) || BuildConfig.SYSTEM_PRIVILEGES) {
-            pendingInstallations.put(packageName, file);
             RemoteLogger.log(context, Const.LOG_INFO, "Silently installing app " + packageName + versionData);
-            InstallUtils.silentInstallApplication(context, file, packageName, new InstallUtils.InstallErrorHandler() {
+            // impressBox: another flow may have unregistered the receiver while this application was downloading
+            pendingInstallations.put(packageName, file);
+            registerAppInstallReceiver(settingsHelper.getConfig() != null ? settingsHelper.getConfig().getAppPermissions() : null);
+            com.hmdm.launcher.impressbox.install.InstallWatch.handOver(packageName, () ->
+                    InstallUtils.silentInstallApplication(context, file, packageName, new InstallUtils.InstallErrorHandler() {
                 @Override
                 public void onInstallError(String msg) {
                     Log.i(Const.LOG_TAG, "installApplication(): error installing app " + packageName);
@@ -1278,7 +1279,7 @@ public class ConfigUpdater {
                     });
                      */
                 }
-            });
+            }));
         } else {
             RemoteLogger.log(context, Const.LOG_INFO, "Asking user to install app " + packageName + versionData);
             InstallUtils.requestInstallApplication(context, file, new InstallUtils.InstallErrorHandler() {

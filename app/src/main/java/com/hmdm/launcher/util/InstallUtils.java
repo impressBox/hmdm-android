@@ -52,6 +52,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -163,28 +164,24 @@ public class InstallUtils {
         if (pendingInstallations.isEmpty()) {
             return;
         }
-        List<PackageInstaller.SessionInfo> sessions;
+        Map<String, File> finished;
         try {
-            sessions = context.getPackageManager().getPackageInstaller().getMySessions();
+            finished = com.hmdm.launcher.impressbox.install.InstallWatch.takeFinished(pendingInstallations, () -> {
+                List<String> packages = new ArrayList<>();
+                for (PackageInstaller.SessionInfo session : context.getPackageManager().getPackageInstaller().getMySessions()) {
+                    packages.add(session.getAppPackageName());
+                }
+                return packages;
+            });
         } catch (Exception e) {
             e.printStackTrace();
             return;
         }
-        Iterator<Map.Entry<String, File>> it = pendingInstallations.entrySet().iterator();
-        while (it.hasNext()) {
-            Map.Entry<String, File> pending = it.next();
-            boolean inFlight = false;
-            for (PackageInstaller.SessionInfo session : sessions) {
-                if (pending.getKey().equals(session.getAppPackageName())) {
-                    inFlight = true;
-                    break;
-                }
-            }
-            if (!inFlight) {
-                Log.d(Const.LOG_TAG, "checkAndUpdateApplications(): no installer session for " + pending.getKey() + ", dropping pending installation");
-                deleteTempApk(pending.getValue());
-                it.remove();
-            }
+        for (Map.Entry<String, File> done : finished.entrySet()) {
+            Log.d(Const.LOG_TAG, "checkAndUpdateApplications(): no installer session for " + done.getKey() + ", dropping pending installation");
+            // impressBox: the launcher.app event of a completion nobody heard (P1.3)
+            com.hmdm.launcher.impressbox.LauncherEvents.appInstallUnheard(context, done.getKey(), "config");
+            deleteTempApk(done.getValue());
         }
     }
 

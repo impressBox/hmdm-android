@@ -41,7 +41,6 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.TreeMap;
@@ -63,7 +62,7 @@ public final class LauncherEvents {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final AppChanges.AttemptCounter ATTEMPTS = new AppChanges.AttemptCounter();
-    private static final Map<String, PendingApp> PENDING = new HashMap<>();
+    private static final AppChanges.Attempts<PendingApp> PENDING = new AppChanges.Attempts<>();
     private static final Object BOOT_LOCK = new Object();
     private static final Object CONFIG_LOCK = new Object();
     private static final java.util.concurrent.ExecutorService IO = java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -182,8 +181,10 @@ public final class LauncherEvents {
         final String previousVersion;
         final String targetVersion;
         final long startedAtMs;
+        final Long previousUpdateTime;
 
-        PendingApp(String previousVersion, String targetVersion, long startedAtMs) {
+        PendingApp(String previousVersion, String targetVersion, long startedAtMs, Long previousUpdateTime) {
+            this.previousUpdateTime = previousUpdateTime;
             this.previousVersion = previousVersion;
             this.targetVersion = targetVersion;
             this.startedAtMs = startedAtMs;
@@ -194,9 +195,29 @@ public final class LauncherEvents {
     public static void appInstallBegin(Context context, String pkg, String targetVersion) {
         try {
             Installed now = installed(appContext(context), pkg);
-            synchronized (PENDING) {
-                PENDING.put(pkg, new PendingApp(now == null ? null : now.version, targetVersion,
-                        System.currentTimeMillis()));
+            PENDING.begin(pkg, new PendingApp(now == null ? null : now.version, targetVersion,
+                    System.currentTimeMillis(), now == null ? null : now.updatedAtMs));
+        } catch (RuntimeException ignored) {
+            // never break the caller
+        }
+    }
+
+    /**
+     * The installer session of pkg is gone and its completion was never heard: report the attempt once, by
+     * whether the package was written since it began.
+     */
+    public static void appInstallUnheard(Context context, String pkg, String trigger) {
+        try {
+            Context app = appContext(context);
+            PendingApp p = PENDING.take(pkg);
+            if (p == null) {
+                return; // reported already
+            }
+            Installed now = installed(app, pkg);
+            if (AppChanges.changed(p.previousUpdateTime, now == null ? null : now.updatedAtMs)) {
+                reportSucceeded(app, pkg, p, now, trigger);
+            } else {
+                reportFailed(app, pkg, p, now, "install", "completion not received", trigger);
             }
         } catch (RuntimeException ignored) {
             // never break the caller
@@ -207,25 +228,29 @@ public final class LauncherEvents {
     public static void appInstallSucceeded(Context context, String pkg, String trigger) {
         try {
             Context app = appContext(context);
-            PendingApp p;
-            synchronized (PENDING) {
-                p = PENDING.remove(pkg);
+            AppChanges.Claim<PendingApp> claim = PENDING.claim(pkg);
+            if (claim == null) {
+                return; // reported already
             }
             Installed now = installed(app, pkg);
             if (now == null) {
                 return;
             }
-            ATTEMPTS.reset(pkg);
-            Long duration = p == null ? null : System.currentTimeMillis() - p.startedAtMs;
-            String previous = p == null ? null : p.previousVersion;
-            if (AppChanges.INSTALLED.equals(AppChanges.classify(previous))) {
-                ElkLog.event(app, StructuredEvents.appInstalled(pkg, now.version, now.code, trigger, null, duration));
-            } else {
-                ElkLog.event(app, StructuredEvents.appUpdated(pkg, now.version, now.code, previous, trigger, null,
-                        duration));
-            }
+            reportSucceeded(app, pkg, claim.attempt, now, trigger);
         } catch (RuntimeException ignored) {
             // never break the caller
+        }
+    }
+
+    private static void reportSucceeded(Context app, String pkg, PendingApp p, Installed now, String trigger) {
+        ATTEMPTS.reset(pkg);
+        Long duration = p == null ? null : System.currentTimeMillis() - p.startedAtMs;
+        String previous = p == null ? null : p.previousVersion;
+        if (AppChanges.INSTALLED.equals(AppChanges.classify(previous))) {
+            ElkLog.event(app, StructuredEvents.appInstalled(pkg, now.version, now.code, trigger, null, duration));
+        } else {
+            ElkLog.event(app, StructuredEvents.appUpdated(pkg, now.version, now.code, previous, trigger, null,
+                    duration));
         }
     }
 
@@ -233,19 +258,23 @@ public final class LauncherEvents {
     public static void appInstallFailed(Context context, String pkg, String stage, String reason, String trigger) {
         try {
             Context app = appContext(context);
-            PendingApp p;
-            synchronized (PENDING) {
-                p = PENDING.remove(pkg);
+            AppChanges.Claim<PendingApp> claim = PENDING.claim(pkg);
+            if (claim == null) {
+                return; // reported already
             }
-            Installed now = installed(app, pkg);
-            String installedVersion = now == null ? null : now.version;
-            String previous = p != null ? p.previousVersion : installedVersion;
-            String target = p == null ? null : p.targetVersion;
-            ElkLog.event(app, StructuredEvents.appFailed(pkg, AppChanges.operation(previous), stage, target,
-                    installedVersion, reason, null, ATTEMPTS.next(pkg, target), trigger, null));
+            reportFailed(app, pkg, claim.attempt, installed(app, pkg), stage, reason, trigger);
         } catch (RuntimeException ignored) {
             // never break the caller
         }
+    }
+
+    private static void reportFailed(Context app, String pkg, PendingApp p, Installed now, String stage,
+                                     String reason, String trigger) {
+        String installedVersion = now == null ? null : now.version;
+        String previous = p != null ? p.previousVersion : installedVersion;
+        String target = p == null ? null : p.targetVersion;
+        ElkLog.event(app, StructuredEvents.appFailed(pkg, AppChanges.operation(previous), stage, target,
+                installedVersion, reason, null, ATTEMPTS.next(pkg, target), trigger, null));
     }
 
     /** The download of an application failed before any install began. */
@@ -305,8 +334,10 @@ public final class LauncherEvents {
     private static final class Installed {
         final String version;
         final long code;
+        final long updatedAtMs;
 
-        Installed(String version, long code) {
+        Installed(String version, long code, long updatedAtMs) {
+            this.updatedAtMs = updatedAtMs;
             this.version = version;
             this.code = code;
         }
@@ -316,7 +347,7 @@ public final class LauncherEvents {
         try {
             PackageInfo info = context.getPackageManager().getPackageInfo(pkg, 0);
             long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? info.getLongVersionCode() : info.versionCode;
-            return new Installed(info.versionName, code);
+            return new Installed(info.versionName, code, info.lastUpdateTime);
         } catch (PackageManager.NameNotFoundException e) {
             return null;
         } catch (RuntimeException e) {
