@@ -12,6 +12,19 @@ import java.util.List;
 public class WakeOnLanKeeperTest {
 
     @Test
+    public void offUnlessTheSettingTurnsItOn() {
+        assertFalse(WakeOnLanKeeper.isEnabled(null, false));
+        assertFalse(WakeOnLanKeeper.isEnabled(" ", false));
+        assertTrue(WakeOnLanKeeper.isEnabled("true", false));
+        assertTrue(WakeOnLanKeeper.isEnabled(" On ", false));
+        assertTrue(WakeOnLanKeeper.isEnabled("1", false));
+        assertFalse(WakeOnLanKeeper.isEnabled("false", false));
+        assertFalse(WakeOnLanKeeper.isEnabled("0", true));
+        assertFalse(WakeOnLanKeeper.isEnabled("something", true));
+        assertTrue(WakeOnLanKeeper.isEnabled(null, true));
+    }
+
+    @Test
     public void onValueKeepsTheFormat() {
         assertEquals("1", WakeOnLanKeeper.onValue("0"));
         assertEquals("true", WakeOnLanKeeper.onValue("false"));

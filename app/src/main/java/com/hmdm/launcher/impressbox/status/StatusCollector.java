@@ -44,6 +44,7 @@ import com.hmdm.launcher.impressbox.AdbKeeper;
 import com.hmdm.launcher.impressbox.AdbPolicy;
 import com.hmdm.launcher.impressbox.command.BuildKind;
 import com.hmdm.launcher.impressbox.command.player.PlayerResolver;
+import com.hmdm.launcher.impressbox.shell.AdbShell;
 import com.hmdm.launcher.impressbox.shell.ShellPrivilege;
 import com.hmdm.launcher.impressbox.shell.ShellRules;
 import com.hmdm.launcher.impressbox.identity.PlayerDeviceIdProvider;
@@ -61,7 +62,8 @@ import java.net.Socket;
  * Where each value comes from:
  * - foregroundPackage, best effort: UsageStatsManager events when the launcher holds usage access; otherwise the launcher's own
  *   process importance (only "the launcher itself is in front" is known); otherwise absent. A normal app cannot see other apps' tasks.
- * - privilege level: "root" or "shell" when the launcher's local ADB client is accepted by adbd (P3.7, ShellPrivilege), else "owner"
+ * - privilege level: "root" or "shell" when the launcher setting local_shell_auto is on and the launcher's local ADB client is
+ *   accepted by adbd (P3.7, ShellPrivilege), else "owner"
  *   when the launcher is device owner, else "none"; permissions = the development permissions it holds (READ_LOGS, DUMP,
  *   WRITE_SECURE_SETTINGS, PACKAGE_USAGE_STATS).
  * - VPN: VpnStatusSnapshot (P2.1).
@@ -96,9 +98,11 @@ final class StatusCollector {
             warn("device owner", e);
         }
         try {
-            // P3.7: the local ADB client decides shell/root; the same check also runs the self-grant of READ_LOGS and DUMP
+            // P3.7: the local ADB client decides shell/root and runs the self-grant of READ_LOGS and DUMP, only with
+            // local_shell_auto on; else the level stays owner/none and permissions lists what is already held
             ShellPrivilege shell = ShellPrivilege.get(context);
-            String reached = ShellRules.levelName(shell.level());
+            AdbShell.Probe p = shell.byItself(shell::probe);
+            String reached = p == null ? null : ShellRules.levelName(p.level);
             if (reached != null) {
                 s.level = reached;
             }

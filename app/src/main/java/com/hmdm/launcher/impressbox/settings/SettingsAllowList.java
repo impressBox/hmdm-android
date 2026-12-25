@@ -239,7 +239,8 @@ public final class SettingsAllowList {
      * command or from wol_settings. Anything starting with adb_ is a gate too.
      */
     private static final Set<String> LAUNCHER_GATES = new HashSet<>(Arrays.asList(
-            "remote_shell", "adb_mode", "adb_deadman", "elk_enabled", "elk_debug", "wol_enabled", "wol_settings", "first_aid_mode"));
+            "remote_shell", "adb_mode", "adb_deadman", "elk_enabled", "elk_debug", "wol_enabled", "wol_settings", "first_aid_mode",
+            "local_shell_auto"));
 
     private static final String[] NEVER_PREFIXES = {"adb_", "private_dns_", "global_http_proxy", "always_on_vpn",
             "install_non_market"};

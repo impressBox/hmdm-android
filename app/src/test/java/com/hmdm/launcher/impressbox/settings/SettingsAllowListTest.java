@@ -60,7 +60,7 @@ public class SettingsAllowListTest {
     /** The launcher's gates come only from the HMDM configuration: no namespace, no source, no privilege opens them. */
     @Test
     public void launcherGatesCanNeverBeChanged() {
-        String[] gates = {"remote_shell", "adb_deadman", "adb_mode", "elk_enabled", "elk_debug", "wol_enabled",
+        String[] gates = {"remote_shell", "local_shell_auto", "adb_deadman", "adb_mode", "elk_enabled", "elk_debug", "wol_enabled",
                 "wol_settings", "first_aid_mode", "ADB_MODE", "adb_enabled", "adb_tcp_port", "adb_anything"};
         Caps[] all = {OWNER_30, OWNER_WSS_30, OWNER_26, NOBODY_30, new Caps(34, true, true, true)};
         for (String g : gates) {

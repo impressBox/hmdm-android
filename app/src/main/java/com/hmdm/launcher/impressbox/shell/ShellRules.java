@@ -111,6 +111,14 @@ public final class ShellRules {
         }
     }
 
+    /**
+     * For code that uses the local ADB by itself, not for a command: runs {@code check} only when the launcher setting
+     * {@code local_shell_auto} is on, else null without touching the shell.
+     */
+    public static <T> T byItself(String localShellAutoSetting, java.util.function.Supplier<T> check) {
+        return OnOffSetting.isOn(localShellAutoSetting) ? check.get() : null;
+    }
+
     /** True for a package name that is safe to put into {@code am force-stop} and {@code pm grant}. */
     public static boolean safePackage(String pkg) {
         return pkg != null && pkg.matches("[A-Za-z][A-Za-z0-9_.]{0,199}");

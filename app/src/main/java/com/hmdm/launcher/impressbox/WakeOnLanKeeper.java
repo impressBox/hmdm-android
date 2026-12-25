@@ -34,6 +34,7 @@ import android.util.Log;
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.adb.OnOffSetting;
 import com.hmdm.launcher.impressbox.command.ProcessGuard;
 import com.hmdm.launcher.impressbox.settings.SettingsAllowList;
 import com.hmdm.launcher.impressbox.settings.SettingsWriter;
@@ -58,7 +59,8 @@ import java.util.regex.Pattern;
 
 /**
  * Keeps Wake-on-LAN switched on, on every kind of panel, at start, on each configuration update and every
- * CHECK_INTERVAL_MS.
+ * CHECK_INTERVAL_MS. Off by default: the launcher app setting "wol_enabled" = "true" turns it on for a configuration.
+ * While it is off nothing is read or written on the device, and a switch that is already on stays on.
  *
  * Android has no standard Wake-on-LAN switch: every vendor (XBH / RK3568 boards, "hsetting" panels,
  * NovaStar, Amlogic / Android TV boxes...) keeps it under its own name, in Settings (global / secure / system),
@@ -80,7 +82,6 @@ import java.util.regex.Pattern;
  *
  * What was found on the device, and what was changed or could not be changed, is sent to the server log
  * ("WoL: ...") whenever it changes, so the setting used by each model can be read from the MDM.
- * The launcher app setting "wol_enabled" = "false" turns the whole thing off for a configuration.
  */
 public class WakeOnLanKeeper {
 
@@ -99,8 +100,9 @@ public class WakeOnLanKeeper {
 
     private WakeOnLanKeeper() {}
 
-    public static boolean isEnabledInBuild() {
-        return BuildConfig.KEEP_WAKE_ON_LAN;
+    /** The setting "wol_enabled" decides (on/true/1 is on, anything else off); without it the build's default. */
+    static boolean isEnabled(String setting, boolean buildDefault) {
+        return setting == null || setting.trim().isEmpty() ? buildDefault : OnOffSetting.isOn(setting);
     }
 
     static boolean looksLikeWakeOnLan(String name) {
@@ -109,7 +111,7 @@ public class WakeOnLanKeeper {
 
     /** Checks now and then every CHECK_INTERVAL_MS, on a background thread. Safe to call more than once. */
     public static synchronized void start(Context context) {
-        if (!isEnabledInBuild() || handler != null) {
+        if (handler != null) {
             return;
         }
         final Context appContext = context.getApplicationContext();
@@ -127,9 +129,6 @@ public class WakeOnLanKeeper {
 
     /** Runs the check on the background thread now (e.g. after a configuration update). */
     public static synchronized void requestCheck(Context context) {
-        if (!isEnabledInBuild()) {
-            return;
-        }
         if (handler == null) {
             start(context);
             return;
@@ -151,7 +150,7 @@ public class WakeOnLanKeeper {
         try {
             SettingsHelper settingsHelper = SettingsHelper.getInstance(context);
             String enabled = ServerSettings.get(settingsHelper, context, SETTING_ENABLED);
-            if (enabled != null && ("false".equalsIgnoreCase(enabled.trim()) || "0".equals(enabled.trim()))) {
+            if (!isEnabled(enabled, BuildConfig.KEEP_WAKE_ON_LAN)) {
                 return;
             }
 
