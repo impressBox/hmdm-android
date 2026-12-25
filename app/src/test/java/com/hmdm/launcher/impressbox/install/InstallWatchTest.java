@@ -16,6 +16,7 @@
 package com.hmdm.launcher.impressbox.install;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -104,5 +105,35 @@ public class InstallWatchTest {
             return Collections.emptyList();
         }).isEmpty());
         assertEquals(new File("new.apk"), watch.pending().get("com.a"));
+    }
+
+    @Test
+    public void aTakenPackageIsReleasedOnEveryPath() {
+        InstallWatch.taken("com.work");
+        assertTrue(InstallWatch.inWork("com.work"));
+        // success, and a download or install error which the work handles itself
+        for (String result : new String[] {"installed", null}) {
+            InstallWatch.taken("com.work");
+            assertEquals(result, InstallWatch.work("com.work", () -> {
+                assertTrue(InstallWatch.inWork("com.work"));
+                return result;
+            }));
+            assertFalse(InstallWatch.inWork("com.work"));
+        }
+        // an exception or an error
+        for (Throwable thrown : new Throwable[] {new IllegalStateException(), new OutOfMemoryError()}) {
+            InstallWatch.taken("com.work");
+            try {
+                InstallWatch.work("com.work", () -> {
+                    if (thrown instanceof Error) {
+                        throw (Error) thrown;
+                    }
+                    throw (RuntimeException) thrown;
+                });
+                fail();
+            } catch (Throwable expected) {
+                assertFalse(InstallWatch.inWork("com.work"));
+            }
+        }
     }
 }

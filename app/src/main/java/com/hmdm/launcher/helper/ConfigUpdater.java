@@ -800,12 +800,22 @@ public class ConfigUpdater {
         }
         if (applicationsForInstall.size() > 0 && isGoodTimeForAppUpdate && isGoodNetworkForUpdate) {
             Application application = applicationsForInstall.remove(0);
+            // impressBox: until the work ends the package is in neither the list nor the pending installations
+            if (!application.isRemove()) {
+                com.hmdm.launcher.impressbox.install.InstallWatch.taken(application.getPkg());
+            }
 
             new AsyncTask<Application, Void, ApplicationStatus>() {
 
                 @Override
                 protected ApplicationStatus doInBackground(Application... applications) {
                     final Application application = applications[0];
+                    // impressBox: a removal was not marked as taken and must not release an install of the package
+                    return application.isRemove() ? process(application)
+                            : com.hmdm.launcher.impressbox.install.InstallWatch.work(application.getPkg(), () -> process(application));
+                }
+
+                private ApplicationStatus process(final Application application) {
                     ApplicationStatus applicationStatus = null;
 
                     if (application.isRemove()) {

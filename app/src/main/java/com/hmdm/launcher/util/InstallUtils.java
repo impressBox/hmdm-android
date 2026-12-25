@@ -84,7 +84,8 @@ public class InstallUtils {
         }
         for (Application a : applications) {
             if ((a.getType() == null || a.getType().equals(Application.TYPE_APP)) && !a.isRemove() &&
-                    !pendingInstallations.containsKey(a.getPkg()) && !isInList(applicationsForInstall, a)) {
+                    !pendingInstallations.containsKey(a.getPkg()) && !isInList(applicationsForInstall, a) &&
+                    !com.hmdm.launcher.impressbox.install.InstallWatch.inWork(a.getPkg())) {
                 Log.d(Const.LOG_TAG, "checkAndUpdateApplications(): marking app " + a.getPkg() + " to install");
                 applicationsForInstall.add(a);
             }

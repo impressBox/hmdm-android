@@ -32,6 +32,9 @@ public final class InstallWatch<R> {
     // Packages being written into an installer session: the session may not exist yet
     private static final Set<String> HANDING_OVER = ConcurrentHashMap.newKeySet();
 
+    // Packages taken off an install list whose download and hand-over have not ended, for every updater
+    private static final Set<String> IN_WORK = ConcurrentHashMap.newKeySet();
+
     // Filled from the download thread, read on the main thread
     private final Map<String, java.io.File> pending = new ConcurrentHashMap<>();
     private R receiver;
@@ -66,6 +69,25 @@ public final class InstallWatch<R> {
             install.run();
         } finally {
             HANDING_OVER.remove(pkg);
+        }
+    }
+
+    /** An application is taken off the install list to be downloaded and installed. */
+    public static void taken(String pkg) {
+        IN_WORK.add(pkg);
+    }
+
+    /** True from taken() until the work ends: a list builder must not add the package again. */
+    public static boolean inWork(String pkg) {
+        return IN_WORK.contains(pkg);
+    }
+
+    /** Runs the whole work on a taken package and releases it however the work ends. */
+    public static <T> T work(String pkg, Supplier<T> work) {
+        try {
+            return work.get();
+        } finally {
+            IN_WORK.remove(pkg);
         }
     }
 
