@@ -97,6 +97,8 @@ public class XapkUtils {
             totalSize += file.length();
         }
 
+        PackageInstaller installer = null;
+        int createdSessionId = -1;
         try {
             Log.i(Const.LOG_TAG, "Installing XAPK " + packageName);
             PackageInstaller packageInstaller = context.getPackageManager().getPackageInstaller();
@@ -107,6 +109,8 @@ public class XapkUtils {
             }
             params.setSize(totalSize);
             int sessionId = packageInstaller.createSession(params);
+            installer = packageInstaller;
+            createdSessionId = sessionId;
 
             for (File file : files) {
                 addFileToSession(sessionId, file, packageInstaller);
@@ -118,6 +122,8 @@ public class XapkUtils {
             Log.i(Const.LOG_TAG, "Installation session committed");
 
         } catch (Exception e) {
+            // impressBox: a session left open would count as an installation still running
+            InstallUtils.abandonSession(installer, createdSessionId);
             if (errorHandler != null) {
                 errorHandler.onInstallError(e.getMessage());
             }

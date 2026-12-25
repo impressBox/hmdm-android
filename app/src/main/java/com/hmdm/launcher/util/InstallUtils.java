@@ -52,6 +52,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -70,6 +71,8 @@ public class InstallUtils {
                                                           Map<String, File> pendingInstallations) {
         PackageManager packageManager = context.getPackageManager();
 
+        dropCompletedInstallations(context, pendingInstallations);
+
         // First handle apps to be removed, then apps to be installed
         // We process only applications of type "app" (default) and skip web links and others
         for (Application a : applications) {
@@ -81,7 +84,8 @@ public class InstallUtils {
         }
         for (Application a : applications) {
             if ((a.getType() == null || a.getType().equals(Application.TYPE_APP)) && !a.isRemove() &&
-                    !pendingInstallations.containsKey(a.getPkg()) && !isInList(applicationsForInstall, a)) {
+                    !pendingInstallations.containsKey(a.getPkg()) && !isInList(applicationsForInstall, a) &&
+                    !com.hmdm.launcher.impressbox.install.InstallWatch.inWork(a.getPkg())) {
                 Log.d(Const.LOG_TAG, "checkAndUpdateApplications(): marking app " + a.getPkg() + " to install");
                 applicationsForInstall.add(a);
             }
@@ -152,6 +156,33 @@ public class InstallUtils {
                     continue;
                 }
             }
+        }
+    }
+
+    // An installation is pending only while the package installer still holds a session for it;
+    // a completion the receiver missed must not keep the package out of every later update
+    private static void dropCompletedInstallations(Context context, Map<String, File> pendingInstallations) {
+        if (pendingInstallations.isEmpty()) {
+            return;
+        }
+        Map<String, File> finished;
+        try {
+            finished = com.hmdm.launcher.impressbox.install.InstallWatch.takeFinished(pendingInstallations, () -> {
+                List<String> packages = new ArrayList<>();
+                for (PackageInstaller.SessionInfo session : context.getPackageManager().getPackageInstaller().getMySessions()) {
+                    packages.add(session.getAppPackageName());
+                }
+                return packages;
+            });
+        } catch (Exception e) {
+            e.printStackTrace();
+            return;
+        }
+        for (Map.Entry<String, File> done : finished.entrySet()) {
+            Log.d(Const.LOG_TAG, "checkAndUpdateApplications(): no installer session for " + done.getKey() + ", dropping pending installation");
+            // impressBox: the launcher.app event of a completion nobody heard (P1.3)
+            com.hmdm.launcher.impressbox.LauncherEvents.appInstallUnheard(context, done.getKey(), "config");
+            deleteTempApk(done.getValue());
         }
     }
 
@@ -415,6 +446,8 @@ public class InstallUtils {
             return;
         }
 
+        PackageInstaller installer = null;
+        int createdSessionId = -1;
         try {
             Log.i(Const.LOG_TAG, "Installing " + packageName);
             FileInputStream in = new FileInputStream(file);
@@ -424,6 +457,8 @@ public class InstallUtils {
             params.setAppPackageName(packageName);
             // set params
             int sessionId = packageInstaller.createSession(params);
+            installer = packageInstaller;
+            createdSessionId = sessionId;
             PackageInstaller.Session session = packageInstaller.openSession(sessionId);
             OutputStream out = session.openWrite("COSU", 0, -1);
             byte[] buffer = new byte[65536];
@@ -441,7 +476,20 @@ public class InstallUtils {
         } catch (Exception e) {
             Log.w(Const.LOG_TAG, "PackageInstaller error: " + e.getMessage());
             e.printStackTrace();
+            // impressBox: a session left open would count as an installation still running
+            abandonSession(installer, createdSessionId);
             errorHandler.onInstallError(e.getMessage());
+        }
+    }
+
+    static void abandonSession(PackageInstaller installer, int sessionId) {
+        if (installer == null || sessionId == -1) {
+            return;
+        }
+        try {
+            installer.abandonSession(sessionId);
+        } catch (Exception e) {
+            e.printStackTrace();
         }
     }
 
