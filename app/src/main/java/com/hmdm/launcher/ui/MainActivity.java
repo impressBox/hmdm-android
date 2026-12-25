@@ -554,6 +554,8 @@ public class MainActivity
         intentFilter.addAction(KioskExitCode.ACTION_RESUME_KIOSK);
         intentFilter.addAction(Const.ACTION_ADMIN_PANEL);
         LocalBroadcastManager.getInstance(this).registerReceiver(receiver, intentFilter);
+        // impressBox: a kiosk suspension or resume left by a previous instance of this activity
+        rearmKioskResume();
     }
 
     @Override
@@ -2046,7 +2048,8 @@ public class MainActivity
     // Kiosk mode stays off until the code is typed again, the kiosk app is opened from the desktop (KioskRelock),
     // the kiosk_exit_minutes timeout, or a restart.
     // The configuration whose kiosk flag exitKiosk() switched off, to switch it back on when the suspension ends
-    private ServerConfig kioskSuspendedConfig = null;
+    // Static, like the rest of the kiosk resume state: it must survive a recreation of this activity
+    private static ServerConfig kioskSuspendedConfig = null;
 
     private final Runnable kioskSuspensionTimeout = () -> {
         if (!KioskSuspension.isActive()) {
@@ -2070,10 +2073,7 @@ public class MainActivity
         RemoteLogger.log(this, Const.LOG_INFO, "Exit kiosk by admin command (lock task "
                 + (wasRunning ? "running" : "not running") + "; kiosk stays off "
                 + (ms == Long.MAX_VALUE ? "until restart" : "for " + (ms / 60000) + " min") + ")");
-        handler.removeCallbacks(kioskSuspensionTimeout);
-        if (ms != Long.MAX_VALUE) {
-            handler.postDelayed(kioskSuspensionTimeout, ms + 1000);
-        }
+        scheduleKioskSuspensionTimeout(ms);
 
         // Stop the lock task here rather than relying on showContent(), and bring the launcher in front of the
         // main app, which is still on top after the lock task ends
@@ -2086,11 +2086,10 @@ public class MainActivity
         showContent(config);
     }
 
-    // The steps of the resume in progress (see KioskResume)
-    private final KioskResume kioskResume = new KioskResume();
+    // The steps of the resume in progress (see KioskResume); no reference to the activity
+    private static final KioskResume kioskResume = new KioskResume();
     private final Runnable kioskResumeCheck = this::checkKioskResumed;
     private final Runnable kioskResumeFrontTimeout = this::onKioskResumeFrontTimeout;
-    private String kioskResumeReason = null;
 
     private void cancelKioskResume() {
         kioskResume.cancel();
@@ -2098,10 +2097,35 @@ public class MainActivity
         handler.removeCallbacks(kioskResumeFrontTimeout);
     }
 
+    private void scheduleKioskSuspensionTimeout(long ms) {
+        handler.removeCallbacks(kioskSuspensionTimeout);
+        if (ms != Long.MAX_VALUE) {
+            // A second late, so the suspension has run out when it fires
+            kioskResume.setTimer(SystemClock.elapsedRealtime() + ms + 1000);
+            handler.postDelayed(kioskSuspensionTimeout, ms + 1000);
+        }
+    }
+
+    private void rearmKioskResume() {
+        long now = SystemClock.elapsedRealtime();
+        long timer = kioskResume.timerDelayMs(now);
+        if (timer >= 0) {
+            handler.postDelayed(kioskSuspensionTimeout, timer);
+        }
+        long front = kioskResume.frontDelayMs(now);
+        if (front >= 0) {
+            handler.postDelayed(kioskResumeFrontTimeout, front);
+        }
+        if (kioskResume.isChecking()) {
+            handler.postDelayed(kioskResumeCheck, KioskResume.CHECK_INTERVAL_MS);
+        }
+    }
+
     private void resumeKiosk(String reason) {
         handler.removeCallbacks(kioskSuspensionTimeout);
         handler.removeCallbacks(kioskResumeCheck);
-        KioskResume.Request request = kioskResume.request(reason, !isBackground);
+        KioskResume.Request request = kioskResume.request(reason, !isBackground,
+                SystemClock.elapsedRealtime());
         if (request != KioskResume.Request.PROCEED) {
             // Android refuses startLockTask() for a task that is not in front ("Invalid task, not in foreground"),
             // e.g. the code typed again in the player or the timeout: bring the launcher to front, resume in onResume
@@ -2116,7 +2140,6 @@ public class MainActivity
             return;
         }
         handler.removeCallbacks(kioskResumeFrontTimeout);
-        kioskResumeReason = reason;
         KioskSuspension.end();
         ServerConfig config = settingsHelper.getConfig();
         // Only the configuration we switched off is switched back on; a newer one from the server is used as is
@@ -2142,24 +2165,32 @@ public class MainActivity
     }
 
     // The resume only counts with the lock task really running; otherwise kiosk mode is suspended again (retried
-    // after kiosk_exit_minutes), so nothing claims a kiosk that is not there
+    // after KioskResume.retryMinutes), so nothing claims a kiosk that is not there
     private void checkKioskResumed() {
-        switch (kioskResume.check(ProUtils.isKioskModeRunning(this))) {
+        ServerConfig current = settingsHelper.getConfig();
+        KioskResume.Blocker blocker = KioskResume.blocker(
+                current != null && current.getLock() != null && current.getLock(),
+                ProUtils.isKioskAppInstalled(this));
+        switch (kioskResume.check(ProUtils.isKioskModeRunning(this), blocker)) {
             case RESUMED:
-                RemoteLogger.log(this, Const.LOG_INFO, "Kiosk suspension ended by " + kioskResumeReason
+                RemoteLogger.log(this, Const.LOG_INFO, "Kiosk suspension ended by " + kioskResume.reason()
                         + "; kiosk mode resumed (lock task running)");
+                break;
+            case BLOCKED:
+                // Kiosk mode stays on, so the launcher locks as soon as it can
+                RemoteLogger.log(this, Const.LOG_WARN, "Kiosk suspension ended by " + kioskResume.reason()
+                        + "; not locked yet: " + (blocker == KioskResume.Blocker.SERVER_LOCK
+                        ? "the device is locked by the server" : "the kiosk app is not installed"));
                 break;
             case CHECK_AGAIN:
                 handler.postDelayed(kioskResumeCheck, KioskResume.CHECK_INTERVAL_MS);
                 break;
             case FAILED:
-                ServerConfig config = suspendKioskAgain(kioskResumeReason, "the lock task did not start");
+                ServerConfig config = suspendKioskAgain(kioskResume.reason(), "the lock task did not start");
                 if (config != null) {
                     showContent(config);
-                    // The launcher is in front of the kiosk app now: open it as usual, unless the device is locked
-                    if (config.getLock() == null || !config.getLock()) {
-                        openKioskApp(config);
-                    }
+                    // The launcher is in front of the kiosk app now: open it as usual
+                    openKioskApp(config);
                 }
                 break;
             default:
@@ -2181,13 +2212,10 @@ public class MainActivity
             kioskSuspendedConfig = config;
             config.setKioskMode(false);
         }
-        long ms = KioskSuspension.start(this);
-        handler.removeCallbacks(kioskSuspensionTimeout);
-        if (ms != Long.MAX_VALUE) {
-            handler.postDelayed(kioskSuspensionTimeout, ms + 1000);
-        }
-        RemoteLogger.log(this, Const.LOG_WARN, "Kiosk resume by " + reason + " failed: " + why + "; kiosk stays off "
-                + (ms == Long.MAX_VALUE ? "until restart" : "for " + (ms / 60000) + " min"));
+        long ms = KioskSuspension.startForMinutes(KioskResume.retryMinutes(KioskSuspension.getMinutes(this)));
+        scheduleKioskSuspensionTimeout(ms);
+        RemoteLogger.log(this, Const.LOG_WARN, "Kiosk resume by " + reason + " failed: " + why + "; kiosk stays off for "
+                + (ms / 60000) + " min");
         return config;
     }
 
@@ -2328,6 +2356,11 @@ public class MainActivity
             try { manager.removeView( updateView ); }
             catch ( Exception e ) { e.printStackTrace(); }
         }
+
+        // impressBox: the next instance schedules these again (rearmKioskResume)
+        handler.removeCallbacks(kioskSuspensionTimeout);
+        handler.removeCallbacks(kioskResumeCheck);
+        handler.removeCallbacks(kioskResumeFrontTimeout);
 
         try {
             LocalBroadcastManager.getInstance(this).unregisterReceiver(receiver);

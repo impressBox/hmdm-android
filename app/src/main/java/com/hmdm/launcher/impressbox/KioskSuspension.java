@@ -63,7 +63,11 @@ public class KioskSuspension {
 
     /** Starts the suspension; returns its length in ms (Long.MAX_VALUE = until restart). */
     public static long start(Context context) {
-        long minutes = getMinutes(context);
+        return startForMinutes(getMinutes(context));
+    }
+
+    /** Like start(), with the length given; 0 or less = until restart. */
+    public static long startForMinutes(long minutes) {
         if (minutes <= 0) {
             until.set(Long.MAX_VALUE);
             return Long.MAX_VALUE;
