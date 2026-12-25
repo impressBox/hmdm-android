@@ -356,4 +356,29 @@ public class SmallPartsTest {
         assertEquals("NOT_DEVICE_OWNER", ShellRules.unavailableReason(reboot, true, 30, false, AdbShell.Level.SHELL, false, null));
         assertNull(ShellRules.unavailableReason(reboot, true, 30, true, AdbShell.Level.NONE, false, null));
     }
+
+    // ---- local_shell_auto
+
+    @Test
+    public void localShellIsNotUsedByItselfUnlessSwitchedOn() {
+        for (String off : new String[]{null, "", "off", "false", "0", "yes"}) {
+            assertNull(off, ShellRules.byItself(off, () -> {
+                throw new AssertionError("the local shell was touched");
+            }));
+        }
+        for (String on : new String[]{"on", "true", "1", " ON "}) {
+            assertEquals(on, "checked", ShellRules.byItself(on, () -> "checked"));
+        }
+    }
+
+    @Test
+    public void portIsUnprovenWithoutACheckWhenSwitchedOff() {
+        assertEquals(AdbPortProof.State.UNPROVEN, AdbPortProof.judge(true,
+                () -> ShellRules.byItself(null, () -> {
+                    throw new AssertionError("cached check");
+                }),
+                () -> ShellRules.byItself("off", () -> {
+                    throw new AssertionError("fresh check");
+                })));
+    }
 }

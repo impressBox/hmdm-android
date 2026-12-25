@@ -99,13 +99,16 @@ the number measured on the CI APK). dadb would have added about 2 MB (jar sizes 
 ## What the shell level is used for
 
 - `restartPlayer` method `forceStop` (P3.3): `PlayerCommands.setForceStopper(ShellPrivilege)` runs `am force-stop <player>`.
-- Self-grant: when a check shows the shell level, the launcher runs `pm grant <own package> android.permission.DUMP` and
+- The launcher setting `local_shell_auto` (default off) gates everything the launcher does with the shell by itself:
+  the level check of the heartbeat, the port proof of the ADB keeper and heartbeat, and the self-grant. Off: nothing
+  of this connects to the local adbd.
+- Self-grant (only with `local_shell_auto`): when a check shows the shell level, the launcher runs `pm grant <own package> android.permission.DUMP` and
   `...READ_LOGS` (only those not held yet; again after 10 minutes while one is missing; the time of an attempt is stored before the grant, so a
   restart caused by the grant does not repeat it at once). Each grant leaves the
   devicelog lines `IBADB self-grant <perm> through the local adbd` and `... done` or `... failed: <reason>`. The line is
   written before the grant because Android may restart the process when READ_LOGS (a group-id permission) is granted.
-  The heartbeat runs the check, so on a device with a working local ADB the grants happen within a few minutes of boot.
-- `launcher.status`: `level` is `shell` or `root` when reached (else `owner`/`none`), `permissions` lists the held
+  With the setting on the heartbeat runs the check, so on a device with a working local ADB the grants happen within a few minutes of boot.
+- `launcher.status`: `level` is `shell` or `root` when reached and `local_shell_auto` is on (else `owner`/`none`), `permissions` lists the held
   development permissions (`READ_LOGS`, `DUMP`, `WRITE_SECURE_SETTINGS`, `PACKAGE_USAGE_STATS`).
 
 ## Not covered / for the device lab (P3.8)
