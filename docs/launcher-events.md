@@ -22,7 +22,7 @@ launcher did, also when the player is dead.
 - After a failure: wait 30 s, then double up to 300 s.
 - Launcher setting `elk_enabled` switches it per configuration; `false` or `off` stops queuing and uploading.
 - Implementation: `impressbox/events/ElkUploader` (own thread, never the UI thread), `ElkHttpTransport`, glue
-  `impressbox/ElkLog`. The address is the build value `ELK_URL` (Gradle property `impressboxElkUrl`, CI variable
+  `impressbox/ElkLog`. The address is the build value `ELK_URL` (Gradle property `impressboxElkUrl`, CI secret
   `IMPRESSBOX_ELK_URL`, see `docs/ci-runners.md`).
 - A 4xx answer (not 408, 429) means the server will not take this batch: it is dropped, counted, and the next
   delivered batch is followed by a `warn` line "Log server refused N documents". 5xx, 408, 429, timeouts and
