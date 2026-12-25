@@ -16,6 +16,10 @@
 package com.hmdm.launcher.impressbox.events;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
@@ -50,5 +54,41 @@ public class AppChangesTest {
         c.next("com.ab", "1");
         c.reset("com.a");
         assertEquals(2, c.next("com.ab", "1"));
+    }
+
+    @Test
+    public void completionHeardByTwoReceiversIsReportedOnce() {
+        AppChanges.Attempts<String> a = new AppChanges.Attempts<>();
+        a.begin("com.a", "first");
+        assertEquals("first", a.claim("com.a").attempt);
+        assertNull(a.claim("com.a"));
+        assertNull(a.take("com.a"));
+        a.begin("com.a", "second");
+        assertEquals("second", a.claim("com.a").attempt);
+    }
+
+    @Test
+    public void unheardCompletionIsReportedOnceAndALateBroadcastIsNot() {
+        AppChanges.Attempts<String> a = new AppChanges.Attempts<>();
+        a.begin("com.a", "first");
+        assertEquals("first", a.take("com.a"));
+        assertNull(a.take("com.a"));
+        assertNull(a.claim("com.a"));
+    }
+
+    @Test
+    public void completionWithUnknownStartIsStillReportedOnce() {
+        AppChanges.Attempts<String> a = new AppChanges.Attempts<>();
+        assertNotNull(a.claim("com.a"));
+        assertNull(a.claim("com.a"));
+    }
+
+    @Test
+    public void unheardInstallSucceededOnlyWhenThePackageWasWritten() {
+        assertTrue(AppChanges.changed(null, 5L));
+        assertTrue(AppChanges.changed(4L, 5L));
+        assertFalse(AppChanges.changed(5L, 5L));
+        assertFalse(AppChanges.changed(5L, null));
+        assertFalse(AppChanges.changed(null, null));
     }
 }
