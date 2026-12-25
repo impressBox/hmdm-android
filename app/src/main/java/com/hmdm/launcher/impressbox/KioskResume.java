@@ -39,6 +39,8 @@ public final class KioskResume {
     public static final long FRONT_TIMEOUT_MS = 10_000;
     /** Wait before a failed resume is tried again when kiosk_exit_minutes is 0 */
     static final long FAILED_RETRY_MINUTES = 5;
+    /** How long after the suspension timer the process-wide wake-up looks whether an activity handled it */
+    public static final long WAKE_UP_AFTER_MS = 30_000;
 
     public enum Request {
         /** The launcher is in front: start the lock task now, then check() */
@@ -49,7 +51,7 @@ public final class KioskResume {
         WAIT
     }
 
-    public enum Check { RESUMED, BLOCKED, CHECK_AGAIN, FAILED, NOTHING_PENDING }
+    public enum Check { RESUMED, BLOCKED, NOT_WANTED, CHECK_AGAIN, FAILED, NOTHING_PENDING }
 
     /** Why the lock task cannot start now although nothing is wrong */
     public enum Blocker { NONE, SERVER_LOCK, APP_MISSING }
@@ -67,6 +69,22 @@ public final class KioskResume {
             return Blocker.SERVER_LOCK;
         }
         return kioskAppInstalled ? Blocker.NONE : Blocker.APP_MISSING;
+    }
+
+    /**
+     * Is there a kiosk to go back to? Yes when the configuration is the one the exit switched off, or has kiosk
+     * mode on (a newer one from the server).
+     */
+    public static boolean kioskWanted(boolean haveConfig, boolean switchedOffByExit, boolean kioskModeOn) {
+        return haveConfig && (switchedOffByExit || kioskModeOn);
+    }
+
+    /**
+     * For the process-wide wake-up: true when the suspension timer is overdue (no activity handled it, or it
+     * would have been cleared) and there is a kiosk to go back to.
+     */
+    public boolean needsWakeUp(long nowMs, boolean kioskWanted) {
+        return kioskWanted && timerDelayMs(nowMs) == 0;
     }
 
     /** How long kiosk mode stays off after a failed resume; minutes is the kiosk_exit_minutes setting. */
@@ -131,9 +149,13 @@ public final class KioskResume {
     }
 
     /** One look at the lock task after PROCEED. */
-    public Check check(boolean lockTaskRunning, Blocker blocker) {
+    public Check check(boolean kioskWanted, boolean lockTaskRunning, Blocker blocker) {
         if (checking == null) {
             return Check.NOTHING_PENDING;
+        }
+        if (!kioskWanted) {
+            checking = null;
+            return Check.NOT_WANTED;
         }
         if (lockTaskRunning) {
             checking = null;

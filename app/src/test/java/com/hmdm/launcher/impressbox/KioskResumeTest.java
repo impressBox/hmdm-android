@@ -15,19 +15,19 @@ public class KioskResumeTest {
     @Test
     public void lockTaskRunningLaterStillCountsAsResumed() {
         assertEquals(KioskResume.Request.PROCEED, resume.request("click", true, 0));
-        assertEquals(KioskResume.Check.CHECK_AGAIN, resume.check(false, NONE));
-        assertEquals(KioskResume.Check.RESUMED, resume.check(true, NONE));
-        assertEquals(KioskResume.Check.NOTHING_PENDING, resume.check(true, NONE));
+        assertEquals(KioskResume.Check.CHECK_AGAIN, resume.check(true, false, NONE));
+        assertEquals(KioskResume.Check.RESUMED, resume.check(true, true, NONE));
+        assertEquals(KioskResume.Check.NOTHING_PENDING, resume.check(true, true, NONE));
     }
 
     @Test
     public void lockTaskNeverRunningFailsOnceAfterAllChecks() {
         resume.request("click", true, 0);
         for (int i = 1; i < KioskResume.CHECKS; i++) {
-            assertEquals(KioskResume.Check.CHECK_AGAIN, resume.check(false, NONE));
+            assertEquals(KioskResume.Check.CHECK_AGAIN, resume.check(true, false, NONE));
         }
-        assertEquals(KioskResume.Check.FAILED, resume.check(false, NONE));
-        assertEquals(KioskResume.Check.NOTHING_PENDING, resume.check(false, NONE));
+        assertEquals(KioskResume.Check.FAILED, resume.check(true, false, NONE));
+        assertEquals(KioskResume.Check.NOTHING_PENDING, resume.check(true, false, NONE));
     }
 
     @Test
@@ -42,7 +42,7 @@ public class KioskResumeTest {
     @Test
     public void nothingIsCheckedWhileWaitingForTheLauncher() {
         resume.request("timeout", false, 0);
-        assertEquals(KioskResume.Check.NOTHING_PENDING, resume.check(true, NONE));
+        assertEquals(KioskResume.Check.NOTHING_PENDING, resume.check(true, true, NONE));
     }
 
     @Test
@@ -65,7 +65,7 @@ public class KioskResumeTest {
     public void exitCancelsARunningCheck() {
         resume.request("click", true, 0);
         resume.cancel();
-        assertEquals(KioskResume.Check.NOTHING_PENDING, resume.check(false, NONE));
+        assertEquals(KioskResume.Check.NOTHING_PENDING, resume.check(true, false, NONE));
     }
 
     // A new activity instance has only the shared object to learn what it must schedule again
@@ -105,7 +105,7 @@ public class KioskResumeTest {
         resume.request("click", true, 0);
         assertTrue(resume.isChecking());
         assertEquals("click", resume.reason());
-        resume.check(true, NONE);
+        resume.check(true, true, NONE);
         assertFalse(resume.isChecking());
     }
 
@@ -120,7 +120,7 @@ public class KioskResumeTest {
     public void serverLockIsNotAFailedResume() {
         resume.request("timeout", true, 0);
         assertEquals(KioskResume.Blocker.SERVER_LOCK, KioskResume.blocker(true, true));
-        assertEquals(KioskResume.Check.BLOCKED, resume.check(false, KioskResume.blocker(true, true)));
+        assertEquals(KioskResume.Check.BLOCKED, resume.check(true, false, KioskResume.blocker(true, true)));
         assertFalse(resume.isChecking());
     }
 
@@ -128,13 +128,40 @@ public class KioskResumeTest {
     public void missingKioskAppIsNotAFailedResume() {
         resume.request("timeout", true, 0);
         assertEquals(KioskResume.Blocker.APP_MISSING, KioskResume.blocker(false, false));
-        assertEquals(KioskResume.Check.BLOCKED, resume.check(false, KioskResume.blocker(false, false)));
+        assertEquals(KioskResume.Check.BLOCKED, resume.check(true, false, KioskResume.blocker(false, false)));
         assertEquals(NONE, KioskResume.blocker(false, true));
     }
 
     @Test
     public void aRunningLockTaskWinsOverABlocker() {
         resume.request("timeout", true, 0);
-        assertEquals(KioskResume.Check.RESUMED, resume.check(true, KioskResume.Blocker.APP_MISSING));
+        assertEquals(KioskResume.Check.RESUMED, resume.check(true, true, KioskResume.Blocker.APP_MISSING));
+    }
+
+    @Test
+    public void noKioskToGoBackTo() {
+        assertFalse(KioskResume.kioskWanted(false, false, false));
+        assertFalse(KioskResume.kioskWanted(true, false, false));
+        assertTrue(KioskResume.kioskWanted(true, true, false));
+        assertTrue(KioskResume.kioskWanted(true, false, true));
+    }
+
+    @Test
+    public void kioskSwitchedOffDuringTheCheckIsNotAFailedResume() {
+        resume.request("timeout", true, 0);
+        assertEquals(KioskResume.Check.NOT_WANTED, resume.check(false, false, NONE));
+        assertFalse(resume.isChecking());
+    }
+
+    @Test
+    public void wakeUpOnlyForAnOverdueTimerNobodyHandled() {
+        assertFalse(resume.needsWakeUp(100_000, true));
+        resume.setTimer(61_000);
+        assertFalse(resume.needsWakeUp(1000, true));
+        assertTrue(resume.needsWakeUp(91_000, true));
+        assertFalse(resume.needsWakeUp(91_000, false));
+        // An activity that handles the timer replaces it with a resume
+        resume.request("timeout", false, 62_000);
+        assertFalse(resume.needsWakeUp(91_000, true));
     }
 }
