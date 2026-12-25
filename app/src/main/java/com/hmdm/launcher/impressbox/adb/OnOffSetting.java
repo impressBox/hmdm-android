@@ -26,6 +26,12 @@ public final class OnOffSetting {
     /** Dead-man rule of PLAN D3: open ADB while HMDM has been silent for 6 hours. Default off. */
     public static final String ADB_DEADMAN = "adb_deadman";
 
+    /**
+     * Lets the launcher use its local ADB shell by itself: the level check of the heartbeat, the port proof of the ADB
+     * keeper and the self-grant of DUMP and READ_LOGS. Default off.
+     */
+    public static final String LOCAL_SHELL_AUTO = "local_shell_auto";
+
     private OnOffSetting() {
     }
 

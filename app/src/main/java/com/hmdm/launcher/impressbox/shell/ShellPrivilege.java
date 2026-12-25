@@ -20,6 +20,8 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 
 import com.hmdm.launcher.Const;
+import com.hmdm.launcher.impressbox.ServerSettings;
+import com.hmdm.launcher.impressbox.adb.OnOffSetting;
 import com.hmdm.launcher.impressbox.command.player.ForceStopper;
 import com.hmdm.launcher.util.RemoteLogger;
 
@@ -27,12 +29,16 @@ import java.io.File;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 /**
  * The launcher's shell level (L2/L3) on this device: its own ADB key, the local ADB client, and what the level is used
  * for inside the launcher (force-stop of the player, self-grant of development permissions). One per process.
  *
- * Self-grant: when the local adbd accepts the launcher, it runs {@code pm grant} for DUMP and READ_LOGS on itself (what
+ * Nothing here runs by itself unless the launcher setting {@code local_shell_auto} is on ({@link #byItself}); a command
+ * from the server may still use the shell.
+ *
+ * Self-grant (only with {@code local_shell_auto}): when the local adbd accepts the launcher, it runs {@code pm grant} for DUMP and READ_LOGS on itself (what
  * the Writer does at provisioning on new devices) and writes a log line for each. READ_LOGS carries a group id, so
  * Android may restart the launcher process once when it is granted; the line is written before the grant and the grant
  * is skipped next time because the permission is held.
@@ -80,15 +86,30 @@ public final class ShellPrivilege implements ForceStopper {
     }
 
     /**
-     * The check of the local ADB (kept for a while). When it shows the shell level, the self-grant runs once (and again
-     * after 10 minutes while a permission is still missing). Blocking: worker thread only.
+     * The check of the local ADB (kept for a while). When it shows the shell level and {@code local_shell_auto} is on,
+     * the self-grant runs once (and again after 10 minutes while a permission is still missing). Blocking: worker thread
+     * only. Code that runs by itself asks through {@link #byItself}.
      */
     public AdbShell.Probe probe() {
         AdbShell.Probe p = shell.probe();
         if (p.status == AdbShell.Status.OK) {
-            selfGrant();
+            byItself(() -> {
+                selfGrant();
+                return null;
+            });
         }
         return p;
+    }
+
+    /** Runs {@code check} only when {@code local_shell_auto} is on, else null: {@link ShellRules#byItself}. */
+    public <T> T byItself(Supplier<T> check) {
+        String setting = null;
+        try {
+            setting = ServerSettings.get(context, OnOffSetting.LOCAL_SHELL_AUTO);
+        } catch (RuntimeException e) {
+            // unreadable settings: off
+        }
+        return ShellRules.byItself(setting, check);
     }
 
     /** The level reached by the local ADB right now. */

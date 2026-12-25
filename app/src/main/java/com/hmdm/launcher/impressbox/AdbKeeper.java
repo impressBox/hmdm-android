@@ -370,8 +370,11 @@ public class AdbKeeper {
 
     /** A bare connect to the port is not enough (an app may listen there): adbd counts only after the peer proof of the shell package. */
     private static AdbPortProof.State portState(Context context) {
-        AdbShell shell = ShellPrivilege.get(context).shell();
-        return AdbPortProof.judge(isPortAccepting(ADB_TCP_PORT), shell::probe, shell::probeNow);
+        ShellPrivilege privilege = ShellPrivilege.get(context);
+        AdbShell shell = privilege.shell();
+        // the keeper and the heartbeat run by themselves: without local_shell_auto there is no proof (unproven)
+        return AdbPortProof.judge(isPortAccepting(ADB_TCP_PORT), () -> privilege.byItself(shell::probe),
+                () -> privilege.byItself(shell::probeNow));
     }
 
     private static boolean isPortAccepting(int port) {

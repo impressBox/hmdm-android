@@ -137,7 +137,7 @@ android {
         buildConfigField("Boolean", "ASK_DEVICE_ID", "true")
         // Turn ADB (USB, and wireless debugging when port 5555 is closed) back on at start and every few minutes
         buildConfigField("Boolean", "KEEP_ADB_ENABLED", "false")
-        // Find the vendor's Wake-on-LAN switch(es) and keep them on (impressbox.WakeOnLanKeeper)
+        // Value of the launcher setting wol_enabled when the server does not set it (impressbox.WakeOnLanKeeper)
         buildConfigField("Boolean", "KEEP_WAKE_ON_LAN", "false")
         // Code typed on the remote control to leave kiosk mode (digits; empty = off). Uses the accessibility service
         buildConfigField("String", "KIOSK_EXIT_CODE", "\"\"")
@@ -256,11 +256,13 @@ android {
             buildConfigField("Boolean", "INSTALL_CA_CERTIFICATES", "false")
             // Panels must stay reachable over ADB for the Writer and technicians
             buildConfigField("Boolean", "KEEP_ADB_ENABLED", "true")
-            // Panels must wake up from a Wake-on-LAN magic packet: the launcher finds and turns on the vendor switch
-            buildConfigField("Boolean", "KEEP_WAKE_ON_LAN", "true")
+            // Wake-on-LAN is off unless the launcher setting wol_enabled=true: then the launcher finds and turns on
+            // the vendor switch, so the panel wakes up from a magic packet
+            buildConfigField("Boolean", "KEEP_WAKE_ON_LAN", "false")
             // 9999 on the remote leaves kiosk mode; the launcher app setting kiosk_exit_code overrides it
             buildConfigField("String", "KIOSK_EXIT_CODE", "\"9999\"")
-            // Remote-access WireGuard VPN; off until the vpn_* launcher settings are set
+            // Remote-access WireGuard VPN. Without the launcher setting vpn_enabled it is on when this build can
+            // enroll by itself (VPN_REGISTER_SECRET below is set), else off; vpn_enabled overrides (VpnKeeper)
             buildConfigField("Boolean", "VPN_SUPPORTED", "true")
             // Devices enroll by themselves; the secret is k8s-services vpn/registrar-secret.sh, passed like the
             // other impressbox secrets (-PimpressboxVpnSecret or ~/.gradle/gradle.properties). Without it the
