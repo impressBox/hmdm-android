@@ -1,0 +1,101 @@
+name: Build APK
+
+# Way-back branch: unit tests and an UNSIGNED build of the impressbox launcher, nothing else.
+# This job reads no secret and has no environment. Keep the file name build.yml: the version code is
+# 1,000,000 + the run number of this workflow, shared with the builds this one has to replace.
+on:
+  push:
+    branches: ['zilvaras/hmdm-A6']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      # JDK 17 and Gradle's cache.
+      - name: JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      # apksigner and aapt2 are not on PATH on GitHub-hosted images; use the newest build-tools.
+      - name: Android build-tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          bt=$(find "${ANDROID_HOME:?ANDROID_HOME is not set}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n1)
+          echo "build-tools: $bt"
+          echo "$bt" >> "$GITHUB_PATH"
+
+      # JVM unit tests (app/src/test). A failing test fails the run; the count goes to the run summary.
+      - name: Unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ./gradlew --no-daemon --stacktrace :app:testImpressboxDebugUnitTest
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import glob, xml.etree.ElementTree as ET
+          t = f = e = s = 0
+          for p in glob.glob('app/build/test-results/**/*.xml', recursive=True):
+              r = ET.parse(p).getroot()
+              t += int(r.get('tests', 0)); f += int(r.get('failures', 0)); e += int(r.get('errors', 0)); s += int(r.get('skipped', 0))
+          print(f"### Unit tests: {t} run, {f} failed, {e} errors, {s} skipped")
+          PY
+
+      # Default values only: no signing key
+      - name: Build (unsigned)
+        shell: bash
+        run: bash ./gradlew --no-daemon --stacktrace assembleImpressboxRelease
+
+      - name: Check the APK
+        id: apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=app/build/outputs/apk/impressbox/release
+          apk=$dir/app-impressbox-release-unsigned.apk
+          [ -f "$apk" ] || { echo "::error::No APK in $dir"; ls -la "$dir" || true; exit 1; }
+          badging=$(aapt2 dump badging "$apk" | head -n1)
+          version=$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<<"$badging")
+          code=$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" <<<"$badging")
+          ref=$(printf '%s' "$GITHUB_REF_NAME" | tr -c 'A-Za-z0-9._-' '-')
+          name="hmdm-${version}-impressbox-${ref}-${GITHUB_SHA::7}-UNSIGNED"
+          mkdir -p out
+          cp "$apk" "out/$name.apk"
+          sha256sum "out/$name.apk" | tee "out/$name.apk.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          {
+            echo "### $name.apk"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| version | $version ($code) |"
+            echo "| commit | \`${GITHUB_SHA::7}\` on \`$GITHUB_REF_NAME\` |"
+            echo "| certificate SHA-256 | \`none (unsigned build, default values)\` |"
+            echo "| APK SHA-256 | \`$(cut -d' ' -f1 "out/$name.apk.sha256")\` |"
+            echo "| runner | \`$RUNNER_NAME\` |"
+            echo
+            echo "**Unsigned**: a panel will not install this. Signing is a separate, manual step."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.apk.outputs.name }}
+          path: out/
+          retention-days: 30
+          if-no-files-found: error

@@ -24,6 +24,11 @@ buildscript {
 }
 apply plugin: 'com.android.application'
 
+import com.impressbox.build.ImpressboxVersion
+
+def impressboxVersionProps = new Properties()
+file('impressbox-version.properties').withInputStream { impressboxVersionProps.load(it) }
+
 repositories {
     jcenter()
     mavenCentral()
@@ -189,8 +194,13 @@ android {
         // Secrets are read from Gradle properties (-P or ~/.gradle/gradle.properties), never committed:
         //   impressboxRequestSignature, impressboxLibraryApiKey, impressboxVpnSecret
         impressbox {
-            // Higher than the 6.24 "master" build (16240) so it installs over it
-            versionCode 16390
+            // Way-back build: the shipped 6.39 behaviour, but installable over a newer build.
+            // versionCode = 1,000,000 + the CI run number (buildSrc ImpressboxVersion), name 6.39.N-wayback.<run>
+            def ver = ImpressboxVersion.compute(impressboxVersionProps.getProperty('line'),
+                    impressboxVersionProps.getProperty('lastRelease') as int,
+                    System.getenv('GITHUB_RUN_NUMBER'), 'branch', 'wayback')
+            versionCode ver.code
+            versionName ver.name
             // Device ID = the hardware serial number (as Android returns it); never ask on the device.
             // The launcher passes it to the player (managed config "serial_number"), which reports the same ID
             buildConfigField("String", "DEVICE_ID_CHOICE", "\"impressbox_serial\"")
@@ -220,6 +230,13 @@ android {
                 signingConfig signingConfigs.impressbox
             }
         }
+    }
+}
+
+android {
+    // The version scheme class lives in buildSrc; the unit test compiles the same file
+    sourceSets {
+        test.java.srcDir '../buildSrc/src/main/java'
     }
 }
 
