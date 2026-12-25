@@ -226,10 +226,13 @@ Code: `impressbox/safemode` (`SafeModeGuard` decides, pure; `SafeMode` is the An
 - **safe** after 3 such crashes without a 2-minute run in between: ADB keeper (with `adb_firewall`), VPN, command
   results and network restore, boot event, status and log upload stay; Wake-on-LAN keeper, first aid and device setup
   are off. HMDM sync and push run as always.
-- **bare** after 3 more crashes in safe mode: none of the launcher's own modules start and nothing is uploaded to the
-  log server (the `Safe mode: bare` line is in the HMDM log only). The VPN settings on the device are not touched.
-- **Leaving.** A new version code starts from zero. Without one, the running process tries normal mode after 30
-  minutes, then 2 hours, then every 6 hours while retries keep crashing. A process restart starts that wait again.
+- **bare** after 3 more crashes in safe mode: none of the launcher's own modules are started and nothing is uploaded to
+  the log server (the `Safe mode: bare` line is in the HMDM log only). The VPN settings on the device are not touched.
+  What is triggered from outside still runs: an `adbSession` command starts the ADB keeper (so the session ends on
+  time), and the adbd port restriction still runs after boot, at the `:vpn` process start and on kiosk lock.
+- **Leaving.** A new version code starts from zero. Without one, normal mode (device setup included) is tried after 30
+  minutes in safe mode, then 2 hours, then every 6 hours while retries keep crashing. The time waited is saved every 5
+  minutes and kept across restarts and power-offs, counted in time since boot, so the clock does not matter.
 
 ## Size limits
 

@@ -370,6 +370,8 @@ public class MainActivity
         Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
             @Override
             public void uncaughtException(Thread t, Throwable e) {
+                // impressBox: this handler replaced the one of App.onCreate. First: what follows may fail too
+                com.hmdm.launcher.impressbox.safemode.SafeMode.noteCrash();
                 e.printStackTrace();
 
                 try {
@@ -379,8 +381,6 @@ public class MainActivity
                 }
                 ProUtils.sendExceptionToCrashlytics(e);
 
-                // impressBox: this handler replaced the one of App.onCreate
-                com.hmdm.launcher.impressbox.safemode.SafeMode.noteCrash();
                 CrashLoopProtection.registerFault(MainActivity.this);
                 // Restart launcher if there's a launcher restarter (and we're not in a crash loop)
                 if (!CrashLoopProtection.isCrashLoopDetected(MainActivity.this)) {

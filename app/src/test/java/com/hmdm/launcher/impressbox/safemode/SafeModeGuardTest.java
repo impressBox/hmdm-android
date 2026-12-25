@@ -161,6 +161,38 @@ public class SafeModeGuardTest {
     }
 
     @Test
+    public void theWaitForARetryAddsUpAcrossRestarts() {
+        crashingStarts(3);
+        start().waited(1000 + 10 * 60_000L);
+        assertEquals(20 * 60_000L, start().retryDelayMs());
+        SafeModeGuard g = start();
+        g.waited(1000 + 5 * 60_000L);
+        g.waited(1000 + 12 * 60_000L);
+        assertEquals(8 * 60_000L, start().retryDelayMs());
+    }
+
+    @Test
+    public void aWaitedOutRetryStillGivesTheProcessTimeToBeStable() {
+        crashingStarts(3);
+        start().waited(1000 + 24 * 3_600_000L);
+        assertEquals(STABLE_MS, start().retryDelayMs());
+    }
+
+    @Test
+    public void aRetryStartsTheWaitAgain() {
+        crashingStarts(3);
+        start().waited(1000 + 29 * 60_000L);
+        start().retry(5_000_000);
+        assertEquals(30 * 60_000L, start().retryDelayMs());
+    }
+
+    @Test
+    public void nothingIsWaitedOrWrittenInNormalMode() {
+        start().waited(1000 + 3_600_000L);
+        assertFalse(file.exists());
+    }
+
+    @Test
     public void aNewVersionStartsFromZero() {
         crashingStarts(6);
         assertEquals(NORMAL, new SafeModeGuard(file, 101, 0).mode());

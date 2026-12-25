@@ -84,7 +84,8 @@ public final class SafeMode {
 
     /**
      * Called after the modules of this start: reports safe mode, clears the count once the process has been stable,
-     * and in SAFE or BARE runs {@code startAll} (which starts what is still off) after the back-off time.
+     * and in SAFE or BARE runs {@code startAll} (which starts what is still off) after the back-off time, counted
+     * across restarts.
      */
     public static void watch(Context context, Runnable startAll) {
         try {
@@ -104,6 +105,16 @@ public final class SafeMode {
                 return;
             }
             report(context, g.mode() == SafeModeGuard.Mode.BARE ? "bare" : "safe", g, delay / 1000);
+            main.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    // ends itself once the retry has made the mode NORMAL
+                    if (g.mode() != SafeModeGuard.Mode.NORMAL) {
+                        g.waited(SystemClock.elapsedRealtime());
+                        main.postDelayed(this, SafeModeGuard.SAVE_WAIT_MS);
+                    }
+                }
+            }, SafeModeGuard.SAVE_WAIT_MS);
             main.postDelayed(() -> {
                 g.retry(SystemClock.elapsedRealtime());
                 report(context, "retry", g, null);

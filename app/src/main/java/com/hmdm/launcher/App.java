@@ -76,7 +76,7 @@ public class App extends Application {
 
         startModules();
         // impressBox: reports safe mode and tries the full start again later
-        SafeMode.watch(this, this::startModules);
+        SafeMode.watch(this, this::retryModules);
     }
 
     private boolean recoveryStarted;
@@ -86,7 +86,8 @@ public class App extends Application {
      * part starts once. HMDM sync and push are upstream and run in every mode.
      * NORMAL: everything. SAFE (our modules crashed at start): only the ways to reach the box (ADB keeper with its port
      * restriction, VPN), the command results and network restore, the boot event and the status report; no Wake-on-LAN
-     * keeper (the vendor switch stays set), no first aid, no device setup. BARE (SAFE crashed too): none of ours.
+     * keeper (the vendor switch stays set), no first aid, no device setup. BARE (SAFE crashed too): none of ours is
+     * started here (an adbSession command still starts the ADB keeper).
      */
     private void startModules() {
         SafeModeGuard.Mode mode = SafeMode.mode();
@@ -122,6 +123,14 @@ public class App extends Application {
             // (not tied to the log pipeline: first aid works with ELK off)
             step("first aid", () -> FirstAidKeeper.start(this));
         }
+    }
+
+    // impressBox: the retry of normal mode, on the main thread (where device setup always runs)
+    private void retryModules() {
+        startModules();
+        // Safe mode had switched device setup off. It runs here so that a crash in it fails the retry, and not in step():
+        // its later callers do not catch either, so a caught error would count as recovered and crash again.
+        DeviceSetup.apply(this);
     }
 
     // impressBox: one module that fails to start does not stop the others

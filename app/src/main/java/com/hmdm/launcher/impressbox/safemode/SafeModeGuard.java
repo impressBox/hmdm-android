@@ -30,7 +30,8 @@ import java.nio.charset.StandardCharsets;
  * Only an uncaught Java exception counts, and only within {@link #STABLE_MS} of the start (or of a retry) of our
  * modules. A process that just ends (restart, update, reboot, power cut, kill) changes nothing. After {@link #LIMIT}
  * such crashes without a stable run in between the mode is SAFE; after {@link #LIMIT} more in SAFE it is BARE.
- * A new version code starts from zero.
+ * A new version code starts from zero. The time already waited for a retry is kept across restarts, so a box that is
+ * switched on for a few hours a day gets its retry too.
  *
  * No method throws. A state file that cannot be read means NORMAL.
  */
@@ -46,6 +47,8 @@ public final class SafeModeGuard {
      * stays well under a day, so a box that restarts every night still gets its retry.
      */
     private static final long[] RETRY_MS = {30 * 60_000L, 2 * 3_600_000L, 6 * 3_600_000L};
+    /** How often the waited time is saved; a restart loses at most this much. */
+    static final long SAVE_WAIT_MS = 5 * 60_000L;
     private static final int MAX_COUNT = 1000;
 
     private final File file;
@@ -53,6 +56,8 @@ public final class SafeModeGuard {
     private int crashes;
     private int safeCrashes;
     private int failedRetries;
+    private long waitedMs;
+    private long countedToMs;
     private Mode mode;
     private long windowStartMs;
     private boolean crashed;
@@ -62,6 +67,7 @@ public final class SafeModeGuard {
         this.file = file;
         this.versionCode = versionCode;
         this.windowStartMs = nowMs;
+        this.countedToMs = nowMs;
         load();
         mode = crashes < LIMIT ? Mode.NORMAL : safeCrashes < LIMIT ? Mode.SAFE : Mode.BARE;
     }
@@ -78,9 +84,26 @@ public final class SafeModeGuard {
         return failedRetries;
     }
 
-    /** How long to stay in SAFE or BARE before {@link #retry}; -1 in NORMAL. */
+    /**
+     * How long this process has to stay in SAFE or BARE before {@link #retry}; -1 in NORMAL. What earlier processes
+     * waited is taken off, but never to less than {@link #STABLE_MS}.
+     */
     public synchronized long retryDelayMs() {
-        return mode == Mode.NORMAL ? -1 : RETRY_MS[Math.min(failedRetries, RETRY_MS.length - 1)];
+        return mode == Mode.NORMAL ? -1
+                : Math.max(STABLE_MS, RETRY_MS[Math.min(failedRetries, RETRY_MS.length - 1)] - waitedMs);
+    }
+
+    /**
+     * Saves the time waited in SAFE or BARE; call every {@link #SAVE_WAIT_MS}. Times are since boot, so changes of the
+     * clock do not matter.
+     */
+    public synchronized void waited(long nowMs) {
+        if (mode == Mode.NORMAL) {
+            return;
+        }
+        waitedMs = Math.min(waitedMs + Math.max(0, nowMs - countedToMs), RETRY_MS[RETRY_MS.length - 1]);
+        countedToMs = nowMs;
+        save();
     }
 
     /**
@@ -99,6 +122,7 @@ public final class SafeModeGuard {
         }
         crashed = true;
         if (mode == Mode.NORMAL) {
+            waitedMs = 0;
             crashes = Math.min(crashes + 1, MAX_COUNT);
             if (retrying) {
                 failedRetries = Math.min(failedRetries + 1, MAX_COUNT);
@@ -115,6 +139,9 @@ public final class SafeModeGuard {
         retrying = true;
         crashed = false;
         windowStartMs = nowMs;
+        // a retry that is cut off (power, native crash) waits again, so it cannot repeat at every start
+        waitedMs = 0;
+        save();
     }
 
     /** Called {@link #STABLE_MS} after the start or a retry. True when a retry survived: safe mode is over. */
@@ -131,16 +158,17 @@ public final class SafeModeGuard {
         }
         boolean recovered = retrying;
         retrying = false;
-        if (crashes != 0 || safeCrashes != 0 || failedRetries != 0) {
+        if (crashes != 0 || safeCrashes != 0 || failedRetries != 0 || waitedMs != 0) {
             crashes = 0;
             safeCrashes = 0;
             failedRetries = 0;
+            waitedMs = 0;
             save();
         }
         return recovered;
     }
 
-    // one line: versionCode crashes safeCrashes failedRetries
+    // one line: versionCode crashes safeCrashes failedRetries waitedMs
     private void load() {
         try (BufferedReader in = new BufferedReader(
                 new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
@@ -149,9 +177,11 @@ public final class SafeModeGuard {
                 int c = Integer.parseInt(p[1]);
                 int s = Integer.parseInt(p[2]);
                 int f = Integer.parseInt(p[3]);
+                long w = Long.parseLong(p[4]);
                 crashes = c;
                 safeCrashes = s;
                 failedRetries = Math.max(0, f);
+                waitedMs = Math.max(0, w);
             }
         } catch (IOException | RuntimeException e) {
             // no file, unreadable or damaged: a normal start
@@ -166,7 +196,8 @@ public final class SafeModeGuard {
             }
             File tmp = new File(file.getPath() + ".tmp");
             try (FileOutputStream out = new FileOutputStream(tmp)) {
-                out.write((versionCode + " " + crashes + " " + safeCrashes + " " + failedRetries + "\n")
+                out.write((versionCode + " " + crashes + " " + safeCrashes + " " + failedRetries + " " + waitedMs
+                        + "\n")
                         .getBytes(StandardCharsets.UTF_8));
                 out.getFD().sync();
             }

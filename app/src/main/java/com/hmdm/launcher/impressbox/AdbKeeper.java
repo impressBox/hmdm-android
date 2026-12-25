@@ -170,6 +170,8 @@ public class AdbKeeper {
         }
         // the adbd port restriction is not run here: adbd only listens after observe(true) in AdbSessionManager.open, which
         // calls Device.afterAdbd() then
+        // BARE safe mode did not start the keeper, and without it the session's expiry and checks would do nothing
+        start(context);
         ensure(context);
     }
 
