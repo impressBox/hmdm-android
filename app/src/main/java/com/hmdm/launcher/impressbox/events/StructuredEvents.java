@@ -78,6 +78,25 @@ public final class StructuredEvents {
         return new EventSpec("launcher.boot", EventDocuments.SEVERITY_INFO, m.toString(), p);
     }
 
+    // ---- safe mode ---------------------------------------------------------------------------------------------
+
+    /**
+     * launcher.safemode.state. state: safe, bare, retry or recovered; crashes: early crashes counted with all
+     * modules on; retryInSec only for safe and bare.
+     */
+    public static EventSpec safeMode(String state, int crashes, int failedRetries, Long retryInSec, long versionCode) {
+        Map<String, Object> p = map();
+        p.put("state", state);
+        p.put("crashes", crashes);
+        p.put("failedRetries", failedRetries);
+        put(p, "retryInSec", retryInSec);
+        p.put("versionCode", versionCode);
+        String m = "Safe mode: " + state + ", " + crashes + " early crashes"
+                + (retryInSec == null ? "" : ", retry in " + retryInSec + " s");
+        return new EventSpec("launcher.safemode.state",
+                "recovered".equals(state) ? EventDocuments.SEVERITY_INFO : EventDocuments.SEVERITY_WARN, m, p);
+    }
+
     // ---- configuration -----------------------------------------------------------------------------------------
 
     /**

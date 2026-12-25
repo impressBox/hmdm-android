@@ -35,9 +35,12 @@ import com.hmdm.launcher.impressbox.command.CommandRuntime;
 import com.hmdm.launcher.impressbox.DeviceSetup;
 import com.hmdm.launcher.impressbox.LauncherTicker;
 import com.hmdm.launcher.impressbox.firstaid.FirstAidKeeper;
+import com.hmdm.launcher.impressbox.safemode.SafeMode;
+import com.hmdm.launcher.impressbox.safemode.SafeModeGuard;
 import com.hmdm.launcher.impressbox.vpn.VpnKeeper;
 import com.hmdm.launcher.impressbox.vpn.VpnTunnel;
 import com.hmdm.launcher.ui.MainActivity;
+import com.hmdm.launcher.util.RemoteLogger;
 
 import com.jakewharton.picasso.OkHttp3Downloader;
 import com.squareup.picasso.Picasso;
@@ -56,8 +59,11 @@ public class App extends Application {
             return;
         }
 
+        // impressBox: first thing in the main process, so that a crash of anything below is counted
+        SafeMode.install(this);
+
         // impressBox: the server clock of the signed commands never goes back (state file, before the first HMDM answer)
-        CommandRuntime.attachClock(this);
+        step("command clock", () -> CommandRuntime.attachClock(this));
 
         Picasso.Builder builder = new Picasso.Builder(this);
         builder.downloader(new OkHttp3Downloader(this,Integer.MAX_VALUE));
@@ -68,30 +74,77 @@ public class App extends Application {
 
         registerActivityLifecycleCallbacks(new ProvisioningHook());
 
-        // impressBox: keep USB / network ADB on (checked now and every few minutes)
-        AdbKeeper.start(this);
+        startModules();
+        // impressBox: reports safe mode and tries the full start again later
+        SafeMode.watch(this, this::retryModules);
+    }
 
-        // impressBox: find the vendor's Wake-on-LAN switch and keep it on (checked now and every 30 minutes)
-        WakeOnLanKeeper.start(this);
+    private boolean recoveryStarted;
 
-        // impressBox: first-aid reflexes and the other periodic checks run on one launcher-wide ticker, started here once
-        // (not tied to the log pipeline: first aid works with ELK off)
-        FirstAidKeeper.start(this);
-        // a task that dies on an Error is reported once per task and error class, and keeps its schedule
-        LauncherTicker.shared().setErrorListener((task, error) -> com.hmdm.launcher.util.RemoteLogger.log(this,
-                com.hmdm.launcher.Const.LOG_WARN, "IBTICKER task " + task + " failed: " + error));
-        // impressBox: adbd port restriction (setting adb_firewall, default off): one-minute tick and connectivity trigger
-        com.hmdm.launcher.impressbox.adb.fence.AndroidFence.startIn(this);
-        LauncherTicker.shared().start();
+    /**
+     * impressBox: starts our modules as far as the safe mode allows (SafeModeGuard). Called again on a retry, so each
+     * part starts once. HMDM sync and push are upstream and run in every mode.
+     * NORMAL: everything. SAFE (our modules crashed at start): only the ways to reach the box (ADB keeper with its port
+     * restriction, VPN), the command results and network restore, the boot event and the status report; no Wake-on-LAN
+     * keeper (the vendor switch stays set), no first aid, no device setup. BARE (SAFE crashed too): none of ours is
+     * started here (an adbSession command still starts the ADB keeper).
+     */
+    private void startModules() {
+        SafeModeGuard.Mode mode = SafeMode.mode();
+        if (mode != SafeModeGuard.Mode.BARE && !recoveryStarted) {
+            recoveryStarted = true;
 
-        // impressBox: send the results of remote commands that were waiting for a reboot or a restart
-        new Thread(() -> CommandRuntime.resolvePending(this), "impressbox-cmd-pending").start();
+            // impressBox: keep USB / network ADB on (checked now and every few minutes)
+            step("ADB keeper", () -> AdbKeeper.start(this));
 
-        // impressBox: launcher.boot event, once per device boot (P1.3); waits for the device number if needed
-        new Thread(() -> com.hmdm.launcher.impressbox.LauncherEvents.boot(this), "impressbox-boot-event").start();
+            // a task that dies on an Error is reported once per task and error class, and keeps its schedule
+            step("ticker", () -> LauncherTicker.shared().setErrorListener((task, error) ->
+                    RemoteLogger.log(this, Const.LOG_WARN, "IBTICKER task " + task + " failed: " + error)));
+            // impressBox: adbd port restriction (setting adb_firewall, default off): one-minute tick and connectivity trigger
+            step("ADB fence", () -> com.hmdm.launcher.impressbox.adb.fence.AndroidFence.startIn(this));
+            step("ticker", () -> LauncherTicker.shared().start());
 
-        // impressBox: remote-access WireGuard VPN (always-on, runs in the ":vpn" process)
-        VpnKeeper.start(this);
+            // impressBox: send the results of remote commands that were waiting for a reboot or a restart
+            step("pending commands", () ->
+                    new Thread(() -> CommandRuntime.resolvePending(this), "impressbox-cmd-pending").start());
+
+            // impressBox: launcher.boot event, once per device boot (P1.3); waits for the device number if needed
+            step("boot event", () -> new Thread(() -> com.hmdm.launcher.impressbox.LauncherEvents.boot(this),
+                    "impressbox-boot-event").start());
+
+            // impressBox: remote-access WireGuard VPN (always-on, runs in the ":vpn" process)
+            step("VPN keeper", () -> VpnKeeper.start(this));
+        }
+        if (mode == SafeModeGuard.Mode.NORMAL) {
+            // impressBox: find the vendor's Wake-on-LAN switch and keep it on (checked now and every 30 minutes)
+            step("Wake-on-LAN keeper", () -> WakeOnLanKeeper.start(this));
+
+            // impressBox: first-aid reflexes and the other periodic checks run on one launcher-wide ticker
+            // (not tied to the log pipeline: first aid works with ELK off)
+            step("first aid", () -> FirstAidKeeper.start(this));
+        }
+    }
+
+    // impressBox: the retry of normal mode, on the main thread (where device setup always runs)
+    private void retryModules() {
+        startModules();
+        // Safe mode had switched device setup off. It runs here so that a crash in it fails the retry, and not in step():
+        // its later callers do not catch either, so a caught error would count as recovered and crash again.
+        DeviceSetup.apply(this);
+    }
+
+    // impressBox: one module that fails to start does not stop the others
+    private void step(String name, Runnable start) {
+        try {
+            start.run();
+        } catch (RuntimeException e) {
+            try {
+                RemoteLogger.log(this, Const.LOG_ERROR, "Start of " + name + " failed: "
+                        + android.util.Log.getStackTraceString(e));
+            } catch (RuntimeException ignored) {
+                android.util.Log.e(Const.LOG_TAG, "Start of " + name + " failed", e);
+            }
+        }
     }
 
     /**

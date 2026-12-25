@@ -37,6 +37,8 @@ import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.helper.SettingsHelper;
 import com.hmdm.launcher.pro.service.CheckForegroundAppAccessibilityService;
+import com.hmdm.launcher.impressbox.safemode.SafeMode;
+import com.hmdm.launcher.impressbox.safemode.SafeModeGuard;
 import com.hmdm.launcher.util.LegacyUtils;
 import com.hmdm.launcher.util.RemoteLogger;
 import com.hmdm.launcher.util.Utils;
@@ -224,7 +226,8 @@ public class DeviceSetup {
 
     /** Applies all device settings. Safe to call often; does nothing unless we are the device owner. */
     public static void apply(Context context) {
-        if (!Utils.isDeviceOwner(context)) {
+        // impressBox: device setup is off in safe mode (its settings stay as they are on the device)
+        if (SafeMode.mode() != SafeModeGuard.Mode.NORMAL || !Utils.isDeviceOwner(context)) {
             return;
         }
         if (BuildConfig.FORCE_SCREEN_ALWAYS_ON) {

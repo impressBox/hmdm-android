@@ -115,6 +115,7 @@ without the MDM server's log rules. DEBUG goes out only while `elk_debug` is on.
 | `launcher.firstaid.result` | After a first-aid restart | `decisionId`, `method`, `recovered`, `afterSec` |
 | `launcher.settings.refused` | A settings write refused by the allow-list (a command, or the wake-on-LAN keeper once per key) | `source`, `namespace`, `key`, `verdict`, `reason`, `cmdId`, `actor` (the last two for commands); never the value |
 | `launcher.diag.chunk` | One piece of the long output of `collectDiag` or `exec` | `diagId`, `cmd`, `section`, `index`, `count`, `data` |
+| `launcher.safemode.state` | Each start in safe mode, the retry of normal mode, a retry that survived | `state`, `crashes`, `failedRetries`, `retryInSec`, `versionCode` |
 | `launcher.events.dropped` | The queue was full | `dropped`, `fromTs`, `toTs` |
 
 Rules that tie them together:
@@ -214,6 +215,24 @@ Example of an event (payload shown as it is sent, a string):
 ```
 
 The examples in the JSON are independent of each other; their `seq` and `ts` do not form one story.
+
+## Safe mode
+
+Code: `impressbox/safemode` (`SafeModeGuard` decides, pure; `SafeMode` is the Android side). Main process only.
+
+- **What counts.** An uncaught Java exception within 2 minutes of a start (every module has had its first run by
+  then). Restarts, updates, reboots, power cuts and kills do not count. Native crashes and ANRs do not count either:
+  no handler sees them, so they never lead to safe mode. A module whose start throws is logged and skipped, not counted.
+- **safe** after 3 such crashes without a 2-minute run in between: ADB keeper (with `adb_firewall`), VPN, command
+  results and network restore, boot event, status and log upload stay; Wake-on-LAN keeper, first aid and device setup
+  are off. HMDM sync and push run as always.
+- **bare** after 3 more crashes in safe mode: none of the launcher's own modules are started and nothing is uploaded to
+  the log server (the `Safe mode: bare` line is in the HMDM log only). The VPN settings on the device are not touched.
+  What is triggered from outside still runs: an `adbSession` command starts the ADB keeper (so the session ends on
+  time), and the adbd port restriction still runs after boot, at the `:vpn` process start and on kiosk lock.
+- **Leaving.** A new version code starts from zero. Without one, normal mode (device setup included) is tried after 30
+  minutes in safe mode, then 2 hours, then every 6 hours while retries keep crashing. The time waited is saved every 5
+  minutes and kept across restarts and power-offs, counted in time since boot, so the clock does not matter.
 
 ## Size limits
 

@@ -973,6 +973,34 @@
         "ts": 1797235240000
       }
     },
+    "launcher.safemode.state": {
+      "when": "At each start in safe mode, when normal mode is tried again, and when that retry survived.",
+      "severity": "warn (info for recovered)",
+      "payload": {
+        "state": "String: safe | bare | retry | recovered",
+        "crashes": "int: crashes soon after start counted with all modules on",
+        "failedRetries": "int: retries of normal mode that crashed again",
+        "retryInSec": "long: present for safe and bare; seconds until normal mode is tried again",
+        "versionCode": "long: launcher version code"
+      },
+      "example": {
+        "source": "hmdm-launcher",
+        "label": "launcher",
+        "hmdmNumber": "LAB_EXAMPLE0001",
+        "serial": "EXAMPLE0001",
+        "deviceId": "3f9c1e0b7a6d4c52",
+        "launcherVersion": "6.39.2",
+        "seq": 124,
+        "severity": "warn",
+        "message": "Safe mode: safe, 3 early crashes, retry in 1800 s",
+        "action": {
+          "type": "launcher.safemode.state",
+          "payload": "{\"v\":1,\"state\":\"safe\",\"crashes\":3,\"failedRetries\":0,\"retryInSec\":1800,\"versionCode\":16392}"
+        },
+        "timestamp": "12-14 10:00:45.000",
+        "ts": 1797235245000
+      }
+    },
     "launcher.events.dropped": {
       "when": "The on-device queue was full and the oldest documents were deleted. Sent ahead of the next batch.",
       "severity": "warn",
