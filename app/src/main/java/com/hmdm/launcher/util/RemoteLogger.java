@@ -63,6 +63,9 @@ public class RemoteLogger {
                 break;
         }
 
+        // impressBox: every line also goes to the log server, without the MDM server's log rules (ElkLog)
+        com.hmdm.launcher.impressbox.ElkLog.onLog(context, level, message);
+
         RemoteLogItem item = new RemoteLogItem();
         item.setTimestamp(System.currentTimeMillis());
         item.setLogLevel(level);

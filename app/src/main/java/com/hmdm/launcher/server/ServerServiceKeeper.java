@@ -25,6 +25,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.Const;
 import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.command.ServerDateInterceptor;
 
 import java.util.concurrent.TimeUnit;
 
@@ -91,6 +92,8 @@ public class ServerServiceKeeper {
                     connectTimeout(Const.CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS).
                     readTimeout(readTimeout, TimeUnit.MILLISECONDS).
                     writeTimeout(Const.CONNECTION_TIMEOUT, TimeUnit.MILLISECONDS);
+            // impressBox: server time (Date header) for the signed remote commands
+            clientBuilder.addInterceptor(new ServerDateInterceptor());
             builder.client(clientBuilder.build());
         }
 

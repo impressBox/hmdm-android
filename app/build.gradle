@@ -17,15 +17,28 @@
  * limitations under the License.
  */
 
+import com.impressbox.build.ImpressboxSecrets
+import com.impressbox.build.ImpressboxVersion
+
 buildscript {
     repositories {
-        jcenter()
+        mavenCentral()
     }
 }
 apply plugin: 'com.android.application'
 
+def impressboxVersionProps = new Properties()
+file('impressbox-version.properties').withInputStream { impressboxVersionProps.load(it) }
+
+// impressBox: address of the log server the launcher posts its events to (impressbox.ElkLog). Not kept in this
+// public repository: the signed CI jobs pass it from the secret IMPRESSBOX_ELK_URL (ORG_GRADLE_PROJECT_impressboxElkUrl).
+// Empty (local and unsigned CI builds) = the uploader is off.
+def impressboxElkUrl = (project.findProperty('impressboxElkUrl') ?: '').toString().trim()
+if (!impressboxElkUrl.matches('(https?://[^\\s"\\\\]+)?')) {
+    throw new GradleException('impressboxElkUrl must be empty or an http(s) URL without spaces or quotes')
+}
+
 repositories {
-    jcenter()
     mavenCentral()
 }
 
@@ -55,10 +68,10 @@ android {
         multiDexEnabled true
 
         // Default URL of the web panel (scheme + host!)
-        buildConfigField("String", "BASE_URL", "\"https://app.h-mdm.com\"")
+        buildConfigField("String", "BASE_URL", "\"https://androidmdm.impressbox.eu\"")
         // URL of the secondary address of your web panel, called when the primary host is not available.
         // Could be equal to the BASE_URL parameter
-        buildConfigField("String", "SECONDARY_BASE_URL", "\"https://app.h-mdm.com\"")
+        buildConfigField("String", "SECONDARY_BASE_URL", "\"https://androidmdm.impressbox.eu\"")
         // Relative path of the web panel on the server. Keep it empty if installed in the root
         buildConfigField("String", "SERVER_PROJECT", "\"\"")
         // This parameter manages how the device ID should be set up at first start
@@ -93,7 +106,7 @@ android {
         buildConfigField("Boolean", "ANR_WATCHDOG", "false")
         // If set to true, the server URL will be requested in UI in non-MDM mode even if it is hardcoded in build.gradle
         // See the related "if" statement in MainActivity.java
-        buildConfigField("Boolean", "REQUEST_SERVER_URL", "true")
+        buildConfigField("Boolean", "REQUEST_SERVER_URL", "false")
         // Set to true to debug admin receiver via remote logging
         buildConfigField("Boolean", "DEVICE_ADMIN_DEBUG", "false")
         // Set to true to enable kiosk mode even if the app can't draw over other windows
@@ -108,12 +121,61 @@ android {
         buildConfigField("Boolean", "SELECTED_ITEM_BY_CLICK", "false")
         // Adjust application selection on TV boxes
         buildConfigField("Boolean", "DISABLE_ORIENTATION_LOCK", "false")
+        // impressBox F-06: the upstream "runCommand" push, a shell as the launcher user, is refused (and logged) by
+        // default; the signed "exec" command is the replacement. A build can turn it back on.
+        buildConfigField("Boolean", "ALLOW_PUSH_RUN_COMMAND", "false")
         // API key for the authorization of privileged library requests
         buildConfigField("String", "LIBRARY_API_KEY", "\"changeme-8gzk321W\"")
         // Use accessibility services to control unwanted apps
         // (this option is banned by Play Protect in some countries!)
         buildConfigField("Boolean", "USE_ACCESSIBILITY", "false")
+        // Never let the screen turn off; the server configuration cannot change the timeout
+        buildConfigField("Boolean", "FORCE_SCREEN_ALWAYS_ON", "false")
+        // Install the CA certificates from assets, the configuration and the QR code as device owner
+        buildConfigField("Boolean", "INSTALL_CA_CERTIFICATES", "true")
+        // Show the "enter device ID" dialog when the ID is missing or the server rejects it
+        buildConfigField("Boolean", "ASK_DEVICE_ID", "true")
+        // Turn ADB (USB, and wireless debugging when port 5555 is closed) back on at start and every few minutes
+        buildConfigField("Boolean", "KEEP_ADB_ENABLED", "false")
+        // Value of the launcher setting wol_enabled when the server does not set it (impressbox.WakeOnLanKeeper)
+        buildConfigField("Boolean", "KEEP_WAKE_ON_LAN", "false")
+        // Code typed on the remote control to leave kiosk mode (digits; empty = off). Uses the accessibility service
+        buildConfigField("String", "KIOSK_EXIT_CODE", "\"\"")
+        // Remote-access WireGuard VPN (impressbox.vpn.VpnKeeper); runs only when the launcher settings enable it
+        buildConfigField("Boolean", "VPN_SUPPORTED", "false")
+        // Routed into the tunnel unless the vpn_allowed_ips setting says otherwise: the staff / jump host range only
+        buildConfigField("String", "VPN_ALLOWED_IPS", "\"10.67.0.0/24\"")
+        // Self-enrollment with the hub's registrar (impressbox.vpn.VpnEnrollment); empty = no self-enrollment
+        buildConfigField("String", "VPN_REGISTER_URL", "\"\"")
+        buildConfigField("String", "VPN_REGISTER_SECRET", "\"\"")
+        // Local API for the player (impressbox.localapi, docs/launcher-local-api.json): SHA-256 digests of the signing
+        // certificates whose apps may run its commands, comma separated; empty = nobody
+        buildConfigField("String", "LOCAL_API_CALLER_CERTS", "\"\"")
+        // Signed remote commands (impressbox.command, docs/launcher-remote-commands.json): public keys as
+        // kid=base64(X.509 SPKI) pairs, comma separated, and the kind of this build (release | lab). Keys whose id the
+        // kind does not allow are never loaded; test- keys are loaded by no build. -PcommandPublicKeys / -PcommandBuildKind
+        buildConfigField("String", "COMMAND_PUBLIC_KEYS", "\"" + (project.findProperty('commandPublicKeys') ?: '') + "\"")
+        buildConfigField("String", "COMMAND_BUILD_KIND", "\"" + (project.findProperty('commandBuildKind') ?: 'release') + "\"")
+        // Log server for launcher events (impressbox.ElkLog, docs/launcher-events.md); empty = off. -PimpressboxElkUrl
+        buildConfigField("String", "ELK_URL", "\"" + impressboxElkUrl + "\"")
+        // More allowed certificates, in debug builds only (buildTypes.debug)
+        buildConfigField("String", "LOCAL_API_EXTRA_CALLER_CERTS", "\"\"")
     }
+
+    // impressBox release signing. Keep the key out of the repository: pass the values with -P or put them
+    // in ~/.gradle/gradle.properties. To update devices provisioned with the old APK in place, this must be
+    // the same key the old APK was signed with.
+    signingConfigs {
+        impressbox {
+            if (project.hasProperty('impressboxStoreFile')) {
+                storeFile file(project.property('impressboxStoreFile'))
+                storePassword project.property('impressboxStorePassword')
+                keyAlias project.property('impressboxKeyAlias')
+                keyPassword project.property('impressboxKeyPassword')
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
@@ -123,12 +185,18 @@ android {
         debug {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // Emulator tests: a test app signed with this computer's debug key may call the local API,
+            // -PlocalApiDebugCallerCerts=<SHA-256 of its certificate>. Release builds never read this property.
+            buildConfigField("String", "LOCAL_API_EXTRA_CALLER_CERTS",
+                    "\"" + (project.findProperty('localApiDebugCallerCerts') ?: '') + "\"")
         }
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        // Java 17: the WireGuard tunnel library contains Java records, and D8 only desugars them
+        // (global synthetics) when the app itself targets a Java version that knows records
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
 
     packagingOptions {
@@ -146,10 +214,85 @@ android {
         exclude 'META-INF/LGPL2.1'
     }
 
+    // The version scheme class lives in buildSrc; the unit test compiles the same file.
+    sourceSets {
+        test.java.srcDir '../buildSrc/src/main/java'
+    }
+
     flavorDimensions "all"
 
     productFlavors {
         opensource { }
+
+        // impressBox signage build: ./gradlew assembleImpressboxRelease
+        // Secrets are read from Gradle properties (-P or ~/.gradle/gradle.properties), never committed:
+        //   impressboxRequestSignature, impressboxLibraryApiKey, impressboxVpnSecret
+        impressbox {
+            // Version scheme: buildSrc ImpressboxVersion (one source of truth, unit-tested), inputs in
+            // app/impressbox-version.properties and the CI environment (GITHUB_RUN_NUMBER, GITHUB_REF_*).
+            //  versionCode: CI = 1,000,000 + run number (always grows, far above shipped 16390 and earlier CI 16391);
+            //               local build = 16392 (installs over shipped 6.39, below every CI build).
+            //  versionName: tag 6.39.N | branch 6.39.R-<name>.<run> (R = last release, name has no digits,
+            //               Headwind ranks by the digits) | local 6.39.R-local.0; lab builds: ...-<name>-lab.<run>.
+            //  A lab build (-PcommandBuildKind=lab) gets -lab in the name (digits unchanged) and is refused on a tag.
+            def kind = project.findProperty('commandBuildKind') ?: 'release'
+            if (kind != 'release' && kind != 'lab') {
+                throw new GradleException("commandBuildKind must be release or lab, got: " + kind)
+            }
+            def ver = ImpressboxVersion.compute(impressboxVersionProps.getProperty('line'),
+                    impressboxVersionProps.getProperty('lastRelease') as int,
+                    System.getenv('GITHUB_RUN_NUMBER'), System.getenv('GITHUB_REF_TYPE'),
+                    System.getenv('GITHUB_REF_NAME'), kind == 'lab')
+            versionCode ver.code
+            versionName ver.name
+            // Device ID = the hardware serial number (as Android returns it); never ask on the device.
+            // The launcher passes it to the player (managed config "serial_number"), which reports the same ID
+            buildConfigField("String", "DEVICE_ID_CHOICE", "\"impressbox_serial\"")
+            buildConfigField("Boolean", "ASK_DEVICE_ID", "false")
+            buildConfigField("Boolean", "ENABLE_KIOSK_WITHOUT_OVERLAYS", "true")
+            buildConfigField("Boolean", "SET_DEFAULT_LAUNCHER_EARLY", "true")
+            buildConfigField("Boolean", "FORCE_SCREEN_ALWAYS_ON", "true")
+            // Installing CA certificates breaks the network on some panels (disabled in the 6.24 build too)
+            buildConfigField("Boolean", "INSTALL_CA_CERTIFICATES", "false")
+            // Panels must stay reachable over ADB for the Writer and technicians
+            buildConfigField("Boolean", "KEEP_ADB_ENABLED", "true")
+            // Wake-on-LAN is off unless the launcher setting wol_enabled=true: then the launcher finds and turns on
+            // the vendor switch, so the panel wakes up from a magic packet
+            buildConfigField("Boolean", "KEEP_WAKE_ON_LAN", "false")
+            // 9999 on the remote leaves kiosk mode; the launcher app setting kiosk_exit_code overrides it
+            buildConfigField("String", "KIOSK_EXIT_CODE", "\"9999\"")
+            // Remote-access WireGuard VPN. Without the launcher setting vpn_enabled it is on when this build can
+            // enroll by itself (VPN_REGISTER_SECRET below is set), else off; vpn_enabled overrides (VpnKeeper)
+            buildConfigField("Boolean", "VPN_SUPPORTED", "true")
+            // Devices enroll by themselves; the secret is k8s-services vpn/registrar-secret.sh, passed like the
+            // other impressbox secrets (-PimpressboxVpnSecret or ~/.gradle/gradle.properties). Without it the
+            // build can still use hand-set vpn_* settings, it just cannot enroll by itself.
+            buildConfigField("String", "VPN_REGISTER_URL", "\"https://wg.impressbox.eu/register\"")
+            buildConfigField("String", "VPN_REGISTER_SECRET",
+                    "\"" + (project.findProperty('impressboxVpnSecret') ?: '') + "\"")
+            buildConfigField("String", "REQUEST_SIGNATURE",
+                    "\"" + (project.findProperty('impressboxRequestSignature') ?: 'changeme-C3z9vi54') + "\"")
+            buildConfigField("String", "LIBRARY_API_KEY",
+                    "\"" + (project.findProperty('impressboxLibraryApiKey') ?: 'changeme-8gzk321W') + "\"")
+            // F-06: -PimpressboxAllowPushRunCommand=true turns the upstream runCommand push back on. Default: off.
+            buildConfigField("Boolean", "ALLOW_PUSH_RUN_COMMAND",
+                    ((project.findProperty('impressboxAllowPushRunCommand') ?: 'false').toString() == 'true' ? 'true' : 'false'))
+            // F-07: a signed build (signing key given) must not use the public placeholders or empty secrets.
+            // Unsigned builds (CI without secrets, forks, local) are not checked.
+            def secretProblems = ImpressboxSecrets.problems(project.hasProperty('impressboxStoreFile'),
+                    project.findProperty('impressboxRequestSignature') as String,
+                    project.findProperty('impressboxLibraryApiKey') as String,
+                    project.findProperty('impressboxVpnSecret') as String)
+            if (!secretProblems.isEmpty()) {
+                throw new GradleException("Signed impressbox build refused (F-07): " + secretProblems.join('; '))
+            }
+            // The player (com.impressplayer, CI-signed CN=Domas Velykis) may use the local API
+            buildConfigField("String", "LOCAL_API_CALLER_CERTS",
+                    "\"A7A7EAE8911E7522D00CFD377D5DED6F2BBEEF629DF6A37BB3C97AEEA96BEA53\"")
+            if (project.hasProperty('impressboxStoreFile')) {
+                signingConfig signingConfigs.impressbox
+            }
+        }
     }
 }
 
@@ -182,6 +325,9 @@ dependencies {
 
     // Worker
     implementation 'androidx.work:work-runtime:2.9.1'
+
+    // impressBox remote-access VPN: WireGuard userspace (Go) backend with its VpnService
+    implementation 'com.wireguard.android:tunnel:1.0.20230706'
 
     implementation('com.journeyapps:zxing-android-embedded:4.1.0') { transitive = false }
     implementation 'com.google.zxing:core:3.3.0'
