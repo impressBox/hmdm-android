@@ -379,6 +379,8 @@ public class MainActivity
                 }
                 ProUtils.sendExceptionToCrashlytics(e);
 
+                // impressBox: this handler replaced the one of App.onCreate
+                com.hmdm.launcher.impressbox.safemode.SafeMode.noteCrash();
                 CrashLoopProtection.registerFault(MainActivity.this);
                 // Restart launcher if there's a launcher restarter (and we're not in a crash loop)
                 if (!CrashLoopProtection.isCrashLoopDetected(MainActivity.this)) {
