@@ -95,6 +95,9 @@ public class KioskController {
             return false;
         }
 
+        // impressBox: the kiosk has been locked once, so the box counts as provisioned (adbd port restriction may start)
+        com.hmdm.launcher.impressbox.adb.fence.AndroidFence.onKioskLocked(activity);
+
         // The foreground app watchdog is not needed: lock task mode already prevents leaving the allowed apps
         try {
             activity.stopService(new Intent(activity, CheckForegroundApplicationService.class));

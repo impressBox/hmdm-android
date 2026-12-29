@@ -1,0 +1,928 @@
+{
+  "name": "impressBox launcher remote commands",
+  "contractVersion": 1,
+  "about": "A signed command inside a Headwind MDM push reaches the launcher's command executor when the player is dead. It is the second caller of the executor behind docs/launcher-local-api.json (the first caller is the player, over the local AIDL API). The Headwind server is not changed. The verifier in the launcher and every signer are checked against this file and its test vectors.",
+  "push": {
+    "messageType": "impressbox.cmd",
+    "payload": "String: the envelope, see envelope.format. One command per push, addressed to one device.",
+    "maxEnvelopeChars": 6000
+  },
+  "envelope": {
+    "format": "ibc1.<kid>.<payloadB64>.<sigB64>",
+    "prefix": "ibc1",
+    "kid": "Key id, 1-32 characters of [a-z0-9-]. It selects the public key compiled into the launcher.",
+    "payloadB64": "base64url without padding (RFC 4648 section 5) of the payload: the UTF-8 bytes of one JSON object, see payload.",
+    "sigB64": "base64url without padding of the signature, see signature.",
+    "parts": "Exactly four parts separated by '.'. No whitespace. Anything else is BAD_SIGNATURE."
+  },
+  "signature": {
+    "algorithm": "ECDSA, curve P-256 (secp256r1), SHA-256. Java name: SHA256withECDSA.",
+    "encoding": "ASN.1 DER SEQUENCE of two INTEGERs (r, s), as java.security.Signature and OpenSSL produce and accept. Not the 64-byte raw form of JWS.",
+    "signingInput": "The ASCII bytes of the first three parts with their dots: ibc1.<kid>.<payloadB64>. The prefix and the key id are therefore signed too.",
+    "canonicalForm": "The launcher never rebuilds the JSON. It verifies the signature over the characters it received and then parses exactly those payload bytes. Two JSON serialisers therefore cannot disagree. A signer writes the payload as: UTF-8, no byte order mark, object keys sorted by code point at every level, no whitespace between tokens, integers without fraction or exponent, no duplicate keys, strings not escaped beyond what JSON requires (Python: json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False)). The launcher does not refuse a validly signed payload for its key order or spacing, but it refuses duplicate keys.",
+    "publicKeyFormat": "X.509 SubjectPublicKeyInfo, DER, base64 (java.security.spec.X509EncodedKeySpec)."
+  },
+  "payload": {
+    "fields": {
+      "v": "int, required: 1",
+      "id": "String, required: a UUID in lower case with dashes (36 characters), made by the sender. It is the command id in every log line, at the sender and on the device.",
+      "device": "String, required: the HMDM device number of the one device that may run the command, 1-100 characters",
+      "cmd": "String, required: a name from commands",
+      "args": "Object, required: the arguments of the command; {} when it has none",
+      "iat": "long, required: when the command was signed, UTC seconds since 1970",
+      "exp": "long, required: the command is not started after this time, UTC seconds since 1970",
+      "sn": "String, optional in the format, expected from every signer: the hardware serial of the device (Build.getSerial), 1-64 printable ASCII characters without spaces. A signer takes it from the HMDM device info of the device. It binds the command to the hardware, which the server cannot rename (see verification step 4).",
+      "actor": "String, required: the person or the rule that asked, 1-100 characters, for example user:42 or rule:player-down. Copied into every log line of the command. It is a label for the audit, not an authorisation."
+    },
+    "unknownFields": "A field that is not listed here, or an argument that the command does not list, is BAD_ARGUMENT. A new field needs a new contract version.",
+    "defaultLifetimeSeconds": 600,
+    "maxLifetimeSeconds": 3600,
+    "maxPayloadBytes": 4096
+  },
+  "keys": {
+    "rule": "The launcher holds a compiled list of key id and public key. It has no way to add a key at run time. The repository is public; a public key is not a secret.",
+    "kidPrefixes": {
+      "test-": "Test vectors of this file. The private key is not in any repository. Only the unit tests hold this public key; no APK accepts it and a unit test checks that the key list of the main source set has no test- key.",
+      "lab-": "The lab signer. Accepted only by lab builds (branch builds with a name suffix in the version).",
+      "prod-": "The gateway's action path. Accepted by release builds."
+    }
+  },
+  "verification": {
+    "clock": "The launcher compares iat and exp with HMDM server time when it has it: the Date header of the latest HMDM HTTPS answer, carried forward with the monotonic clock. The clock never goes back: the highest server time seen is kept in a small file (it may lag by up to 300 s), a Date below it is ignored, and so is a Date far ahead of a plausible device clock. Without any usable Date the launcher uses the device clock, never below the stored maximum. A device with a wrong clock can therefore still be given setTime.",
+    "clockSkewSeconds": 120,
+    "seenIds": 1000,
+    "iatHighWaterMarkSeconds": 3840,
+    "steps": [
+      {
+        "step": 1,
+        "check": "The push payload has the envelope format, the prefix is ibc1, the key id is on the compiled list and both base64url parts decode",
+        "fails": "BAD_SIGNATURE"
+      },
+      {
+        "step": 2,
+        "check": "The signature verifies over the signing input with the key of that key id",
+        "fails": "BAD_SIGNATURE"
+      },
+      {
+        "step": 3,
+        "check": "The payload is at most maxPayloadBytes, is one JSON object without duplicate keys, has every required field with the right type and no unknown field, v is 1, id is a UUID, exp is later than iat and exp - iat is at most maxLifetimeSeconds. iat and exp are between 2020-01-01 and 2100-01-01 (UTC seconds) before they are subtracted. sn, when present, is a valid serial string",
+        "fails": "BAD_ARGUMENT"
+      },
+      {
+        "step": 4,
+        "check": "device equals this device's HMDM device number, compared as exact strings. Then the serial: when the device can read its hardware serial, sn must be present and equal to it (case does not matter); an envelope without sn is refused by release builds, accepted (and logged) by lab builds; a different sn is refused by both. When the device cannot read its serial (SecurityException, null or 'unknown') the number check alone applies and the launcher logs it once",
+        "fails": "WRONG_DEVICE"
+      },
+      {
+        "step": 5,
+        "check": "now is not later than exp + clockSkewSeconds and not earlier than iat - clockSkewSeconds; and iat is not below iatHighWaterMarkSeconds under the highest iat ever accepted (the mark is kept on disk), which is maxLifetimeSeconds + 2 * clockSkewSeconds",
+        "fails": "EXPIRED"
+      },
+      {
+        "step": 6,
+        "check": "id is not among the ids that passed this step and are still live: an id is kept until its exp + clockSkewSeconds is behind the monotonic server clock. The id is stored now, on disk, whatever happens next. When seenIds live ids are stored no new id is accepted (RATE_LIMITED) and none is forgotten; an id that cannot be written to disk is DUPLICATE",
+        "fails": "DUPLICATE or RATE_LIMITED"
+      },
+      {
+        "step": 7,
+        "check": "cmd is in commands and its callers include push",
+        "fails": "UNKNOWN_COMMAND"
+      },
+      {
+        "step": 8,
+        "check": "args match the command",
+        "fails": "BAD_ARGUMENT"
+      },
+      {
+        "step": 9,
+        "check": "The command passes to the executor shared with the local API: Android version, privilege level, configuration ownership, limits, then the action",
+        "fails": "UNSUPPORTED, NOT_DEVICE_OWNER, NEEDS_PRIVILEGE, MANAGED_BY_CONFIG, RATE_LIMITED, REFUSED, FAILED, ROLLED_BACK"
+      }
+    ],
+    "refusalLog": "Every refusal is reported with its code. After a failure in step 1 or 2 nothing of the payload is trusted: the report carries only the key id, the length and the SHA-256 of the envelope, and at most 10 such reports leave the device per hour."
+  },
+  "result": {
+    "fields": {
+      "id": "String: the command id",
+      "cmd": "String",
+      "actor": "String",
+      "code": "int, one of codes",
+      "codeName": "String: the name of the code",
+      "message": "String, for the log, at most 500 characters",
+      "data": "Object: the results of the command, at most maxDataBytes as JSON. Longer output goes into chunked events."
+    },
+    "maxDataBytes": 16384,
+    "stages": "received (after step 2, with the code of the refusal when steps 3-8 refuse), started (the executor took it), result (the final code, message and data). The event documents that carry them are defined in docs/launcher-events.json.",
+    "confirmedByEffect": "reboot and restartPlayer send their result only after the effect is seen: a new boot count, a healthy player. A result that waits for a reboot is kept on disk and sent after boot."
+  },
+  "codes": {
+    "OK": 0,
+    "CALLER_NOT_ALLOWED": 1,
+    "UNKNOWN_COMMAND": 2,
+    "BAD_ARGUMENT": 3,
+    "NOT_DEVICE_OWNER": 4,
+    "UNSUPPORTED": 5,
+    "MANAGED_BY_CONFIG": 6,
+    "REFUSED": 7,
+    "FAILED": 8,
+    "EXPIRED": 9,
+    "DUPLICATE": 10,
+    "BAD_SIGNATURE": 11,
+    "NEEDS_PRIVILEGE": 12,
+    "RATE_LIMITED": 13,
+    "ROLLED_BACK": 14,
+    "WRONG_DEVICE": 15
+  },
+  "codeNotes": {
+    "0-8": "The same numbers and meanings as docs/launcher-local-api.json. CALLER_NOT_ALLOWED belongs to the local API only.",
+    "UNSUPPORTED": "This device can never run the command or the argument: Android version too low, no such hardware, method not on this device class.",
+    "NEEDS_PRIVILEGE": "The device does not have the privilege level the command needs now. data.needs names the level, data.has the level reached.",
+    "MANAGED_BY_CONFIG": "The HMDM configuration owns the value or has switched the command off.",
+    "REFUSED": "The command is known and well formed but a rule of the launcher forbids it now: a key outside the allow-list, automatic time on, another session running.",
+    "RATE_LIMITED": "A limit of the command is used up. data.retryAfterSeconds says when it frees.",
+    "ROLLED_BACK": "A network change was applied, HMDM could not be reached within the verify time, and the previous state was restored.",
+    "WRONG_DEVICE": "Validly signed, but for another device. Not in the plan's first code list; added so that a captured push cannot be replayed to another device."
+  },
+  "privilegeLevels": {
+    "none": "Needs nothing. Works on any device that runs the launcher.",
+    "L0": "Device owner. On every enrolled device.",
+    "L1": "Development permissions granted once with pm grant: READ_LOGS, DUMP, PACKAGE_USAGE_STATS, WRITE_SECURE_SETTINGS.",
+    "L2": "Shell UID through the launcher's local ADB client. Only where adbd accepts the launcher.",
+    "L3": "Root: adb root on a userdebug ROM, or su. Never assumed.",
+    "vendor": "A vendor adapter of the device class (Hikvision OTAP, NovaStar, Sony BRAVIA). Named per command.",
+    "reported": "getCapabilities and every status event carry the level reached as owner, shell or root, plus the list of L1 permissions held."
+  },
+  "limits": {
+    "rule": "Limits count per device and per command, whoever asks: push, local API and first aid share one counter. The counters are kept on disk, so a reboot does not reset them. A refused command does not use a limit. A close of an ADB session (adbSession with minutes 0) never uses a limit and is not blocked by one (limit.exemptWhen).",
+    "networkGuard": "wifiAdd, setProxy and setPrivateDns run inside the network guard: remember the state, apply, wait up to verifySeconds for one successful HTTPS request to the HMDM server, otherwise restore the remembered state and answer ROLLED_BACK. One guarded command at a time; a second one is REFUSED. A device class on which the previous state cannot be restored does not offer the command (UNSUPPORTED, and absent from getCapabilities).",
+    "secrets": "The payload is signed, not encrypted: the HMDM server can read it. Arguments marked secret are never logged; events carry them as ***."
+  },
+  "commands": {
+    "getCapabilities": {
+      "level": "none",
+      "minSdk": 26,
+      "callers": [
+        "push",
+        "localApi"
+      ],
+      "limit": {
+        "max": 30,
+        "perSeconds": 3600
+      },
+      "args": {},
+      "results": {
+        "contractVersion": "int: the version of this contract the launcher implements",
+        "launcherVersion": "String",
+        "sdk": "int: Build.VERSION.SDK_INT",
+        "deviceOwner": "boolean",
+        "level": "String: owner | shell | root | none",
+        "permissions": "Array of String: the L1 permissions held, short names, for example READ_LOGS",
+        "vendorAdapters": "Array of String: the adapters present on this device, for example hikvision-otap",
+        "commands": "Object: command name to {available: boolean, reason: String, a code name, absent when available}. Only commands of this contract that the build knows. A command that needs a higher level, a newer Android or a switch in the configuration is listed as not available.",
+        "adbMode": "String: keep | on_demand | off",
+        "adb": "Object: status String ok | unreachable | unauthorized | error (what the launcher's local ADB client meets: unreachable = adbd closed, unauthorized = the launcher's key is not in adb_keys); port int (absent when none answered); publicKey String, the launcher's own ADB public key as a line of an adb_keys file (public half only), for the Writer to authorise"
+      },
+      "note": "Through the local API the existing getCapabilities() method keeps its list of names; this command is the long form."
+    },
+    "getStatus": {
+      "level": "none",
+      "minSdk": 26,
+      "callers": [
+        "push",
+        "localApi"
+      ],
+      "limit": {
+        "max": 60,
+        "perSeconds": 3600,
+        "exemptWhen": "the caller is localApi: the player polls getStatus and a read-only answer must not hit the hourly limit"
+      },
+      "args": {},
+      "results": "The results of getStatus in docs/launcher-local-api.json"
+    },
+    "reboot": {
+      "level": "L0",
+      "minSdk": 26,
+      "callers": [
+        "push",
+        "localApi"
+      ],
+      "limit": {
+        "max": 3,
+        "perSeconds": 86400
+      },
+      "args": {
+        "reason": "String, optional, at most 200 characters, written to the log"
+      },
+      "results": {
+        "bootCount": "int: Settings.Global.BOOT_COUNT after the reboot, null when the ROM has none",
+        "previousBootCount": "int or null",
+        "confirmedBy": "String: bootCount, uptime (uptime smaller than at the marker) or bootEpoch (boot time moved by more than 30 s); the last two need no BOOT_COUNT",
+        "bootReason": "String: sys.boot.reason, else ro.boot.bootreason (read without root), null when not readable",
+        "downSeconds": "int or null: from the marker written just before the reboot call to the start of the new boot"
+      },
+      "confirm": "From a push the result is sent after boot, when the boot count has grown or, without BOOT_COUNT, when a launcher-owned boot marker (uptime and wall clock before the reboot) shows a new boot. No new boot within 300 seconds is FAILED. Through the local API the answer stays as in launcher-local-api.json: OK first, reboot about 2 seconds later.",
+      "note": "The upstream Headwind push of type reboot is not this command and stays as it is."
+    },
+    "startPlayer": {
+      "level": "L0",
+      "minSdk": 26,
+      "callers": [
+        "push"
+      ],
+      "limit": {
+        "max": 12,
+        "perSeconds": 3600
+      },
+      "args": {
+        "waitSeconds": "int, optional, 5-120, default 60: how long to wait for the player to be healthy"
+      },
+      "results": {
+        "package": "String: the player package that was started",
+        "alreadyRunning": "boolean",
+        "healthy": "boolean: the player's health port answered within waitSeconds",
+        "foreground": "String: the foreground package at the end, absent when the launcher cannot read it",
+        "tookMs": "long"
+      },
+      "refuses": "FAILED when the player package is missing or disabled (data.installed, data.enabled). It never installs.",
+      "note": "The package is the player of the HMDM configuration, never an argument. A hidden player package is unhidden first. OK with healthy false means: started, in front, but the health port stayed silent."
+    },
+    "restartPlayer": {
+      "level": "L0",
+      "minSdk": 26,
+      "callers": [
+        "push"
+      ],
+      "limit": {
+        "max": 6,
+        "perSeconds": 3600,
+        "minIntervalSeconds": 120
+      },
+      "args": {
+        "method": "String, optional, default auto: auto | hide | killBackground | forceStop",
+        "waitSeconds": "int, optional, 5-120, default 60"
+      },
+      "methods": {
+        "hide": "L0: setApplicationHidden true, then false, then start",
+        "killBackground": "L0: move the player to the back, killBackgroundProcesses, then start",
+        "forceStop": "L2: am force-stop through the local ADB client, then start",
+        "auto": "The strongest method the device has: forceStop, then hide, then killBackground"
+      },
+      "results": {
+        "method": "String: the method that was used",
+        "pidBefore": "int, absent when not known",
+        "pidAfter": "int, absent when not known",
+        "healthy": "boolean",
+        "foreground": "String, absent when the launcher cannot read it",
+        "tookMs": "long"
+      },
+      "confirm": "OK only when the player has a new process and its health port answers, or it is in front, within waitSeconds. Otherwise FAILED with the same data.",
+      "refuses": "NEEDS_PRIVILEGE for forceStop without L2. RATE_LIMITED also when the last start of the player by the launcher was less than minIntervalSeconds ago, so that the player's safe mode is not triggered."
+    },
+    "adbSession": {
+      "level": "L0",
+      "minSdk": 26,
+      "callers": [
+        "push"
+      ],
+      "limit": {
+        "max": 6,
+        "perSeconds": 3600,
+        "exemptWhen": "args.minutes is 0: a close does not use a run and is not blocked when the 6 runs of the hour are used up"
+      },
+      "args": {
+        "minutes": "int, required, 0-120: how long ADB stays open from now. 0 closes the session now."
+      },
+      "results": {
+        "adbEnabled": "boolean",
+        "tcpPort": "int: 5555 when adbd is proven on the classic port after the command, 0 otherwise",
+        "portState": "String: proven | answersUnproven (something answers on 5555 but the launcher key is not authorised yet, so it is not proved to be adbd; wireless debugging is not switched on for it) | notListening",
+        "tcpListening": "boolean: adbd listens on 5555 (read from /proc/net/tcp and tcp6, else a local connect). The jump host runs adb connect only when this is true",
+        "portSource": "String: proc | connect, how tcpListening was found; '+unproven' is added when something answers on the port but did not pass the peer proof (then tcpListening is false)",
+        "wirelessDebugging": "boolean: Android 11+ wireless debugging is the open way in",
+        "expiresAt": "long: UTC seconds since 1970, absent when adb_mode is keep and on a close",
+        "minutes": "int: the granted length, absent on a close",
+        "extended": "boolean: a session was already open and only its expiry moved",
+        "alwaysOn": "boolean: true with adb_mode keep (ADB is permanently on, nothing was opened)",
+        "adbMode": "String: keep | on_demand | off"
+      },
+      "refuses": "MANAGED_BY_CONFIG when the configuration has not switched remote_shell on (also for a close with no session open; closing an open session always works). REFUSED when adb_mode is off. With adb_mode keep ADB is open anyway: the answer is OK, data says alwaysOn, and no expiry is set. FAILED when ADB could not be turned on (the session is not kept) or the session could not be written to disk.",
+      "note": "One session per device: a new command replaces the expiry of the running one. The session is kept on disk: a launcher restart keeps it until expiry, a device boot closes it. The launcher closes ADB at expiry, at every boot, when adb_mode stops being on_demand and when remote_shell is switched off, and reports open and close with the actor and cmdId (launcher.adb.session.opened and .closed). The answer waits up to 6 s for adbd to listen after ADB was opened, then up to 10 s for the adbd port restriction (adb_firewall) to run; when that is not done in time the answer and the opened event carry fence pending and the restriction reports its own launcher.adb.fence event later. Whether the classic TCP port opens depends on the device class (L2 or vendor); tcpPort and tcpListening say what happened. Dead-man rule (PLAN D3, setting adb_deadman, default off): with adb_mode on_demand, ADB opens when HMDM has not answered for 6 hours and closes again when it answers (launcher.adb.state reasons deadman and deadmanEnd)."
+    },
+    "collectDiag": {
+      "level": "none",
+      "minSdk": 26,
+      "callers": [
+        "push"
+      ],
+      "limit": {
+        "max": 6,
+        "perSeconds": 3600
+      },
+      "args": {
+        "sections": "Array of String, optional, default all that the device can give: status | packages | storage | network | permissions | logcatOwn | logcatAll | exitReasons",
+        "logcatLines": "int, optional, 100-5000, default 1000",
+        "sinceMinutes": "int, optional, 1-1440: only log lines newer than this"
+      },
+      "sectionLevels": {
+        "status": "none",
+        "packages": "none",
+        "storage": "none",
+        "network": "none",
+        "permissions": "none",
+        "logcatOwn": "none: the launcher's own lines",
+        "logcatAll": "L1 READ_LOGS",
+        "exitReasons": "L1 DUMP, Android 11+ (sdk 30): the exit reasons of the player"
+      },
+      "results": {
+        "diagId": "String: equals the command id; every chunk event carries it",
+        "sections": "Object: section name to {code: String, a code name, chunks: int, bytes: int}"
+      },
+      "maxTotalBytes": 2097152,
+      "maxChunkBytes": 102400,
+      "note": "The output goes to the log pipeline as chunked events, defined in docs/launcher-events.json. A section named in the arguments that the device cannot give is reported in results with NEEDS_PRIVILEGE or UNSUPPORTED; the command itself is OK when at least one section was sent. Output over maxTotalBytes is cut, oldest log lines first."
+    },
+    "exec": {
+      "level": "L2",
+      "minSdk": 26,
+      "callers": [
+        "push"
+      ],
+      "limit": {
+        "max": 30,
+        "perSeconds": 3600
+      },
+      "args": {
+        "command": "String, required, 1-2000 characters: one shell command line, run as sh -c. It has to match the allow-list of docs/launcher-adb-client.md as a whole, otherwise REFUSED",
+        "timeoutSeconds": "int, optional, 1-120, default 30",
+        "maxOutputBytes": "int, optional, 1024-262144, default 65536: stdout and stderr together",
+        "asRoot": "boolean, optional, default false: run at L3"
+      },
+      "results": {
+        "exitCode": "int, absent when the command timed out",
+        "timedOut": "boolean",
+        "output": "String: stdout and stderr, UTF-8 with invalid bytes replaced, as far as it fits in result data; the full output up to maxOutputBytes goes into chunked events",
+        "outputBytes": "int: bytes produced before the cut",
+        "truncated": "boolean",
+        "level": "String: shell | root",
+        "tookMs": "long",
+        "tier": "String: read | act, the tier of the allow-list the command matched",
+        "sha256": "String: hex SHA-256 of the output kept (up to maxOutputBytes), so the chunked events can be checked against the result"
+      },
+      "refuses": "NEEDS_PRIVILEGE without L2, or without L3 when asRoot is true. MANAGED_BY_CONFIG until the configuration switches remote_shell on (compiled default off). A command that runs into the timeout is killed and answers FAILED with timedOut true.",
+      "note": "Not interactive: no stdin, no terminal. One exec at a time; a second one is REFUSED. The command line is logged in full with the actor, so no secret belongs in it. Never offered through the local API."
+    },
+    "setSetting": {
+      "level": "L0",
+      "minSdk": 26,
+      "callers": [
+        "push"
+      ],
+      "limit": {
+        "max": 30,
+        "perSeconds": 3600
+      },
+      "args": {
+        "namespace": "String, required: launcher | global | secure | system",
+        "key": "String, required: a key of allowList for that namespace",
+        "value": "String, required. Numbers and booleans as text, as the Android settings store them"
+      },
+      "allowList": {
+        "global": {
+          "stay_on_while_plugged_in": {
+            "level": "L0",
+            "values": "0-7"
+          },
+          "wifi_sleep_policy": {
+            "level": "L0",
+            "values": "0 | 1 | 2"
+          },
+          "auto_time": {
+            "level": "L0",
+            "values": "0 | 1"
+          },
+          "auto_time_zone": {
+            "level": "L0",
+            "values": "0 | 1"
+          },
+          "ntp_server": {
+            "level": "L1",
+            "values": "host name, at most 253 characters"
+          }
+        },
+        "secure": {
+          "screensaver_enabled": {
+            "level": "L1",
+            "values": "0 | 1"
+          }
+        },
+        "system": {
+          "screen_off_timeout": {
+            "level": "L0",
+            "minSdk": 28,
+            "values": "milliseconds, 15000-2147483647"
+          },
+          "screen_brightness": {
+            "level": "L0",
+            "minSdk": 28,
+            "values": "0-255"
+          },
+          "screen_brightness_mode": {
+            "level": "L0",
+            "minSdk": 28,
+            "values": "0 | 1"
+          }
+        }
+      },
+      "results": {
+        "previousValue": "String, absent when the key had no value",
+        "value": "String: the value read back"
+      },
+      "refuses": "REFUSED for a key outside allowList. MANAGED_BY_CONFIG when the HMDM configuration sets the same key: the configuration wins and would undo the change at the next sync. NEEDS_PRIVILEGE when the key needs a level the device does not have.",
+      "note": "The allow-list is compiled into the launcher and grows only by a change of this file. Settings that have their own command are not on it: adb_enabled (adbSession), time, time zone, proxy, private DNS, Wi-Fi. The launcher gates remote_shell, adb_deadman, adb_mode, elk_enabled, elk_debug, wol_enabled, wol_settings, first_aid_mode, local_shell_auto and every adb_* key are refused in every namespace (REFUSED): only the HMDM configuration sets them. A refused key is logged as the event launcher.settings.refused (source command or wol, namespace, key, verdict, reason; never the value). Never written, whoever asks: adb_enabled and every adb_* key, install_non_market_apps, private_dns_*, global_http_proxy*, always_on_vpn*, development_settings_enabled, device_provisioned, and a few more kept in the class SettingsAllowList. A launcher value set here is a device-local override that lasts until the configuration sets that key."
+    },
+    "setAutoTime": {
+      "level": "L0",
+      "minSdk": 26,
+      "callers": [
+        "push",
+        "localApi"
+      ],
+      "limit": {
+        "max": 12,
+        "perSeconds": 3600
+      },
+      "args": {
+        "enabled": "boolean, required: automatic (network) time on or off"
+      },
+      "results": {}
+    },
+    "setTime": {
+      "level": "L0",
+      "minSdk": 28,
+      "callers": [
+        "push",
+        "localApi"
+      ],
+      "limit": {
+        "max": 12,
+        "perSeconds": 3600
+      },
+      "args": {
+        "epochMillis": "long, required: UTC milliseconds since 1970, between 2024-01-01 and 2100-01-01"
+      },
+      "results": {
+        "previousEpochMillis": "long: the device clock just before the change"
+      },
+      "refuses": "REFUSED while automatic time is on: send setAutoTime with enabled false first",
+      "note": "From a push the sender should set the clock to the time of signing plus the expected delivery delay, or send its own now: the launcher does not correct the value."
+    },
+    "setTimeZone": {
+      "level": "L0",
+      "minSdk": 28,
+      "callers": [
+        "push",
+        "localApi"
+      ],
+      "limit": {
+        "max": 12,
+        "perSeconds": 3600
+      },
+      "args": {
+        "zone": "String, required: an IANA time zone id, or auto to give the zone back to automatic detection"
+      },
+      "results": {
+        "zone": "String: the device time zone now",
+        "previousZone": "String"
+      },
+      "refuses": "MANAGED_BY_CONFIG while the HMDM configuration sets a fixed timeZone, as in launcher-local-api.json"
+    },
+    "setSystemUpdatePolicy": {
+      "level": "L0",
+      "minSdk": 26,
+      "callers": [
+        "push",
+        "localApi"
+      ],
+      "limit": {
+        "max": 12,
+        "perSeconds": 3600
+      },
+      "args": "The arguments of setSystemUpdatePolicy in docs/launcher-local-api.json",
+      "results": {},
+      "refuses": "MANAGED_BY_CONFIG as in launcher-local-api.json"
+    },
+    "setDeviceId": {
+      "level": "none",
+      "minSdk": 26,
+      "callers": [
+        "localApi"
+      ],
+      "limit": {
+        "max": 30,
+        "perSeconds": 3600
+      },
+      "args": {
+        "deviceId": "String, required: exactly 14 characters of 0-9 and A-Z"
+      },
+      "results": "The results of setDeviceId in docs/launcher-local-api.json",
+      "note": "Local API only (the player tells the launcher its deviceId). Not a push command."
+    },
+    "wifiAdd": {
+      "level": "L0",
+      "minSdk": 26,
+      "callers": [
+        "push"
+      ],
+      "limit": {
+        "max": 6,
+        "perSeconds": 3600
+      },
+      "networkGuard": true,
+      "args": {
+        "ssid": "String, required: 1-32 bytes as UTF-8",
+        "security": "String, required: open | wpa2-psk | wpa3-sae (wpa3-sae needs Android 10, sdk 29)",
+        "passphrase": "String, secret, required unless security is open: 8-63 characters",
+        "hidden": "boolean, optional, default false",
+        "connect": "boolean, optional, default true: switch to the network now. false only saves it.",
+        "verifySeconds": "int, optional, 30-300, default 90"
+      },
+      "results": {
+        "networkId": "int",
+        "connected": "boolean: the device is on this network at the end",
+        "previousSsid": "String, absent when Wi-Fi was not connected",
+        "transport": "String: wifi | ethernet | other, the transport that reached HMDM at the end"
+      },
+      "refuses": "UNSUPPORTED on a device without Wi-Fi. ROLLED_BACK when HMDM is not reachable within verifySeconds after the switch: the new network is removed and the previous one is connected again. BAD_ARGUMENT for a passphrase with security open.",
+      "note": "A network with the same SSID that the launcher added before is replaced. A network added by someone else is not touched (REFUSED). With connect false nothing can break, so the guard only saves. While Ethernet carries the traffic the device may stay on Ethernet: connected is then false and the code is OK."
+    },
+    "setProxy": {
+      "level": "L0",
+      "minSdk": 26,
+      "callers": [
+        "push"
+      ],
+      "limit": {
+        "max": 6,
+        "perSeconds": 3600
+      },
+      "networkGuard": true,
+      "args": {
+        "mode": "String, required: none | manual | pac",
+        "host": "String, manual only: host name or IP address, at most 253 characters",
+        "port": "int, manual only: 1-65535",
+        "exclusionList": "Array of String, manual only, optional, at most 50 entries of at most 253 characters",
+        "pacUrl": "String, pac only: an http or https URL, at most 1000 characters",
+        "verifySeconds": "int, optional, 30-300, default 90"
+      },
+      "results": {
+        "previous": "Object: {mode, host, port, pacUrl} as they were"
+      },
+      "refuses": "MANAGED_BY_CONFIG when the HMDM configuration sets a proxy. ROLLED_BACK when HMDM is not reachable through the new proxy within verifySeconds. BAD_ARGUMENT for arguments of another mode.",
+      "note": "The global recommended proxy of the device owner (setRecommendedGlobalProxy). Apps that ignore the system proxy are not affected. Proxy credentials are not supported."
+    },
+    "setPrivateDns": {
+      "level": "L0",
+      "minSdk": 29,
+      "callers": [
+        "push"
+      ],
+      "limit": {
+        "max": 6,
+        "perSeconds": 3600
+      },
+      "networkGuard": true,
+      "args": {
+        "mode": "String, required: off | opportunistic | hostname",
+        "host": "String, hostname only: the DNS-over-TLS server name, at most 253 characters",
+        "verifySeconds": "int, optional, 30-300, default 90"
+      },
+      "results": {
+        "previousMode": "String",
+        "previousHost": "String, absent when the previous mode was not hostname"
+      },
+      "refuses": "UNSUPPORTED below Android 10. ROLLED_BACK when the host does not answer as a DNS-over-TLS server or HMDM is not reachable within verifySeconds. NEEDS_PRIVILEGE for mode off without L1.",
+      "note": "opportunistic and hostname use the device-owner API of Android 10. Android has no device-owner call for off: the launcher writes the private_dns_mode setting, which needs L1."
+    },
+    "ethernetSet": {
+      "level": "L2",
+      "minSdk": 26,
+      "callers": [
+        "push"
+      ],
+      "limit": {
+        "max": 6,
+        "perSeconds": 3600
+      },
+      "networkGuard": true,
+      "args": {
+        "mode": "String, required: dhcp | static",
+        "iface": "String, optional, default eth0: 1-15 characters, a-z and 0-9, starting with a letter",
+        "address": "String, static only: dotted IPv4 address of the device",
+        "prefix": "int, static only: 8-30",
+        "gateway": "String, static only: dotted IPv4, a host of the same subnet as address, not address itself",
+        "dns": "Array of String, static only: 1-4 dotted IPv4 servers",
+        "verifySeconds": "int, optional, 30-300, default 90"
+      },
+      "results": {
+        "route": "String: the route that wrote it, shell or a vendor adapter id",
+        "iface": "String",
+        "previous": "Object: the configuration before the change, {mode: dhcp} or {mode: static, address, prefix, gateway, dns}"
+      },
+      "refuses": "UNSUPPORTED on every device class that is not proven (the command is then absent from getCapabilities); at this contract version no class is proven. BAD_ARGUMENT for an address of 0.0.0.0, the limited broadcast, loopback, multicast, 0.x.x.x or class E, for a gateway outside the subnet, the network or broadcast address of the subnet, a prefix outside 8-30, no DNS server or more than four, or arguments of the other mode; nothing is written then. NEEDS_PRIVILEGE when the local adb shell is not reachable, or is the shell UID on Android 11 or later (it needs root there). ROLLED_BACK when HMDM is not reachable over the new configuration within verifySeconds, or after a restart in the middle of the change. FAILED when the route's read-back does not show the new configuration (the old one is restored first).",
+      "note": "Inside the network guard. The previous configuration (DHCP or static) is read through the same route that writes, and is on disk in the pending record before anything is written. Routes: the shell route runs a main class of the launcher with app_process over the local adb shell and calls the hidden IEthernetManager (shell UID: Android 8-10; root: any level); vendor adapters (Hikvision, NovaStar) are separate routes. The command is offered only on device classes that an allow-list in the launcher names, each proven in the lab to write and restore; the list is empty until then."
+    }
+  },
+  "testKey": {
+    "warning": "TEST KEY. For the test vectors below and for unit tests only. No APK may accept this key: it must not appear in the key list of the main source set, and a unit test checks that. The private key is in no repository.",
+    "kid": "test-2026-12",
+    "algorithm": "ECDSA P-256, SHA-256, DER signature",
+    "spkiBase64": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7agDPLzRUAJAJkre34I2hnAit+ApTTItSed6alWf0oQYGQDtY9NhCcaiPIyiDMZE5JxcFI7EZZOrEoL//RlMzA==",
+    "spkiSha256": "105e74833ea96994146bf0abe676cacab5ab6ebf855dfea51901ca2c066f81b7",
+    "x": "eda8033cbcd1500240264adedf8236867022b7e0294d322d49e77a6a559fd284",
+    "y": "181900ed63d36109c6a23c8ca20cc644e49c5c148ec46593ab1282fffd194ccc",
+    "pem": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE7agDPLzRUAJAJkre34I2hnAit+Ap\nTTItSed6alWf0oQYGQDtY9NhCcaiPIyiDMZE5JxcFI7EZZOrEoL//RlMzA==\n-----END PUBLIC KEY-----\n"
+  },
+  "testVectors": {
+    "about": "Each vector: verify envelope on a device whose HMDM number is given.deviceNumber, at time given.now (UTC seconds), with given.seenIds already stored. expect is ACCEPT (steps 1-8 pass; the executor is not part of the vectors) or the code name of the refusal. payloadJson is the decoded payload, for the reader; the envelope is what counts. Signatures are ECDSA and random: a signer cannot reproduce these bytes, it must produce envelopes that verify.",
+    "vectors": [
+      {
+        "name": "reboot-accept",
+        "about": "Signed reboot inside its lifetime.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvciJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0.MEYCIQDq6n9_cJa6TdVtXIJ8PpF7W-5jmx5cV3EDdDy4olyv2AIhAJW2yu_rsG5GZyGkqTzMi4yiOEkhsjnv2uFd52wPfHbB",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vector\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "ACCEPT"
+      },
+      {
+        "name": "restartPlayer-accept",
+        "about": "Signed restartPlayer.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJtZXRob2QiOiJhdXRvIiwid2FpdFNlY29uZHMiOjYwfSwiY21kIjoicmVzdGFydFBsYXllciIsImRldmljZSI6IlRFU1QtREVWSUNFLTAwMDEiLCJleHAiOjE3OTcyMDcwMDAsImlhdCI6MTc5NzIwNjQwMCwiaWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJ2IjoxfQ.MEYCIQCs2UaSuxLe-oyqDxsQSucLfSDnU6sZT15_0UwYAxTfrQIhAN-GaytmBw9PJUYTJ8Tj698bS8FTvSiEDaBxiQ3vKdrl",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"method\":\"auto\",\"waitSeconds\":60},\"cmd\":\"restartPlayer\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000002\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "ACCEPT"
+      },
+      {
+        "name": "adbSession-accept",
+        "about": "Signed adbSession for 30 minutes.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InVzZXI6NDIiLCJhcmdzIjp7Im1pbnV0ZXMiOjMwfSwiY21kIjoiYWRiU2Vzc2lvbiIsImRldmljZSI6IlRFU1QtREVWSUNFLTAwMDEiLCJleHAiOjE3OTcyMDcwMDAsImlhdCI6MTc5NzIwNjQwMCwiaWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDMiLCJ2IjoxfQ.MEUCIQCe775FtCxL2fYuWJQ2-IAdz93VWmCTvTohnm6zjto72gIgOqtCv5XFTGkgfTH4yu5WTrbCzDzYSCblaTAwcLEKtpk",
+        "payloadJson": "{\"actor\":\"user:42\",\"args\":{\"minutes\":30},\"cmd\":\"adbSession\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000003\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "ACCEPT"
+      },
+      {
+        "name": "non-ascii-actor-accept",
+        "about": "The actor has a non-ASCII letter: the payload is UTF-8 and the signature covers its base64url text.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InVzZXI6xb0tNDIiLCJhcmdzIjp7InpvbmUiOiJFdXJvcGUvVmlsbml1cyJ9LCJjbWQiOiJzZXRUaW1lWm9uZSIsImRldmljZSI6IlRFU1QtREVWSUNFLTAwMDEiLCJleHAiOjE3OTcyMDcwMDAsImlhdCI6MTc5NzIwNjQwMCwiaWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDQiLCJ2IjoxfQ.MEUCIQCAAVRZtnmreTjZUdJcXfsLoawkSPK_4WyBg7l76iOYyAIgBNsBWVifyAn7Q4z7E54XwImceIxw3EjxhxDn1lYYMgY",
+        "payloadJson": "{\"actor\":\"user:Ž-42\",\"args\":{\"zone\":\"Europe/Vilnius\"},\"cmd\":\"setTimeZone\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000004\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "ACCEPT"
+      },
+      {
+        "name": "not-canonical-accept",
+        "about": "Keys not sorted, with whitespace: the launcher verifies the received bytes and does not refuse the layout.",
+        "envelope": "ibc1.test-2026-12.ewogInYiOiAxLAogImlkIjogIjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwNSIsCiAiZGV2aWNlIjogIlRFU1QtREVWSUNFLTAwMDEiLAogImNtZCI6ICJnZXRDYXBhYmlsaXRpZXMiLAogImFyZ3MiOiB7fSwKICJpYXQiOiAxNzk3MjA2NDAwLAogImV4cCI6IDE3OTcyMDcwMDAsCiAiYWN0b3IiOiAidGVzdDp2ZWN0b3IiCn0.MEUCIBoHXMdlV0kKW-TIlz5_JB76EUvYFL_QQGopgVC20NSlAiEAh2yMDIBa1xMuZuhlJxNsXhbcjmRVr3oZ1PiMRDqVQ04",
+        "payloadJson": "{\n \"v\": 1,\n \"id\": \"00000000-0000-4000-8000-000000000005\",\n \"device\": \"TEST-DEVICE-0001\",\n \"cmd\": \"getCapabilities\",\n \"args\": {},\n \"iat\": 1797206400,\n \"exp\": 1797207000,\n \"actor\": \"test:vector\"\n}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "ACCEPT"
+      },
+      {
+        "name": "at-expiry-skew-accept",
+        "about": "now is exactly exp + clockSkewSeconds: still inside.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvciJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0.MEYCIQDq6n9_cJa6TdVtXIJ8PpF7W-5jmx5cV3EDdDy4olyv2AIhAJW2yu_rsG5GZyGkqTzMi4yiOEkhsjnv2uFd52wPfHbB",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vector\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797207120,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "ACCEPT"
+      },
+      {
+        "name": "tampered-payload",
+        "about": "The payload of reboot-accept with one letter changed, under the old signature.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvUiJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0.MEYCIQDq6n9_cJa6TdVtXIJ8PpF7W-5jmx5cV3EDdDy4olyv2AIhAJW2yu_rsG5GZyGkqTzMi4yiOEkhsjnv2uFd52wPfHbB",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vectoR\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "BAD_SIGNATURE"
+      },
+      {
+        "name": "wrong-key",
+        "about": "Signed with a key the launcher does not hold, under the test key id.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvciJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0.MEYCIQDmN_twezog73R3X8_6i79b8UxC5n_3IawQwmg6DieunwIhAOi6tvTAwvQdI_6XyPoFSE82YFUnKaIeCJV1i-Va2QY9",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vector\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "BAD_SIGNATURE"
+      },
+      {
+        "name": "unknown-kid",
+        "about": "A key id that is not on the compiled list.",
+        "envelope": "ibc1.nobody-1.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvciJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0.MEUCIQDJjLnDzz5HSMom7JcC3aIwjni_ZZr0mVifx8Amf_tIOQIgAXLbvl1E1twMqoibQ-EbGi3NiW5DlVGfbTbLQQa9OCU",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vector\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "BAD_SIGNATURE"
+      },
+      {
+        "name": "kid-swapped",
+        "about": "reboot-accept with another key id in the envelope: the key id is part of the signing input.",
+        "envelope": "ibc1.test-2026-13.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvciJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0.MEYCIQDq6n9_cJa6TdVtXIJ8PpF7W-5jmx5cV3EDdDy4olyv2AIhAJW2yu_rsG5GZyGkqTzMi4yiOEkhsjnv2uFd52wPfHbB",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vector\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "BAD_SIGNATURE"
+      },
+      {
+        "name": "bad-prefix",
+        "about": "reboot-accept with the prefix ibc2.",
+        "envelope": "ibc2.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvciJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0.MEYCIQDq6n9_cJa6TdVtXIJ8PpF7W-5jmx5cV3EDdDy4olyv2AIhAJW2yu_rsG5GZyGkqTzMi4yiOEkhsjnv2uFd52wPfHbB",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vector\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "BAD_SIGNATURE"
+      },
+      {
+        "name": "no-signature",
+        "about": "Three parts only.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvciJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vector\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "BAD_SIGNATURE"
+      },
+      {
+        "name": "signature-not-der",
+        "about": "The signature part is 64 zero bytes, not a DER signature.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvciJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vector\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "BAD_SIGNATURE"
+      },
+      {
+        "name": "expired",
+        "about": "reboot-accept one second after exp + clockSkewSeconds.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvciJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0.MEYCIQDq6n9_cJa6TdVtXIJ8PpF7W-5jmx5cV3EDdDy4olyv2AIhAJW2yu_rsG5GZyGkqTzMi4yiOEkhsjnv2uFd52wPfHbB",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vector\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797207121,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "EXPIRED"
+      },
+      {
+        "name": "not-yet-valid",
+        "about": "reboot-accept one second before iat - clockSkewSeconds.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvciJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0.MEYCIQDq6n9_cJa6TdVtXIJ8PpF7W-5jmx5cV3EDdDy4olyv2AIhAJW2yu_rsG5GZyGkqTzMi4yiOEkhsjnv2uFd52wPfHbB",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vector\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797206279,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "EXPIRED"
+      },
+      {
+        "name": "wrong-device",
+        "about": "reboot-accept delivered to another device.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvciJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0.MEYCIQDq6n9_cJa6TdVtXIJ8PpF7W-5jmx5cV3EDdDy4olyv2AIhAJW2yu_rsG5GZyGkqTzMi4yiOEkhsjnv2uFd52wPfHbB",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vector\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0002",
+          "seenIds": []
+        },
+        "expect": "WRONG_DEVICE"
+      },
+      {
+        "name": "duplicate",
+        "about": "reboot-accept a second time.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJyZWFzb24iOiJ0ZXN0IHZlY3RvciJ9LCJjbWQiOiJyZWJvb3QiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidiI6MX0.MEYCIQDq6n9_cJa6TdVtXIJ8PpF7W-5jmx5cV3EDdDy4olyv2AIhAJW2yu_rsG5GZyGkqTzMi4yiOEkhsjnv2uFd52wPfHbB",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"reason\":\"test vector\"},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000001\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": [
+            "00000000-0000-4000-8000-000000000001"
+          ]
+        },
+        "expect": "DUPLICATE"
+      },
+      {
+        "name": "unknown-command",
+        "about": "Validly signed, but the command is not in the list.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6e30sImNtZCI6ImZvcm1hdERpc2siLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA2IiwidiI6MX0.MEUCID2tT_opnWLtafWpwJOyuoAXZ113sHT7ViUjzmzDPV_xAiEA_Ov-mLnh4SBeFdR-9nDijsaL6rTS4rG5ztv-5tjJ3wQ",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{},\"cmd\":\"formatDisk\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000006\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "UNKNOWN_COMMAND"
+      },
+      {
+        "name": "lifetime-too-long",
+        "about": "exp - iat is 7200 seconds.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6e30sImNtZCI6InJlYm9vdCIsImRldmljZSI6IlRFU1QtREVWSUNFLTAwMDEiLCJleHAiOjE3OTcyMTM2MDAsImlhdCI6MTc5NzIwNjQwMCwiaWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDciLCJ2IjoxfQ.MEUCIQCvp6UlekttweP3TghOr8wX_sRqhpvu9vxHhhtT5wig3AIgVHludwQE8pgC8Wp7J5yUFavMWeXKx7Bomn_SglUYBr8",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797213600,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000007\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "BAD_ARGUMENT"
+      },
+      {
+        "name": "unknown-field",
+        "about": "A payload field that the contract does not list.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6e30sImNtZCI6InJlYm9vdCIsImRldmljZSI6IlRFU1QtREVWSUNFLTAwMDEiLCJleHAiOjE3OTcyMDcwMDAsImV4dHJhIjp0cnVlLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDA4IiwidiI6MX0.MEQCIDeXJksTat1pf79wFcuXt_ttVhYDq8JBTrp5qLzCVTuZAiAShv0MuguLx1RXLfrttOpkQ6VFIaVm9z4TkeVA8ndckw",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"extra\":true,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000008\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "BAD_ARGUMENT"
+      },
+      {
+        "name": "bad-argument",
+        "about": "adbSession for 121 minutes: over the maximum.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6eyJtaW51dGVzIjoxMjF9LCJjbWQiOiJhZGJTZXNzaW9uIiwiZGV2aWNlIjoiVEVTVC1ERVZJQ0UtMDAwMSIsImV4cCI6MTc5NzIwNzAwMCwiaWF0IjoxNzk3MjA2NDAwLCJpZCI6IjAwMDAwMDAwLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwOSIsInYiOjF9.MEQCIFClCjYCR6lYuFPETHvQ2NbL7B_737nhJkh9BifO7YnZAiBXI_QEwRC3SbNXbsFueCAaq-D-9iOEFBnWUhef1VbJZg",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{\"minutes\":121},\"cmd\":\"adbSession\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000009\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "BAD_ARGUMENT"
+      },
+      {
+        "name": "duplicate-key",
+        "about": "The payload has the key cmd twice.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6e30sImNtZCI6InJlYm9vdCIsImNtZCI6ImV4ZWMiLCJkZXZpY2UiOiJURVNULURFVklDRS0wMDAxIiwiZXhwIjoxNzk3MjA3MDAwLCJpYXQiOjE3OTcyMDY0MDAsImlkIjoiMDAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDEwIiwidiI6MX0.MEQCIGvT9NFt-gaGME5xyaGBzkaY-W1b3ZiDC7HC9b8bLo9bAiA5Xm11_s0KmMfRT52JZSua7dTflMqWmm4rCqhHaFkkcQ",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{},\"cmd\":\"reboot\",\"cmd\":\"exec\",\"device\":\"TEST-DEVICE-0001\",\"exp\":1797207000,\"iat\":1797206400,\"id\":\"00000000-0000-4000-8000-000000000010\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "BAD_ARGUMENT"
+      },
+      {
+        "name": "wrong-device-before-expired",
+        "about": "Wrong device and long expired: the device check comes first.",
+        "envelope": "ibc1.test-2026-12.eyJhY3RvciI6InRlc3Q6dmVjdG9yIiwiYXJncyI6e30sImNtZCI6InJlYm9vdCIsImRldmljZSI6IlRFU1QtREVWSUNFLTAwMDIiLCJleHAiOjE3OTcxMjA2MDAsImlhdCI6MTc5NzEyMDAwMCwiaWQiOiIwMDAwMDAwMC0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMTEiLCJ2IjoxfQ.MEUCIQC06A_7P3jHziGa0YjcIk4_1of9S9-cmiRY80Sk48DLBAIgdHZbNegjyI7CPL3Y_CpgZzZRoHd5JL2jI1V4pjPk6nM",
+        "payloadJson": "{\"actor\":\"test:vector\",\"args\":{},\"cmd\":\"reboot\",\"device\":\"TEST-DEVICE-0002\",\"exp\":1797120600,\"iat\":1797120000,\"id\":\"00000000-0000-4000-8000-000000000011\",\"v\":1}",
+        "given": {
+          "now": 1797206460,
+          "deviceNumber": "TEST-DEVICE-0001",
+          "seenIds": []
+        },
+        "expect": "WRONG_DEVICE"
+      }
+    ]
+  }
+}

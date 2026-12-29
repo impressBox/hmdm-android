@@ -35,6 +35,14 @@ public class CrashLoopProtection {
         preferences.edit().putInt(FAULT_COUNTER_PREFERENCE, crashCounter).commit();
     }
 
+    // impressBox: safe mode forgets the faults counted while the modules it switches off were running
+    public static void clear(Context context) {
+        context.getApplicationContext().getSharedPreferences(FAULT_PREFERENCE_NAME, Context.MODE_PRIVATE).edit()
+                .putInt(FAULT_COUNTER_PREFERENCE, 0)
+                .putLong(LAST_FAULT_TIME_PREFERENCE, 0)
+                .commit();
+    }
+
     // Protection against looping
     // Returns false if loop is detected
     public static boolean isCrashLoopDetected(Context context) {

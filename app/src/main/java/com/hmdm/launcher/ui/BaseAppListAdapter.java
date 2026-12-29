@@ -28,6 +28,7 @@ import com.hmdm.launcher.Const;
 import com.hmdm.launcher.R;
 import com.hmdm.launcher.databinding.ItemAppBinding;
 import com.hmdm.launcher.helper.SettingsHelper;
+import com.hmdm.launcher.impressbox.KioskRelock;
 import com.hmdm.launcher.json.ServerConfig;
 import com.hmdm.launcher.server.UnsafeOkHttpClient;
 import com.hmdm.launcher.util.AppInfo;
@@ -283,6 +284,10 @@ public abstract class BaseAppListAdapter extends RecyclerView.Adapter<BaseAppLis
     protected void chooseApp(AppInfo appInfo) {
         switch (appInfo.type) {
             case AppInfo.TYPE_APP:
+                // impressBox: the kiosk app opened while kiosk mode is suspended locks it again (MainActivity opens it)
+                if (KioskRelock.onDesktopLaunch(parentActivity, appInfo.packageName)) {
+                    break;
+                }
                 Intent launchIntent = getLaunchIntentForApp(appInfo);
                 if (launchIntent != null) {
                     // These magic flags are found in the source code of the default Android launcher

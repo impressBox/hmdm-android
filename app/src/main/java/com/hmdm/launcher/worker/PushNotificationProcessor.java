@@ -36,15 +36,18 @@ import com.hmdm.launcher.Const;
 import com.hmdm.launcher.db.DatabaseHelper;
 import com.hmdm.launcher.db.DownloadTable;
 import com.hmdm.launcher.helper.ConfigUpdater;
+import com.hmdm.launcher.impressbox.guard.StoragePathRule;
 import com.hmdm.launcher.helper.SettingsHelper;
 import com.hmdm.launcher.json.Application;
 import com.hmdm.launcher.json.Download;
+import com.hmdm.launcher.impressbox.command.CommandPush;
 import com.hmdm.launcher.json.PushMessage;
 import com.hmdm.launcher.json.ServerConfig;
 import com.hmdm.launcher.util.InstallUtils;
 import com.hmdm.launcher.util.LegacyUtils;
 import com.hmdm.launcher.util.RemoteLogger;
 import com.hmdm.launcher.util.SystemUtils;
+import com.hmdm.launcher.impressbox.guard.PushIntentRule;
 import com.hmdm.launcher.util.Utils;
 
 import org.json.JSONArray;
@@ -68,6 +71,8 @@ public class PushNotificationProcessor {
 
     public static void process(PushMessage message, Context context) {
         RemoteLogger.log(context, Const.LOG_INFO, "Got Push Message, type " + message.getMessageType());
+        // impressBox: launcher.push.received event, type and size only (P1.3)
+        com.hmdm.launcher.impressbox.LauncherEvents.pushReceived(context, message);
         if (message.getMessageType().equals(PushMessage.TYPE_CONFIG_UPDATED)) {
             // Update local configuration
             ConfigUpdater.notifyConfigUpdate(context);
@@ -105,6 +110,11 @@ public class PushNotificationProcessor {
             return;
         } else if (message.getMessageType().equals(PushMessage.TYPE_RUN_COMMAND)) {
             // Run a command-line script
+            // impressBox F-06: build flag ALLOW_PUSH_RUN_COMMAND (default false); false refuses and logs the push
+            if (!BuildConfig.ALLOW_PUSH_RUN_COMMAND) {
+                RemoteLogger.log(context, Const.LOG_WARN, "push_runCommand refused: disabled in this build");
+                return;
+            }
             executor.execute(() -> runCommand(context, message.getPayloadJSON()));
             return;
         } else if (message.getMessageType().equals(PushMessage.TYPE_REBOOT)) {
@@ -136,6 +146,11 @@ public class PushNotificationProcessor {
             // Clear application data
             executor.execute(() -> clearAppData(context, message.getPayloadJSON()));
             return;
+        } else if (CommandPush.MESSAGE_TYPE.equals(message.getMessageType())) {
+            // impressBox: signed remote command (docs/launcher-remote-commands.md). The payload is the raw envelope
+            // string; the impressbox/command package verifies and runs it, nothing of it is trusted here.
+            executor.execute(() -> CommandPush.handle(context, message.getPayload()));
+            return;
         }
 
         // Send broadcast to all plugins
@@ -153,6 +168,10 @@ public class PushNotificationProcessor {
         }
         try {
             String pkg = payload.getString("pkg");
+            if (PushIntentRule.targetsOwnPackage(pkg, context.getPackageName())) {
+                RemoteLogger.log(context, Const.LOG_WARN, "runApp refused: the target is the launcher");
+                return;
+            }
             String action = payload.optString("action", null);
             JSONObject extras = payload.optJSONObject("extra");
             String data = payload.optString("data", null);
@@ -173,6 +192,9 @@ public class PushNotificationProcessor {
                     String key;
                     while (keys.hasNext()) {
                         key = keys.next();
+                        if (PushIntentRule.isProtectedExtra(key)) {
+                            continue; // impressBox: launcher extras are never passed on
+                        }
                         Object value = extras.get(key);
                         if (value instanceof String) {
                             launchIntent.putExtra(key, (String) value);
@@ -204,6 +226,10 @@ public class PushNotificationProcessor {
         try {
             String pkg = payload.optString("pkg", null);
             String action = payload.optString("action", null);
+            if (PushIntentRule.targetsOwnPackage(pkg, context.getPackageName())) {
+                RemoteLogger.log(context, Const.LOG_WARN, "broadcast refused: the target is the launcher");
+                return;
+            }
             JSONObject extras = payload.optJSONObject("extra");
             String data = payload.optString("data", null);
             Intent intent = new Intent();
@@ -225,6 +251,9 @@ public class PushNotificationProcessor {
                 String key;
                 while (keys.hasNext()) {
                     key = keys.next();
+                    if (PushIntentRule.isProtectedExtra(key)) {
+                        continue; // impressBox: launcher extras are never passed on
+                    }
                     Object value = extras.get(key);
                     if (value instanceof String) {
                         intent.putExtra(key, (String) value);
@@ -257,6 +286,8 @@ public class PushNotificationProcessor {
 
         try {
             String pkg = payload.getString("pkg");
+            // impressBox: launcher.app.removed / failed event after the package list is checked (P1.3)
+            com.hmdm.launcher.impressbox.LauncherEvents.appRemoveWatch(context, pkg, "push");
             InstallUtils.silentUninstallApplication(context, pkg);
             RemoteLogger.log(context, Const.LOG_INFO, "Uninstalled application: " + pkg);
         } catch (Exception e) {
@@ -273,7 +304,10 @@ public class PushNotificationProcessor {
 
         try {
             String path = payload.getString("path");
-            File file = new File(Environment.getExternalStorageDirectory(), path);
+            File file = resolveStoragePath(context, path);
+            if (file == null) {
+                return;
+            }
             file.delete();
             RemoteLogger.log(context, Const.LOG_INFO, "Deleted file: " + path);
         } catch (Exception e) {
@@ -282,11 +316,24 @@ public class PushNotificationProcessor {
         }
     }
 
+    /** impressBox: the push path, resolved; null (and a log line) when it would leave external storage. */
+    private static File resolveStoragePath(Context context, String path) {
+        File file = StoragePathRule.resolveUnder(Environment.getExternalStorageDirectory(), path);
+        if (file == null) {
+            RemoteLogger.log(context, Const.LOG_WARN, "File push refused: path is outside external storage");
+        }
+        return file;
+    }
+
     private static void deleteRecursive(File fileOrDirectory) {
-        if (fileOrDirectory.isDirectory()) {
+        // impressBox: a link that leads out of the tree is removed itself, its target is not entered
+        if (fileOrDirectory.isDirectory()
+                && StoragePathRule.isStrictlyInside(Environment.getExternalStorageDirectory(), fileOrDirectory)) {
             File[] childFiles = fileOrDirectory.listFiles();
-            for (File child : childFiles) {
-                deleteRecursive(child);
+            if (childFiles != null) {
+                for (File child : childFiles) {
+                    deleteRecursive(child);
+                }
             }
         }
         fileOrDirectory.delete();
@@ -300,7 +347,10 @@ public class PushNotificationProcessor {
 
         try {
             String path = payload.getString("path");
-            File file = new File(Environment.getExternalStorageDirectory(), path);
+            File file = resolveStoragePath(context, path);
+            if (file == null) {
+                return;
+            }
             deleteRecursive(file);
             RemoteLogger.log(context, Const.LOG_INFO, "Deleted directory: " + path);
         } catch (Exception e) {
@@ -317,13 +367,19 @@ public class PushNotificationProcessor {
 
         try {
             String path = payload.getString("path");
-            File file = new File(Environment.getExternalStorageDirectory(), path);
+            File file = resolveStoragePath(context, path);
+            if (file == null) {
+                return;
+            }
             if (!file.isDirectory()) {
                 RemoteLogger.log(context, Const.LOG_WARN, "Directory purge failed: not a directory: " + path);
                 return;
             }
             String recursive = payload.optString("recursive");
             File[] childFiles = file.listFiles();
+            if (childFiles == null) {
+                return;
+            }
             for (File child : childFiles) {
                 if (recursive == null || !recursive.equals("1")) {
                     if (!child.isDirectory()) {
@@ -392,6 +448,27 @@ public class PushNotificationProcessor {
         DownloadTable.deleteAll(db);
     }
 
+    /** True when the intent would be handled by an activity of the launcher itself (explicit or by resolution). */
+    private static boolean resolvesToOwnPackage(Context context, Intent intent) {
+        String own = context.getPackageName();
+        if (intent.getComponent() != null && own.equals(intent.getComponent().getPackageName())) {
+            return true;
+        }
+        if (own.equals(intent.getPackage())) {
+            return true;
+        }
+        java.util.List<android.content.pm.ResolveInfo> found = context.getPackageManager()
+                .queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+        if (found != null) {
+            for (android.content.pm.ResolveInfo ri : found) {
+                if (ri.activityInfo != null && own.equals(ri.activityInfo.packageName)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static void callIntent(Context context, JSONObject payload) {
         if (payload == null) {
             RemoteLogger.log(context, Const.LOG_WARN, "Calling intent failed: no parameters specified");
@@ -416,6 +493,9 @@ public class PushNotificationProcessor {
                 String key;
                 while (keys.hasNext()) {
                     key = keys.next();
+                    if (PushIntentRule.isProtectedExtra(key)) {
+                        continue; // impressBox: launcher extras are never passed on
+                    }
                     Object value = extras.get(key);
                     if (value instanceof String) {
                         i.putExtra(key, (String) value);
@@ -427,6 +507,11 @@ public class PushNotificationProcessor {
                         i.putExtra(key, ((Boolean) value).booleanValue());
                     }
                 }
+            }
+            // impressBox: an intent that the launcher starts must not reach the launcher itself
+            if (resolvesToOwnPackage(context, i)) {
+                RemoteLogger.log(context, Const.LOG_WARN, "Calling intent refused: it resolves to the launcher");
+                return;
             }
             i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

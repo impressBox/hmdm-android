@@ -25,6 +25,7 @@ import android.content.SharedPreferences;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.hmdm.launcher.BuildConfig;
 import com.hmdm.launcher.json.Application;
+import com.hmdm.launcher.impressbox.guard.ServerSettingsSnapshot;
 import com.hmdm.launcher.json.ApplicationSetting;
 import com.hmdm.launcher.json.RemoteFile;
 import com.hmdm.launcher.json.ServerConfig;
@@ -72,6 +73,8 @@ public class SettingsHelper {
     private ServerConfig config;
     private ServerConfig oldConfig;
     private Map<String,ApplicationSetting> appSettings = new HashMap<>();
+    // impressBox: what the server sent, read-only copy; the launcher's own gates read it, not appSettings
+    private volatile ServerSettingsSnapshot serverSettings = ServerSettingsSnapshot.EMPTY;
     private Set<String> allowedClasses = new HashSet<>();
 
     private static SettingsHelper instance;
@@ -350,6 +353,8 @@ public class SettingsHelper {
         updateAllowedClassesSet(config);
         this.oldConfig = this.config;
         this.config = config;
+        // impressBox: the VPN settings may have changed
+        com.hmdm.launcher.impressbox.vpn.VpnKeeper.requestCheck();
     }
 
     public ServerConfig getConfig() {
@@ -393,10 +398,16 @@ public class SettingsHelper {
     }
 
     private void updateAppSettingsMap(ServerConfig config) {
-        if (config == null || config.getApplicationSettings() == null) {
+        if (config == null) {
+            return;
+        }
+        if (config.getApplicationSettings() == null) {
+            // impressBox: no settings from the server means no gate is set
+            serverSettings = ServerSettingsSnapshot.EMPTY;
             return;
         }
         appSettings.clear();
+        ServerSettingsSnapshot.Builder server = new ServerSettingsSnapshot.Builder();
         for (ApplicationSetting setting : config.getApplicationSettings()) {
             String key = setting.getPackageId() + "." + setting.getName();
             ApplicationSetting copy = new ApplicationSetting(setting);
@@ -410,7 +421,9 @@ public class SettingsHelper {
                 copy.setValue(newValue);
             }
             appSettings.put(key, copy);
+            server.add(setting.getPackageId(), setting.getName(), copy.getValue());
         }
+        serverSettings = server.build();
     }
 
     private void updateAllowedClassesSet(ServerConfig config) {
@@ -432,6 +445,14 @@ public class SettingsHelper {
             return null;
         }
         return setting.getValue();
+    }
+
+    /**
+     * impressBox: the value the server configured for a setting of an application, never a value written
+     * locally through setAppPreference (the plugin API). The launcher's gates and settings use this.
+     */
+    public String getServerAppSetting(String packageId, String attr) {
+        return serverSettings.get(packageId, attr);
     }
 
     public boolean setAppPreference(String packageId, String attr, String value) {

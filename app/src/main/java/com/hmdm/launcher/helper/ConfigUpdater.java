@@ -53,7 +53,6 @@ import java.net.URL;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.GregorianCalendar;
-import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -89,18 +88,23 @@ public class ConfigUpdater {
     private List<RemoteFile> filesForInstall = new LinkedList();
     private List< Application > applicationsForInstall = new LinkedList();
     private List< Application > applicationsForRun = new LinkedList();
-    private Map<String, File> pendingInstallations = new HashMap<String,File>();
-    private BroadcastReceiver appInstallReceiver;
+    // impressBox: shared by overlapping update flows, see InstallWatch
+    private final com.hmdm.launcher.impressbox.install.InstallWatch<BroadcastReceiver> installWatch =
+            new com.hmdm.launcher.impressbox.install.InstallWatch<>();
+    private final Map<String, File> pendingInstallations = installWatch.pending();
     private int retryCount;
     private int retryDelay;
     private boolean loadOnly = false;
     private boolean userInteraction;
+    private long syncStartedAt; // impressBox: for the launcher.config.* events
 
     public List<Application> getApplicationsForRun() {
         return applicationsForRun;
     }
 
     public static void notifyConfigUpdate(final Context context) {
+        // impressBox: the sync that follows is the push's (trigger of launcher.config.updated, P1.3)
+        com.hmdm.launcher.impressbox.LauncherEvents.configPushSeen();
         if (SettingsHelper.getInstance(context).isMainActivityRunning()) {
             Log.d(Const.LOG_TAG, "Main activity is running, using activity updater");
             LocalBroadcastManager.getInstance(context).
@@ -140,6 +144,7 @@ public class ConfigUpdater {
         this.context = context;
         this.uiNotifier = uiNotifier;
         this.userInteraction = userInteraction;
+        syncStartedAt = System.currentTimeMillis();
 
         // Work around a strange bug with stale SettingsHelper instance: re-read its value
         settingsHelper = SettingsHelper.getInstance(context.getApplicationContext());
@@ -163,16 +168,26 @@ public class ConfigUpdater {
                 switch ( result ) {
                     case Const.TASK_SUCCESS:
                         RemoteLogger.log(context, Const.LOG_INFO, "Configuration updated");
+                        // impressBox: HMDM answered (dead-man rule of the on-demand ADB session)
+                        com.hmdm.launcher.impressbox.adb.AdbSessionService.configUpdated(context);
+                        // impressBox: launcher.config.updated event, names of changed settings only (P1.3)
+                        com.hmdm.launcher.impressbox.LauncherEvents.configSucceeded(context, userInteraction, syncStartedAt, settingsHelper.getConfig());
                         updateRemoteLogConfig();
                         break;
                     case Const.TASK_ERROR:
                         RemoteLogger.log(context, Const.LOG_WARN, "Failed to update config: server error");
+                        com.hmdm.launcher.impressbox.adb.AdbSessionService.hmdmFailed(context); // impressBox: dead-man rule
+                        // impressBox: launcher.config.failed event (P1.3)
+                        com.hmdm.launcher.impressbox.LauncherEvents.configFailed(context, userInteraction, "http", getErrorText());
                         if (uiNotifier != null) {
                             uiNotifier.onConfigUpdateServerError(getErrorText());
                         }
                         break;
                     case Const.TASK_NETWORK_ERROR:
                         RemoteLogger.log(context, Const.LOG_WARN, "Failed to update config: network error");
+                        com.hmdm.launcher.impressbox.adb.AdbSessionService.hmdmFailed(context); // impressBox: dead-man rule
+                        // impressBox: launcher.config.failed event (P1.3)
+                        com.hmdm.launcher.impressbox.LauncherEvents.configFailed(context, userInteraction, "connect", getErrorText());
                         if (retryCount > 0) {
                             // Retry the request because WiFi may not yet be initialized
                             retryCount--;
@@ -504,9 +519,10 @@ public class ConfigUpdater {
 
                     if (remoteFile.isRemove()) {
                         RemoteLogger.log(context, Const.LOG_DEBUG, "Removing file: " + remoteFile.getPath());
-                        File file = InstallUtils.getFileByPath(remoteFile.getPath());
+                        // impressBox: same path rule as when the list was built (never the launcher's own data)
+                        File file = com.hmdm.launcher.impressbox.guard.RemoteFilePaths.resolve(context, remoteFile.getPath());
                         try {
-                            if (file.exists()) {
+                            if (file != null && file.exists()) {
                                 file.delete();
                             }
                             RemoteFileTable.deleteByPath(DatabaseHelper.instance(context).getWritableDatabase(), remoteFile.getPath());
@@ -566,8 +582,11 @@ public class ConfigUpdater {
 
                         if (file != null) {
                             remoteFileStatus.downloaded = true;
-                            File finalFile = InstallUtils.getFileByPath(remoteFile.getPath());
+                            File finalFile = com.hmdm.launcher.impressbox.guard.RemoteFilePaths.resolve(context, remoteFile.getPath());
                             try {
+                                if (finalFile == null) {
+                                    throw new IllegalStateException("remote file path refused");
+                                }
                                 if (finalFile.exists()) {
                                     finalFile.delete();
                                 }
@@ -781,12 +800,22 @@ public class ConfigUpdater {
         }
         if (applicationsForInstall.size() > 0 && isGoodTimeForAppUpdate && isGoodNetworkForUpdate) {
             Application application = applicationsForInstall.remove(0);
+            // impressBox: until the work ends the package is in neither the list nor the pending installations
+            if (!application.isRemove()) {
+                com.hmdm.launcher.impressbox.install.InstallWatch.taken(application.getPkg());
+            }
 
             new AsyncTask<Application, Void, ApplicationStatus>() {
 
                 @Override
                 protected ApplicationStatus doInBackground(Application... applications) {
                     final Application application = applications[0];
+                    // impressBox: a removal was not marked as taken and must not release an install of the package
+                    return application.isRemove() ? process(application)
+                            : com.hmdm.launcher.impressbox.install.InstallWatch.work(application.getPkg(), () -> process(application));
+                }
+
+                private ApplicationStatus process(final Application application) {
                     ApplicationStatus applicationStatus = null;
 
                     if (application.isRemove()) {
@@ -885,6 +914,8 @@ public class ConfigUpdater {
                                     });
                         } catch (Exception e) {
                             RemoteLogger.log(context, Const.LOG_WARN, "Failed to download app " + application.getPkg() + ": " + e.getMessage());
+                            // impressBox: launcher.app.failed event, stage download (P1.3)
+                            com.hmdm.launcher.impressbox.LauncherEvents.appDownloadFailed(context, application.getPkg(), application.getVersion(), e.getMessage(), "config");
                             e.printStackTrace();
                             // Save the download attempt in the database
                             saveFailedAttempt(context, lastDownload, application.getUrl(), tempPath, false, false);
@@ -1031,6 +1062,7 @@ public class ConfigUpdater {
                         e.printStackTrace();
                     }
                 }
+                // impressBox: keeps the receiver if an installation outlived the wait or a new one began
                 unregisterAppInstallReceiver();
                 if (uiNotifier != null) {
                     uiNotifier.onAllAppInstallComplete();
@@ -1045,9 +1077,10 @@ public class ConfigUpdater {
     private void registerAppInstallReceiver(final String appPermissionStrategy) {
         // Here we handle the completion of the silent app installation in the device owner mode
         // These intents are not delivered to LocalBroadcastManager
-        if (appInstallReceiver == null) {
+        // impressBox: a receiver already waiting for an installation is kept
+        installWatch.listen(() -> {
             Log.d(Const.LOG_TAG, "Install completion receiver prepared");
-            appInstallReceiver = new BroadcastReceiver() {
+            BroadcastReceiver receiver = new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
                     if (intent.getAction().equals(Const.ACTION_INSTALL_COMPLETE)) {
@@ -1077,6 +1110,8 @@ public class ConfigUpdater {
                                 String packageName = intent.getStringExtra(Const.PACKAGE_NAME);
                                 if (packageName != null) {
                                     RemoteLogger.log(context, Const.LOG_DEBUG, "App " + packageName + " installed successfully");
+                                    // impressBox: launcher.app.installed / updated event (P1.3)
+                                    com.hmdm.launcher.impressbox.LauncherEvents.appInstallSucceeded(context, packageName, "config");
                                     Log.i(Const.LOG_TAG, "Install complete: " + packageName);
                                     File file = pendingInstallations.get(packageName);
                                     if (file != null) {
@@ -1142,6 +1177,9 @@ public class ConfigUpdater {
                                 }
                                 RemoteLogger.log(context, Const.LOG_ERROR, logRecord);
                                 if (packageName != null) {
+                                    // impressBox: launcher.app.failed event, one per failed attempt (P1.3)
+                                    com.hmdm.launcher.impressbox.LauncherEvents.appInstallFailed(context, packageName, "install",
+                                            statusMessage + (extraMessage != null && extraMessage.length() > 0 ? ": " + extraMessage : ""), "config");
                                     File file = pendingInstallations.get(packageName);
                                     if (file != null) {
                                         pendingInstallations.remove(packageName);
@@ -1157,37 +1195,35 @@ public class ConfigUpdater {
                     }
                 }
             };
-        } else {
-            // Renewed the configuration multiple times?
-            unregisterAppInstallReceiver();
-        }
 
-        try {
-            Log.d(Const.LOG_TAG, "Install completion receiver registered");
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.registerReceiver(appInstallReceiver, new IntentFilter(Const.ACTION_INSTALL_COMPLETE), Context.RECEIVER_EXPORTED);
-            } else {
-                context.registerReceiver(appInstallReceiver, new IntentFilter(Const.ACTION_INSTALL_COMPLETE));
+            try {
+                Log.d(Const.LOG_TAG, "Install completion receiver registered");
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.registerReceiver(receiver, new IntentFilter(Const.ACTION_INSTALL_COMPLETE), Context.RECEIVER_EXPORTED);
+                } else {
+                    context.registerReceiver(receiver, new IntentFilter(Const.ACTION_INSTALL_COMPLETE));
+                }
+            } catch (Exception e) {
+                // On earlier Android versions (4, 5):
+                // Fatal Exception: android.content.ReceiverCallNotAllowedException
+                // BroadcastReceiver components are not allowed to register to receive intents
+                e.printStackTrace();
             }
-        } catch (Exception e) {
-            // On earlier Android versions (4, 5):
-            // Fatal Exception: android.content.ReceiverCallNotAllowedException
-            // BroadcastReceiver components are not allowed to register to receive intents
-            e.printStackTrace();
-        }
+            return receiver;
+        });
     }
 
     private void unregisterAppInstallReceiver() {
-        if (appInstallReceiver != null) {
+        // impressBox: never while an installation is pending, its completion would be lost
+        installWatch.stopIfIdle(receiver -> {
             try {
                 Log.d(Const.LOG_TAG, "Install completion receiver unregistered");
-                context.unregisterReceiver(appInstallReceiver);
+                context.unregisterReceiver(receiver);
             } catch (Exception e) {
                 // Receiver not registered
                 e.printStackTrace();
             }
-            appInstallReceiver = null;
-        }
+        });
     }
 
     private void installApplicationFromPlayMarket(final String uri, final String packageName) {
@@ -1209,10 +1245,15 @@ public class ConfigUpdater {
             startLauncherRestarter();
         }
         String versionData = version == null || version.equals("0") ? "" : " " + version;
+        // impressBox: remember the version on the device and the time for the app events (P1.3)
+        com.hmdm.launcher.impressbox.LauncherEvents.appInstallBegin(context, packageName, version);
         if (Utils.isDeviceOwner(context) || BuildConfig.SYSTEM_PRIVILEGES) {
-            pendingInstallations.put(packageName, file);
             RemoteLogger.log(context, Const.LOG_INFO, "Silently installing app " + packageName + versionData);
-            InstallUtils.silentInstallApplication(context, file, packageName, new InstallUtils.InstallErrorHandler() {
+            // impressBox: pending while it is handed to the installer; the receiver is registered again here because
+            // another flow may have unregistered it while this application was downloading
+            installWatch.handOver(packageName, file, () -> {
+                registerAppInstallReceiver(settingsHelper.getConfig() != null ? settingsHelper.getConfig().getAppPermissions() : null);
+                InstallUtils.silentInstallApplication(context, file, packageName, new InstallUtils.InstallErrorHandler() {
                 @Override
                 public void onInstallError(String msg) {
                     Log.i(Const.LOG_TAG, "installApplication(): error installing app " + packageName);
@@ -1226,8 +1267,15 @@ public class ConfigUpdater {
                     if (msg != null) {
                         RemoteLogger.log(context, Const.LOG_WARN, "Failed to install app " + packageName + ": " + msg);
                     }
+                    // impressBox: launcher.app.failed event (P1.3)
+                    com.hmdm.launcher.impressbox.LauncherEvents.appInstallFailed(context, packageName, "install", msg, "config");
                     // Save failed install attempt to prevent next downloads
                     saveFailedAttempt(context, null, "", file.getAbsolutePath(), true, false);
+                    // impressBox: go on with the next application (this one is off the list). MainActivity does
+                    // that itself in onAppInstallError, a second call there would run two chains at once
+                    if (!(uiNotifier instanceof com.hmdm.launcher.ui.MainActivity)) {
+                        handler.post(() -> loadAndInstallApplications());
+                    }
                     /*
                     handler.post(new Runnable() {
                         @Override
@@ -1246,6 +1294,7 @@ public class ConfigUpdater {
                     });
                      */
                 }
+                });
             });
         } else {
             RemoteLogger.log(context, Const.LOG_INFO, "Asking user to install app " + packageName + versionData);
@@ -1259,6 +1308,8 @@ public class ConfigUpdater {
                     if (msg != null) {
                         RemoteLogger.log(context, Const.LOG_WARN, "Failed to install app " + packageName + ": " + msg);
                     }
+                    // impressBox: launcher.app.failed event (P1.3)
+                    com.hmdm.launcher.impressbox.LauncherEvents.appInstallFailed(context, packageName, "install", msg, "config");
                     // Save failed install attempt to prevent next downloads
                     saveFailedAttempt(context, null, "", file.getAbsolutePath(), true, false);
                     handler.post(new Runnable() {
@@ -1275,6 +1326,8 @@ public class ConfigUpdater {
     private void uninstallApplication(final String packageName) {
         if (Utils.isDeviceOwner(context) || BuildConfig.SYSTEM_PRIVILEGES) {
             RemoteLogger.log(context, Const.LOG_INFO, "Silently uninstall app " + packageName);
+            // impressBox: launcher.app.removed / failed event after the package list is checked (P1.3)
+            com.hmdm.launcher.impressbox.LauncherEvents.appRemoveWatch(context, packageName, "config");
             InstallUtils.silentUninstallApplication(context, packageName);
         } else {
             RemoteLogger.log(context, Const.LOG_INFO, "Asking user to uninstall app " + packageName);

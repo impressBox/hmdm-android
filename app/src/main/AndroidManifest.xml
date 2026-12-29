@@ -38,8 +38,13 @@
     <uses-permission android:name="android.permission.READ_PRIVILEGED_PHONE_STATE"
         tools:ignore="ProtectedPermissions"/>
     <uses-permission android:name="android.permission.GET_TASKS"/>
+    <!-- impressBox: restartPlayer method killBackground -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
                      tools:ignore="ProtectedPermissions"/>
+    <!-- impressBox: development permissions that the launcher grants itself through its local ADB client (P3.7) -->
+    <uses-permission android:name="android.permission.READ_LOGS" tools:ignore="ProtectedPermissions"/>
+    <uses-permission android:name="android.permission.DUMP" tools:ignore="ProtectedPermissions"/>
     <uses-permission android:name="android.permission.INJECT_EVENTS"
         tools:ignore="ProtectedPermissions"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
@@ -70,7 +75,15 @@
         tools:ignore="ProtectedPermissions"/>
     <uses-permission android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions"/>
+    <!-- Granted once by the impressBox Writer (pm grant) so the launcher can apply immersive mode itself -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"
+        tools:ignore="ProtectedPermissions"/>
     <uses-permission android:name="android.permission.REBOOT"
+        tools:ignore="ProtectedPermissions"/>
+    <!-- collectDiag: never requested at runtime, only used when something (the impressBox Writer, pm grant) has granted them -->
+    <uses-permission android:name="android.permission.READ_LOGS"
+        tools:ignore="ProtectedPermissions"/>
+    <uses-permission android:name="android.permission.DUMP"
         tools:ignore="ProtectedPermissions"/>
 
     <uses-permission android:name="android.permission.MANAGE_DEVICE_POLICY_AIRPLANE_MODE" />
@@ -249,6 +262,14 @@
             </intent-filter>
         </service>
 
+        <!-- impressBox local API for the player (docs/launcher-local-api.json). Exported, but every command checks
+             the caller's signing certificate against BuildConfig.LOCAL_API_CALLER_CERTS -->
+        <service android:name=".impressbox.localapi.LocalApiService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.impressbox.launcher.LOCAL_API" />
+            </intent-filter>
+        </service>
+
         <service android:name=".pro.service.CheckForegroundAppAccessibilityService"
                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
                  android:label="@string/white_app_name"
@@ -281,6 +302,33 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Push notification service"/>
         </service>
+
+        <!-- impressBox remote-access VPN: the WireGuard VpnService (declared by the wireguard tunnel library)
+             and its control receiver run in their own process, so the tunnel survives launcher crashes -->
+        <service
+            android:name="com.wireguard.android.backend.GoBackend$VpnService"
+            android:process=":vpn"
+            tools:node="merge">
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="true" />
+        </service>
+        <!-- impressBox adbd port restriction: the ":vpn" process asks the main process to look at it (no effect while adb_firewall is off) -->
+        <receiver
+            android:name=".impressbox.adb.fence.FenceTriggerReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.hmdm.launcher.impressbox.adb.fence.POKE" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".impressbox.vpn.VpnControlReceiver"
+            android:process=":vpn"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.hmdm.launcher.impressbox.vpn.APPLY" />
+            </intent-filter>
+        </receiver>
 
     </application>
 
