@@ -44,6 +44,8 @@ import java.util.Map;
  * are reset and only a {@code paused} decision (with the reason) is reported. And a silent health port proves nothing until
  * it has answered once for this package and versionCode: before that only the "player process is gone" part of reflex 1
  * works, and one {@code noHealthPort} decision is reported instead of the "behind" and "silent" reflexes.
+ * Where the configuration has kiosk mode off, first aid works only with {@code first_aid_without_kiosk = start}, and then it
+ * only starts a player that is dead ({@link #tickWithoutKiosk}): never a restart, and being behind another app is no reason.
  * In observe mode the actions are only counted in memory, so caps and timing behave as they would in act mode; only
  * act mode writes the {@link ActionStore}.
  */
@@ -104,7 +106,7 @@ public final class FirstAidRules {
             resetTimers();
             return FirstAidDecision.NONE;
         }
-        String pause = snap.pauseReason(OPERATOR_GRACE_MS);
+        String pause = snap.pauseReason(OPERATOR_GRACE_MS, cfg.withoutKiosk);
         if (pause != null) {
             resetTimers();
             Long last = lastPauseReportMono.get(pause);
@@ -113,6 +115,9 @@ public final class FirstAidRules {
             }
             lastPauseReportMono.put(pause, obs.monoMs);
             return special(FirstAidDecision.Kind.PAUSED, cfg, obs, pause);
+        }
+        if (!snap.kioskRequired) {
+            return tickWithoutKiosk(cfg, obs, snap);
         }
         boolean behind = behindForeground(cfg, obs);
         playback.sample(obs.monoMs, obs.healthy && !behind);
@@ -163,6 +168,45 @@ public final class FirstAidRules {
             return FirstAidDecision.NONE;
         }
         return decide(cfg, obs, snap, reflex, action, sinceMs);
+    }
+
+    /**
+     * Kiosk mode off by the configuration: other apps may be in front on purpose, so only a dead player counts, and the only
+     * action is a start, which does no harm to a player that is alive after all. Dead means: the process is known to be gone
+     * for {@code startAfterMs}, or the launcher cannot see other processes (the usual case without a shell) and the health
+     * port, which answered before for this version, has been silent for {@code healthSilentMs}. A process known to be there
+     * is left alone.
+     */
+    private FirstAidDecision tickWithoutKiosk(FirstAidConfig cfg, FirstAidObservation obs, FirstAidSnapshot snap) {
+        playback.sample(obs.monoMs, obs.healthy);
+        if (obs.healthy || obs.process == FirstAidObservation.Process.PRESENT) {
+            resetTimers();
+            return FirstAidDecision.NONE;
+        }
+        if (obs.process == FirstAidObservation.Process.GONE) {
+            c2Since = -1;
+            if (c1Since < 0) {
+                c1Since = obs.monoMs;
+            }
+            long goneMs = obs.monoMs - c1Since;
+            return goneMs < cfg.startAfterMs ? FirstAidDecision.NONE : decide(cfg, obs, snap,
+                    FirstAidDecision.Reflex.PLAYER_GONE, FirstAidDecision.Action.START, goneMs);
+        }
+        c1Since = -1;
+        if (!snap.healthPortSeen) {
+            resetTimers();
+            if (!due(lastNoHealthReportMono, obs.monoMs)) {
+                return FirstAidDecision.NONE;
+            }
+            lastNoHealthReportMono = obs.monoMs;
+            return special(FirstAidDecision.Kind.NO_HEALTH_PORT, cfg, obs, null);
+        }
+        if (c2Since < 0) {
+            c2Since = obs.monoMs;
+        }
+        long silentMs = obs.monoMs - c2Since;
+        return silentMs < cfg.healthSilentMs ? FirstAidDecision.NONE : decide(cfg, obs, snap,
+                FirstAidDecision.Reflex.HEALTH_SILENT, FirstAidDecision.Action.START, silentMs);
     }
 
     private FirstAidDecision special(FirstAidDecision.Kind kind, FirstAidConfig cfg, FirstAidObservation obs, String reason) {

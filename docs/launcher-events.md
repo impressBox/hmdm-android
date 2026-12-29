@@ -160,6 +160,13 @@ Rules that tie them together:
   and `args.decisionId` (so the limits, the 2-minute start log and the `launcher.cmd.*` events are the remote command's own),
   then one `launcher.firstaid.result` with the same `decisionId`. First aid can run only these two commands: never `reboot`.
   `launcher.status` carries `firstAid.mode` and `restartsLastHour`.
+  Without kiosk mode: `first_aid_without_kiosk` = `off` (default, also for a typo) | `start`. With `start`, first aid also
+  works where the configuration itself has kiosk mode off (never while kiosk is suspended), but only to start a dead
+  player: process known to be gone for N s (`playerGone`), or process not visible to the launcher and the health port, armed
+  as above, silent for M min (`healthSilent` with `startPlayer`). It never restarts, a player that is alive behind another
+  app is left alone, and a known other app in front pauses it (`otherApp`; home screens, the launcher and
+  `first_aid_allowed_foreground` do not count). The launcher knows the app in front only with usage access, so do not set
+  it on configurations where another app is meant to stay in front. `first_aid_mode` must still be `observe` or `act`.
 - **VPN.** `handshake` is sent on a change of state only. The handshake age is in every `launcher.status`. `up`, `down` and `handshake` share a limit of 6 events per 10 minutes: the rest are dropped and the next one carries `suppressed` (the count); `launcher.status` always has the true state. Enrolment success is sent when the address is new or after a failure; the same failure again at most once an hour.
 - **Times.** `ts` is in milliseconds. Every other moment in a payload (`iat`, `exp`, `expiresAt`, `openedAt`) is in
   UTC seconds, as in the remote commands contract.

@@ -75,7 +75,8 @@ public final class FirstAidDecision {
     public final String foregroundPackage;
     /** The health port answers (false for every reflex that fires; kept for the evidence object). */
     public final boolean playerRunning;
-    /** Why first aid paused (kind PAUSED): kioskNotRequired | adbSession | adminScreen | displayOff | operatorCommand. */
+    /** Why first aid paused (kind PAUSED): kioskNotRequired | adbSession | adminScreen | displayOff | operatorCommand |
+     * otherApp. */
     public final String reason;
 
     FirstAidDecision(Kind kind, Reflex reflex, Action action, FirstAidMode mode, String decisionId, long conditionSec,

@@ -17,6 +17,7 @@
 package com.hmdm.launcher.impressbox.firstaid;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -237,6 +238,99 @@ public class FirstAidGuardsTest {
         assertEquals("adbSession", snap(true, true, true, false, 0L, true, false).pauseReason(OPERATOR));
         assertEquals("adminScreen", snap(true, false, true, false, 0L, true, false).pauseReason(OPERATOR));
         assertEquals("displayOff", snap(true, false, false, false, 0L, true, false).pauseReason(OPERATOR));
+    }
+
+    // ---- kiosk mode off by the configuration, first_aid_without_kiosk = start
+
+    private static FirstAidConfig noKioskCfg(FirstAidMode mode) {
+        return new FirstAidConfig(mode, 60_000, 300_000, true, Collections.<String>emptySet(), true);
+    }
+
+    private static FirstAidSnapshot noKiosk(boolean armed, boolean otherApp) {
+        return new FirstAidSnapshot(false, false, false, true, null, armed, false, true, otherApp);
+    }
+
+    @Test
+    public void withoutTheSettingABoxWithoutKioskStaysPaused() {
+        assertPausedOnce(noKiosk(true, false), "kioskNotRequired");
+    }
+
+    @Test
+    public void aSuspendedKioskStaysPausedWithTheSetting() {
+        FirstAidRules r = rules();
+        List<FirstAidDecision> ds = run(r, noKioskCfg(FirstAidMode.ACT), snap(false, false, false, true, null, true, false),
+                Process.GONE, false, null, null, 600_000);
+        assertEquals(1, ds.size());
+        assertEquals("kioskNotRequired", ds.get(0).reason);
+        assertTrue(saved.isEmpty());
+    }
+
+    @Test
+    public void withoutKioskAGonePlayerIsStarted() {
+        FirstAidRules r = rules();
+        List<FirstAidDecision> ds = run(r, noKioskCfg(FirstAidMode.ACT), noKiosk(false, false), Process.GONE, false, null,
+                null, 120_000);
+        assertEquals(1, ds.size());
+        assertEquals(Kind.ACT, ds.get(0).kind);
+        assertEquals(FirstAidDecision.Reflex.PLAYER_GONE, ds.get(0).reflex);
+        assertEquals(FirstAidDecision.Action.START, ds.get(0).action);
+    }
+
+    @Test
+    public void withoutKioskASilentPlayerOfUnknownStateIsStartedNotRestarted() {
+        FirstAidRules r = rules();
+        FirstAidConfig c = noKioskCfg(FirstAidMode.ACT);
+        assertTrue(run(r, c, noKiosk(true, false), Process.UNKNOWN, false, null, null, 300_000).isEmpty());
+        FirstAidDecision d = tick(r, c, noKiosk(true, false), Process.UNKNOWN, false, null, null, 20_000);
+        assertEquals(Kind.ACT, d.kind);
+        assertEquals(FirstAidDecision.Reflex.HEALTH_SILENT, d.reflex);
+        assertEquals(FirstAidDecision.Action.START, d.action);
+        assertEquals("startPlayer", d.action.command);
+    }
+
+    @Test
+    public void withoutKioskALivePlayerIsLeftAlone() {
+        FirstAidRules r = rules();
+        FirstAidConfig c = noKioskCfg(FirstAidMode.ACT);
+        // the process is there but silent; and healthy behind another app
+        assertTrue(run(r, c, noKiosk(true, false), Process.PRESENT, false, Boolean.FALSE, null, 1_800_000L).isEmpty());
+        assertTrue(run(r, c, noKiosk(true, false), Process.UNKNOWN, true, Boolean.FALSE, "x.y", 1_800_000L).isEmpty());
+        assertTrue(saved.isEmpty());
+    }
+
+    @Test
+    public void withoutKioskAnotherAppInFrontPauses() {
+        FirstAidRules r = rules();
+        List<FirstAidDecision> ds = run(r, noKioskCfg(FirstAidMode.ACT), noKiosk(true, true), Process.GONE, false,
+                Boolean.FALSE, "x.y", 600_000);
+        assertEquals(1, ds.size());
+        assertEquals("otherApp", ds.get(0).reason);
+        assertTrue(saved.isEmpty());
+    }
+
+    @Test
+    public void withoutKioskAPlayerWithoutHealthPortIsReportedOnly() {
+        FirstAidRules r = rules();
+        List<FirstAidDecision> ds = run(r, noKioskCfg(FirstAidMode.ACT), noKiosk(false, false), Process.UNKNOWN, false, null,
+                null, 1_800_000L);
+        assertEquals(1, ds.size());
+        assertEquals(Kind.NO_HEALTH_PORT, ds.get(0).kind);
+        assertTrue(saved.isEmpty());
+    }
+
+    @Test
+    public void withoutKioskTheHourlyCapHolds() {
+        FirstAidRules r = rules();
+        run(r, noKioskCfg(FirstAidMode.ACT), noKiosk(true, false), Process.GONE, false, null, null, 50 * 60_000L);
+        assertEquals(FirstAidConfig.CAP_PER_HOUR, saved.size());
+    }
+
+    @Test
+    public void onlyTheWordStartTurnsItOn() {
+        assertTrue(FirstAidConfig.fromSettings("act", null, null, null, true, " Start ").withoutKiosk);
+        for (String s : new String[] {null, "", "off", "true", "1", "restart"}) {
+            assertFalse(String.valueOf(s), FirstAidConfig.fromSettings("act", null, null, null, true, s).withoutKiosk);
+        }
     }
 
     private static final long OPERATOR = FirstAidRules.OPERATOR_GRACE_MS;
