@@ -48,9 +48,17 @@ public final class FirstAidConfig {
     public final boolean playerExpected;
     /** Packages that may be in front instead of the player (Hikvision WonderCast and the like). */
     public final Set<String> allowedForeground;
+    /** Also start a dead player where the configuration has kiosk mode off. Default false. */
+    public final boolean withoutKiosk;
 
     public FirstAidConfig(FirstAidMode mode, long startAfterMs, long healthSilentMs, boolean playerExpected,
                           Set<String> allowedForeground) {
+        this(mode, startAfterMs, healthSilentMs, playerExpected, allowedForeground, false);
+    }
+
+    public FirstAidConfig(FirstAidMode mode, long startAfterMs, long healthSilentMs, boolean playerExpected,
+                          Set<String> allowedForeground, boolean withoutKiosk) {
+        this.withoutKiosk = withoutKiosk;
         this.mode = mode == null ? FirstAidMode.OFF : mode;
         this.startAfterMs = startAfterMs;
         this.healthSilentMs = healthSilentMs;
@@ -61,6 +69,12 @@ public final class FirstAidConfig {
     /** From the raw setting texts; unreadable, missing or out of bounds values fall back to the defaults. */
     public static FirstAidConfig fromSettings(String mode, String startAfterSeconds, String healthSilentMinutes,
                                               String allowedForegroundCsv, boolean playerExpected) {
+        return fromSettings(mode, startAfterSeconds, healthSilentMinutes, allowedForegroundCsv, playerExpected, null);
+    }
+
+    /** {@code withoutKiosk}: only the word "start" turns it on, anything else leaves it off. */
+    public static FirstAidConfig fromSettings(String mode, String startAfterSeconds, String healthSilentMinutes,
+                                              String allowedForegroundCsv, boolean playerExpected, String withoutKiosk) {
         int n = clamp(parseInt(startAfterSeconds, START_AFTER_DEFAULT_SECONDS), START_AFTER_MIN_SECONDS,
                 START_AFTER_MAX_SECONDS);
         int m = clamp(parseInt(healthSilentMinutes, HEALTH_SILENT_DEFAULT_MINUTES), HEALTH_SILENT_MIN_MINUTES,
@@ -73,7 +87,8 @@ public final class FirstAidConfig {
                 }
             }
         }
-        return new FirstAidConfig(FirstAidMode.parse(mode), n * 1000L, m * 60_000L, playerExpected, allowed);
+        return new FirstAidConfig(FirstAidMode.parse(mode), n * 1000L, m * 60_000L, playerExpected, allowed,
+                withoutKiosk != null && "start".equalsIgnoreCase(withoutKiosk.trim()));
     }
 
     private static int parseInt(String s, int fallback) {

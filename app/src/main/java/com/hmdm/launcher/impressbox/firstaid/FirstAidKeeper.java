@@ -21,7 +21,9 @@ import com.hmdm.launcher.impressbox.AdminScreens;
 import com.hmdm.launcher.impressbox.OperatorActivity;
 import com.hmdm.launcher.impressbox.ServerSettings;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.content.pm.ResolveInfo;
 import android.os.Build;
 import android.os.PowerManager;
 import android.os.SystemClock;
@@ -39,6 +41,7 @@ import com.hmdm.launcher.impressbox.command.player.PlayerConfirmation;
 import com.hmdm.launcher.impressbox.command.player.PlayerProbe;
 import com.hmdm.launcher.impressbox.command.player.PlayerResolver;
 import com.hmdm.launcher.impressbox.LauncherTicker;
+import com.hmdm.launcher.impressbox.KioskSuspension;
 import com.hmdm.launcher.json.ServerConfig;
 import com.hmdm.launcher.pro.ProUtils;
 import com.hmdm.launcher.util.RemoteLogger;
@@ -58,7 +61,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 60 s for the player.
  * Settings (HMDM configuration, application settings of the launcher): {@code first_aid_mode} off | observe | act
  * (default off), {@code first_aid_start_after_s} (30-600, default 60), {@code first_aid_health_silent_min} (2-60,
- * default 5), {@code first_aid_allowed_foreground} (comma separated packages that may be in front instead of the player).
+ * default 5), {@code first_aid_allowed_foreground} (comma separated packages that may be in front instead of the player),
+ * {@code first_aid_without_kiosk} off | start (default off): start a dead player also where kiosk mode is off.
  */
 public final class FirstAidKeeper {
 
@@ -66,6 +70,7 @@ public final class FirstAidKeeper {
     public static final String SETTING_START_AFTER = "first_aid_start_after_s";
     public static final String SETTING_HEALTH_SILENT = "first_aid_health_silent_min";
     public static final String SETTING_ALLOWED_FOREGROUND = "first_aid_allowed_foreground";
+    public static final String SETTING_WITHOUT_KIOSK = "first_aid_without_kiosk";
 
     static final long FIRST_DELAY_MS = 90_000L;
     static final long PERIOD_MS = 20_000L;
@@ -123,6 +128,7 @@ public final class FirstAidKeeper {
         private final HealthPortFlag healthFlag;
         private volatile String observedPackage;
         private volatile long observedVersionCode = -1;
+        private volatile String observedTop;
 
         AndroidEnvironment(Context context) {
             this.context = context;
@@ -136,7 +142,30 @@ public final class FirstAidKeeper {
             boolean interactive = pm == null || pm.isInteractive();
             return new FirstAidSnapshot(ProUtils.kioskModeRequired(context),
                     AdbKeeper.sessionExpiresAtMs() > System.currentTimeMillis(), AdminScreens.shared().inFront(), interactive,
-                    OperatorActivity.shared().agoMs(), pkg != null && healthFlag.seen(pkg, observedVersionCode), BUSY.get());
+                    OperatorActivity.shared().agoMs(), pkg != null && healthFlag.seen(pkg, observedVersionCode), BUSY.get(),
+                    kioskOffByConfig(), otherAppInFront(pkg));
+        }
+
+        private boolean kioskOffByConfig() {
+            ServerConfig config = SettingsHelper.getInstance(context).getConfig();
+            return config != null && !config.isKioskMode() && !KioskSuspension.isActive();
+        }
+
+        // Only what is known counts: without usage access the package in front is unknown and this is false
+        private boolean otherAppInFront(String player) {
+            String top = observedTop;
+            return top != null && !top.equals(player) && !top.equals(context.getPackageName())
+                    && !config().allowedForeground.contains(top) && !isHomeScreen(top);
+        }
+
+        private boolean isHomeScreen(String pkg) {
+            Intent home = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(pkg);
+            for (ResolveInfo info : context.getPackageManager().queryIntentActivities(home, 0)) {
+                if (info.priority >= 0) { // the Settings app has a fallback home of priority -1000: a person in Settings is not "home"
+                    return true;
+                }
+            }
+            return false;
         }
 
         private long versionCodeOf(String pkg) {
@@ -153,7 +182,8 @@ public final class FirstAidKeeper {
             SettingsHelper settings = SettingsHelper.getInstance(context);
             return FirstAidConfig.fromSettings(ServerSettings.get(settings, context, SETTING_MODE),
                     ServerSettings.get(settings, context, SETTING_START_AFTER), ServerSettings.get(settings, context, SETTING_HEALTH_SILENT),
-                    ServerSettings.get(settings, context, SETTING_ALLOWED_FOREGROUND), playerExpected(context, settings));
+                    ServerSettings.get(settings, context, SETTING_ALLOWED_FOREGROUND), playerExpected(context, settings),
+                    ServerSettings.get(settings, context, SETTING_WITHOUT_KIOSK));
         }
 
         @Override
@@ -172,8 +202,10 @@ public final class FirstAidKeeper {
             FirstAidObservation.Process process = pid > 0 ? FirstAidObservation.Process.PRESENT
                     : pid == PlayerConfirmation.PID_NOT_RUNNING ? FirstAidObservation.Process.GONE
                     : FirstAidObservation.Process.UNKNOWN;
+            String top = probe.topPackage();
+            observedTop = top;
             return new FirstAidObservation(SystemClock.elapsedRealtime(), System.currentTimeMillis(), pkg,
-                    process, healthy, probe.foreground(), probe.topPackage());
+                    process, healthy, probe.foreground(), top);
         }
     }
 

@@ -36,10 +36,21 @@ public final class FirstAidSnapshot {
     public final boolean healthPortSeen;
     /** A first-aid command is still running (act mode cannot start another). */
     public final boolean actionBusy;
+    /** The configuration itself has kiosk mode off. False while kiosk mode is only suspended on purpose. */
+    public final boolean kioskOffByConfig;
+    /** An app is known to be in front that is not the player, the launcher, a home screen or an allowed package. */
+    public final boolean otherAppInFront;
 
     public FirstAidSnapshot(boolean kioskRequired, boolean adbSessionOpen, boolean adminScreenInFront,
                             boolean displayInteractive, Long operatorCommandAgoMs, boolean healthPortSeen,
                             boolean actionBusy) {
+        this(kioskRequired, adbSessionOpen, adminScreenInFront, displayInteractive, operatorCommandAgoMs, healthPortSeen,
+                actionBusy, false, false);
+    }
+
+    public FirstAidSnapshot(boolean kioskRequired, boolean adbSessionOpen, boolean adminScreenInFront,
+                            boolean displayInteractive, Long operatorCommandAgoMs, boolean healthPortSeen,
+                            boolean actionBusy, boolean kioskOffByConfig, boolean otherAppInFront) {
         this.kioskRequired = kioskRequired;
         this.adbSessionOpen = adbSessionOpen;
         this.adminScreenInFront = adminScreenInFront;
@@ -47,6 +58,8 @@ public final class FirstAidSnapshot {
         this.operatorCommandAgoMs = operatorCommandAgoMs;
         this.healthPortSeen = healthPortSeen;
         this.actionBusy = actionBusy;
+        this.kioskOffByConfig = kioskOffByConfig;
+        this.otherAppInFront = otherAppInFront;
     }
 
     /** Nothing pauses, the health port is known: what the rules assumed before the snapshot existed. */
@@ -54,9 +67,17 @@ public final class FirstAidSnapshot {
         return new FirstAidSnapshot(true, false, false, true, null, true, false);
     }
 
-    /** The reason first aid must keep out of the way now, null when it may act. First match wins, in this order. */
+    /** {@link #pauseReason(long, boolean)} for a configuration without {@code first_aid_without_kiosk}. */
     public String pauseReason(long graceMs) {
-        if (!kioskRequired) {
+        return pauseReason(graceMs, false);
+    }
+
+    /**
+     * The reason first aid must keep out of the way now, null when it may act. First match wins, in this order.
+     * {@code withoutKiosk} lets it work where the configuration has kiosk mode off, never while kiosk is suspended.
+     */
+    public String pauseReason(long graceMs, boolean withoutKiosk) {
+        if (!kioskRequired && !(withoutKiosk && kioskOffByConfig)) {
             return "kioskNotRequired";
         }
         if (adbSessionOpen) {
@@ -70,6 +91,9 @@ public final class FirstAidSnapshot {
         }
         if (operatorCommandAgoMs != null && operatorCommandAgoMs < graceMs) {
             return "operatorCommand";
+        }
+        if (!kioskRequired && otherAppInFront) {
+            return "otherApp";
         }
         return null;
     }
